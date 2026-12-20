@@ -383,6 +383,8 @@ import { useAuth } from '@/composables/useAuth';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { ErrorCode } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
+import { isAbortError } from '@/utils/app-error';
+import { HTTP_TIMEOUT } from '@/utils/http-core';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -579,26 +581,71 @@ function openEditModal(conn) {
 }
 
 let lastSettingsVersion = getTopicVersion('settings');
+let connectionsAbortController = null;
+let logsAbortController = null;
+const statsAbortControllers = new Map();
+const statsRequestSeqs = new Map();
+const unmountAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+function abortAllStatsRequests() {
+  for (const controller of statsAbortControllers.values()) {
+    controller.abort();
+  }
+  statsAbortControllers.clear();
+}
+
+function abortBackgroundLoads() {
+  loadReqId += 1;
+  if (connectionsAbortController) {
+    connectionsAbortController.abort();
+    connectionsAbortController = null;
+  }
+  abortAllStatsRequests();
+  logsReqId += 1;
+  if (logsAbortController) {
+    logsAbortController.abort();
+    logsAbortController = null;
+  }
+}
 
 async function loadConnections() {
   const reqId = ++loadReqId;
+  if (connectionsAbortController) {
+    connectionsAbortController.abort();
+  }
+  abortAllStatsRequests();
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  connectionsAbortController = controller;
+
   loading.value = true;
   loadError.value = '';
   loadErrorCode.value = null;
   try {
-    const data = await authFetchJson('/api/manage/erp-sync/connections');
-    if (reqId !== loadReqId) return;
+    const data = await authFetchJson(
+      '/api/manage/erp-sync/connections',
+      controller ? { signal: controller.signal } : undefined
+    );
+    if (reqId !== loadReqId || controller?.signal.aborted) return;
     connections.value = data.data || [];
     lastSettingsVersion = getTopicVersion('settings');
-    // 加载每个连接的统计
+    // 清理已移除连接的旧统计缓存，再为活跃连接拉取带序号/中止守卫的统计
+    const activeIds = new Set(connections.value.map((conn) => conn.id));
+    for (const existingId of Object.keys(stats.value)) {
+      if (!activeIds.has(existingId)) {
+        delete stats.value[existingId];
+      }
+    }
     for (const conn of connections.value) {
-      loadStats(conn.id);
+      void loadStats(conn.id);
     }
   } catch (err) {
-    if (reqId !== loadReqId) return;
+    if (reqId !== loadReqId || isAbortError(err)) return;
     loadErrorCode.value = classifyError(err);
     loadError.value = extractErrorMessage(err, t('common.text.load_failed'));
   } finally {
+    if (connectionsAbortController === controller) {
+      connectionsAbortController = null;
+    }
     if (reqId === loadReqId) {
       loading.value = false;
     }
@@ -606,11 +653,33 @@ async function loadConnections() {
 }
 
 async function loadStats(connId) {
+  if (!connId) return;
+  const seq = (statsRequestSeqs.get(connId) || 0) + 1;
+  statsRequestSeqs.set(connId, seq);
+
+  const prevController = statsAbortControllers.get(connId);
+  if (prevController) {
+    prevController.abort();
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  if (controller) {
+    statsAbortControllers.set(connId, controller);
+  }
+
   try {
-    const data = await authFetchJson(`/api/manage/erp-sync/connections/${connId}/stats`);
+    const data = await authFetchJson(
+      `/api/manage/erp-sync/connections/${connId}/stats`,
+      controller ? { signal: controller.signal } : undefined
+    );
+    if (seq !== statsRequestSeqs.get(connId) || controller?.signal.aborted) return;
     stats.value[connId] = data.data;
-  } catch {
+  } catch (err) {
+    if (isAbortError(err)) return;
     /* 忽略统计加载失败 */
+  } finally {
+    if (controller && statsAbortControllers.get(connId) === controller) {
+      statsAbortControllers.delete(connId);
+    }
   }
 }
 
@@ -707,13 +776,19 @@ async function testConnection(id) {
   if (syncingId.value !== null) return;
   syncingId.value = id;
   try {
-    const data = await authFetchJson(`/api/manage/erp-sync/connections/${id}/test`, { method: 'POST' });
+    const data = await authFetchJson(`/api/manage/erp-sync/connections/${id}/test`, {
+      method: 'POST',
+      timeout: HTTP_TIMEOUT.LONG_OPERATION,
+      ...(unmountAbortController ? { signal: unmountAbortController.signal } : {}),
+    });
+    if (unmountAbortController?.signal.aborted) return;
     if (data.data?.success) {
       addToast({ type: 'success', message: t('erpSync.actions.testSuccess') });
     } else {
       addToast({ type: 'error', message: data.data?.message || t('erpSync.actions.testFailed') });
     }
   } catch (err) {
+    if (isAbortError(err) || unmountAbortController?.signal.aborted) return;
     addToast({
       type: 'error',
       message: extractErrorMessage(err, t('erpSync.actions.testFailed')),
@@ -731,7 +806,10 @@ async function triggerSync(id) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
+      timeout: HTTP_TIMEOUT.LONG_OPERATION,
+      ...(unmountAbortController ? { signal: unmountAbortController.signal } : {}),
     });
+    if (unmountAbortController?.signal.aborted) return;
     if (data.data?.status === 'success') {
       addToast({ type: 'success', message: t('erpSync.actions.syncSuccess') });
       publishDomainRefresh('all');
@@ -747,6 +825,7 @@ async function triggerSync(id) {
     }
     await loadConnections();
   } catch (err) {
+    if (isAbortError(err) || unmountAbortController?.signal.aborted) return;
     addToast({
       type: 'error',
       message: extractErrorMessage(err, t('erpSync.actions.syncFailed')),
@@ -758,18 +837,29 @@ async function triggerSync(id) {
 
 async function viewLogs(connId) {
   const reqId = ++logsReqId;
+  if (logsAbortController) {
+    logsAbortController.abort();
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  logsAbortController = controller;
   logs.value = [];
   logsLoading.value = true;
   showLogsModal.value = true;
   try {
-    const data = await authFetchJson(`/api/manage/erp-sync/logs?connectionId=${connId}&limit=50`);
-    if (reqId !== logsReqId) return;
+    const data = await authFetchJson(
+      `/api/manage/erp-sync/logs?connectionId=${connId}&limit=50`,
+      controller ? { signal: controller.signal } : undefined
+    );
+    if (reqId !== logsReqId || controller?.signal.aborted) return;
     logs.value = data.data || [];
   } catch (err) {
-    if (reqId !== logsReqId) return;
+    if (reqId !== logsReqId || isAbortError(err)) return;
     showLogsModal.value = false;
     addToast({ type: 'error', message: extractErrorMessage(err, t('common.loadFailed')) });
   } finally {
+    if (logsAbortController === controller) {
+      logsAbortController = null;
+    }
     if (reqId === logsReqId) {
       logsLoading.value = false;
     }
@@ -872,9 +962,12 @@ onActivated(() => {
 
 onDeactivated(() => {
   stopRefreshSubscription();
+  abortBackgroundLoads();
 });
 
 onUnmounted(() => {
   stopRefreshSubscription();
+  abortBackgroundLoads();
+  unmountAbortController?.abort();
 });
 </script>

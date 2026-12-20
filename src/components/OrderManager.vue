@@ -311,6 +311,7 @@ import { useOrderFilters } from '@/composables/order/useOrderFilters';
 import { useOrderModals } from '@/composables/order/useOrderModals';
 import { useOrderBatch } from '@/composables/order/useOrderBatch';
 import { useInfiniteScroll } from '@/composables/useInfiniteScroll';
+import { useKeepAliveRouteQuery } from '@/composables/useRouteQueryScope';
 
 // Components
 import Pagination from '@/components/ui/Pagination.vue';
@@ -808,37 +809,33 @@ watch(filterState, () => {
 // Wrappers to inject pagination
 const onEditSubmit = (payload) => handleEditSubmit(payload, pagination.page);
 
-// SOTA: 监听路由 query 中 salesperson 参数变化，响应从销售管理跳转过来的筛选
-watch(
-  () => route.query.salesperson,
-  (newVal) => {
-    // 只更新筛选状态：filterState 的 deep watch 会统一触发
-    // handleFilterChange（重置回第 1 页）。此前在这里再显式
-    // refreshOrders() 会以"当前页码 + 新筛选"发出第二个请求与
-    // deep watch 竞态，深链可能落在筛选后为空的旧页上
-    filterState.value.salesperson = newVal || '';
-  }
-);
-
-// SOTA: 监听路由 query 中 id 参数变化，响应从通知中心跳转过来的定位
-watch(
-  () => route.query.id,
-  async (newId) => {
-    if (newId) {
-      await openDetailModal({ id: newId });
-    }
-  },
-  { immediate: true }
-);
-
-// SOTA: 当弹窗关闭时，自动清理 URL 中的 id 参数，保持状态干净
-watch(showDetailModal, (isOpen) => {
-  if (!isOpen && route.query.id) {
-    const query = { ...route.query };
-    delete query.id;
-    router.replace({ query });
-  }
+const routeQueryScope = useKeepAliveRouteQuery({
+  routePath: '/admin/orders',
+  route,
+  router,
 });
+
+// SOTA: 仅在当前订单视图活跃且路径匹配时响应 salesperson 筛选参数，杜绝失活期跨页误清空与后台重拉
+routeQueryScope.watchQueryParam('salesperson', (newVal) => {
+  // 只更新筛选状态：filterState 的 deep watch 会统一触发
+  // handleFilterChange（重置回第 1 页）。此前在这里再显式
+  // refreshOrders() 会以"当前页码 + 新筛选"发出第二个请求与
+  // deep watch 竞态，深链可能落在筛选后为空的旧页上
+  filterState.value.salesperson = newVal || '';
+});
+
+// SOTA: 仅在当前订单视图活跃且路径匹配时消费 ?id= 深链，杜绝他页 ?id= 唤醒后台僵尸订单弹窗
+routeQueryScope.watchQueryParam(
+  'id',
+  async (newId) => {
+    if (!newId || !routeQueryScope.isScopeActive.value) return;
+    await openDetailModal({ id: newId });
+  },
+  { immediate: true, ignoreEmpty: true }
+);
+
+// SOTA: 弹窗关闭时仅在当前路由活跃态清理 URL 中的 id 参数，杜绝跨路由误删目标页 query
+routeQueryScope.bindModalQueryCleanup(showDetailModal, 'id');
 
 watch([showDetailModal, viewingOrder], ([isOpen, order]) => {
   if (isOpen && order?.id) {
@@ -880,7 +877,7 @@ onMounted(() => {
   startOrdersRefreshSubscription();
 
   // 从 URL 参数读取销售筛选 (从销售管理页面跳转过来)
-  const salespersonParam = route.query.salesperson;
+  const salespersonParam = routeQueryScope.getQueryValue('salesperson');
   if (salespersonParam) {
     filterState.value.salesperson = salespersonParam;
   }

@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const requestMock = vi.fn();
 
-vi.mock('@/utils/http-core', () => ({
-  request: (...args) => requestMock(...args),
-}));
+vi.mock('@/utils/http-core', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    request: (...args) => requestMock(...args),
+  };
+});
 
 import { useAuth } from '../useAuth';
 import { onSalesSessionExpired, useRequestAdapters } from '../useRequestAdapters';

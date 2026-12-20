@@ -5,6 +5,7 @@ import { useI18n } from './useI18n';
 import { ErrorCode, isAuthError } from '@/utils/error-codes';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { isAbortError, isAppError } from '@/utils/app-error';
+import { composeAbortSignals } from '@/utils/http-core';
 import { registerSessionCleanup } from '@/utils/session-cleanup';
 import type { ResourceItem, ApiResponse, PaginationMeta } from '@/utils/api-types';
 
@@ -41,6 +42,8 @@ const resourceCache = new Map<string, CacheEntry>();
 
 // 按端点追踪的缓存失效代次：任一实例调用 clearCache()，所有同端点实例下次拉取均带 cache: 'no-store'
 const endpointInvalidationGeneration = new Map<string, number>();
+// 全局缓存代次：全量清缓存（登出 / 切号）时递增，阻断在途旧读请求回写污染新会话缓存
+let globalCacheEpoch = 0;
 
 /**
  * 深拷贝缓存快照（防组件原地 splice/修改属性污染全局缓存；兼容 Vue Proxy 与非克隆值）
@@ -99,6 +102,7 @@ function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
  * 清空全局资源缓存（用于登出 / 401 跨账号防串数据）
  */
 export function clearAllResourceCache(): void {
+    globalCacheEpoch += 1;
     resourceCache.clear();
     endpointInvalidationGeneration.clear();
 }
@@ -334,6 +338,7 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
             );
 
             const currentEndpointGen = endpointInvalidationGeneration.get(apiEndpoint) || 0;
+            const startGlobalEpoch = globalCacheEpoch;
             const shouldBypassBrowserCache = forceRefresh || currentEndpointGen > observedInvalidationGen;
             observedInvalidationGen = currentEndpointGen;
 
@@ -377,12 +382,18 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
                     pagination.totalPages = meta.totalPages || Math.ceil(pagination.total / pagination.limit) || 1;
                 }
 
-                // 写入深拷贝缓存
-                setCache(cacheKey, {
-                    items: finalItems,
-                    pagination: { ...pagination },
-                    timestamp: Date.now(),
-                });
+                // Stale-Write-Back 防护：仅在请求在途期间未发生端点失效或全局清缓存时才回写 LRU
+                const latestEndpointGen = endpointInvalidationGeneration.get(apiEndpoint) || 0;
+                if (latestEndpointGen === currentEndpointGen && startGlobalEpoch === globalCacheEpoch) {
+                    setCache(cacheKey, {
+                        items: finalItems,
+                        pagination: { ...pagination },
+                        timestamp: Date.now(),
+                    });
+                } else {
+                    // 在途期间已有写操作使端点失效，保留下次加载直连服务端的观察基线
+                    observedInvalidationGen = Math.min(observedInvalidationGen, currentEndpointGen);
+                }
 
                 return true;
             } else {
@@ -566,13 +577,18 @@ export function useResource<T extends ResourceItem = ResourceItem>(apiEndpoint: 
         if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
             headers.set('Content-Type', 'application/json');
         }
-        const res = await authFetch(url, {
-            ...options,
-            headers,
-            // rawRequest 常用于变更类操作（如状态变更），与列表加载隔离
-            signal: mutationAbortController.signal
-        });
-        return res.json() as Promise<ApiResponse>;
+        // 合成调用方 AbortSignal 与卸载 mutationAbortController.signal，绝不静默吞掉调用方中止信号
+        const composed = composeAbortSignals([options.signal, mutationAbortController.signal]);
+        try {
+            const res = await authFetch(url, {
+                ...options,
+                headers,
+                ...(composed.signal ? { signal: composed.signal } : {}),
+            });
+            return (await res.json()) as ApiResponse;
+        } finally {
+            composed.cleanup();
+        }
     };
 
     return {

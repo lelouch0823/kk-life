@@ -115,7 +115,10 @@ describe('useAuth Composable Full Coverage', () => {
     const requestMock = vi
       .fn()
       .mockRejectedValue(Object.assign(new Error('Unauthorized'), { status: 401 }));
-    vi.doMock('@/utils/http-core', () => ({ request: requestMock }));
+    vi.doMock('@/utils/http-core', async (importOriginal) => {
+      const actual = await importOriginal();
+      return { ...actual, request: requestMock };
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -162,7 +165,10 @@ describe('useAuth Composable Full Coverage', () => {
         });
       });
     });
-    vi.doMock('@/utils/http-core', () => ({ request: requestMock }));
+    vi.doMock('@/utils/http-core', async (importOriginal) => {
+      const actual = await importOriginal();
+      return { ...actual, request: requestMock };
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({

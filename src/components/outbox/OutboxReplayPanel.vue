@@ -179,6 +179,8 @@
             </template>
           </AppButton>
           <AppButton
+            v-if="canExecute"
+            data-testid="outbox-execute-replay-btn"
             size="sm"
             variant="primary"
             :loading="isExecuteLoading"
@@ -301,6 +303,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  canExecute: {
+    type: Boolean,
+    default: false,
+  },
   lastReplayResult: {
     type: Object,
     default: null,
@@ -379,6 +385,7 @@ function emitReplay(type) {
     return;
   }
 
+  if (!props.canExecute) return;
   emit('execute', payload);
 }
 </script>

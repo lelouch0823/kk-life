@@ -8,6 +8,7 @@ import { useImageCompression } from '@/composables/useImageCompression';
 import { API, MAX_UPLOAD_SIZE } from '@/utils/constants';
 import { parseJsonObject } from '@/utils/json';
 import { createIdempotencyKey } from '@/utils/idempotency';
+import { isAbortError } from '@/utils/app-error';
 import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 /** XHR 单文件上传超时时间（2 分钟，适配弱网大图上传同时防止连接永久挂起） */
@@ -40,6 +41,8 @@ export interface UploadItem {
   slotAcquired?: boolean;
   /** 同一逻辑上传任务复用的幂等键 */
   idempotencyKey?: string;
+  /** 任务级独立中止控制器：贯穿 checkHash / claimInstantUpload / XHR 上传全阶段 */
+  abortController?: AbortController | null;
 }
 
 interface AddFilesOptions {
@@ -77,6 +80,25 @@ function extractXhrErrorMessage(xhr: XMLHttpRequest, fallback: string): string {
   return fallback;
 }
 
+function abortItemController(item: UploadItem): void {
+  if (item.abortController) {
+    const controller = item.abortController;
+    item.abortController = null;
+    try {
+      controller.abort();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function ensureItemAbortController(item: UploadItem): AbortController | null {
+  if (!item.abortController && typeof AbortController !== 'undefined') {
+    item.abortController = new AbortController();
+  }
+  return item.abortController ?? null;
+}
+
 /**
  * 中止所有在途上传并清空队列（供 clearAll 及登出 / 401 全局会话清理调用）
  */
@@ -84,6 +106,7 @@ export function abortAndClearUploadQueue(): void {
   queue.value.forEach((item) => {
     item.cancelled = true;
     item.slotAcquired = false;
+    abortItemController(item);
     if (item.xhr) {
       const xhr = item.xhr;
       item.xhr = null;
@@ -225,6 +248,7 @@ export function useUploadQueue() {
       cancelled: false,
       slotAcquired: false,
       idempotencyKey: createIdempotencyKey(),
+      abortController: typeof AbortController !== 'undefined' ? new AbortController() : null,
     }));
 
     queue.value.push(...newItems);
@@ -268,18 +292,33 @@ export function useUploadQueue() {
       .join('');
   }
 
-  async function checkHash(hash: string): Promise<Record<string, unknown> | null> {
+  async function checkHash(
+    hash: string,
+    item: UploadItem
+  ): Promise<Record<string, unknown> | null> {
+    const controller = ensureItemAbortController(item);
+    const signal = controller?.signal;
+    if (item.cancelled || signal?.aborted) {
+      return null;
+    }
     try {
       const res = await requestAuth(API.CHECK_HASH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ original_hash: hash }),
+        ...(signal ? { signal } : {}),
       });
+      if (item.cancelled || signal?.aborted) {
+        return null;
+      }
       const data = await res.json();
       if (data.success && data.data?.exists) {
         return data.data.file;
       }
-    } catch {
+    } catch (err: unknown) {
+      if (isAbortError(err) || item.cancelled || signal?.aborted) {
+        return null;
+      }
       // 预检失败不阻塞上传
     }
     return null;
@@ -292,28 +331,48 @@ export function useUploadQueue() {
     if (item.options?.spaceId) {
       return null;
     }
+    const controller = ensureItemAbortController(item);
+    const signal = controller?.signal;
+    if (item.cancelled || signal?.aborted) {
+      return null;
+    }
+    if (!item.idempotencyKey) {
+      item.idempotencyKey = createIdempotencyKey();
+    }
     try {
       const res = await requestAuth(API.INSTANT_UPLOAD, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': item.idempotencyKey,
+        },
         body: JSON.stringify({
           original_hash: originalHash,
           folderId: item.folderId || 'root',
           name: item.name,
         }),
+        ...(signal ? { signal } : {}),
       });
+      if (item.cancelled || signal?.aborted) {
+        return null;
+      }
       const data = await res.json();
       if (data?.success && data.data?.exists && data.data?.file) {
         return data.data.file as Record<string, unknown>;
       }
-    } catch {
+    } catch (err: unknown) {
+      if (isAbortError(err) || item.cancelled || signal?.aborted) {
+        return null;
+      }
       // 认领失败不阻塞：回退完整上传（服务端 CAS 兜底）
     }
     return null;
   }
 
   const abortIfCancelled = (item: UploadItem): boolean => {
-    if (!item.cancelled) return false;
+    if (!item.cancelled && !item.abortController?.signal.aborted) return false;
+    item.cancelled = true;
+    abortItemController(item);
     releaseSlot(item);
     processQueue();
     return true;
@@ -373,7 +432,7 @@ export function useUploadQueue() {
         // ── 阶段 2: 秒传预检 + 服务端认领 ──
         if (!item.options?.spaceId) {
           const checkHashStr = item.originalHash || item.hash;
-          const existing = await checkHash(checkHashStr);
+          const existing = await checkHash(checkHashStr, item);
           if (abortIfCancelled(item)) return;
 
           if (existing) {
@@ -457,12 +516,22 @@ export function useUploadQueue() {
     const formData = new FormData();
     formData.append('file', uploadPayloadFile);
 
+    const itemController = ensureItemAbortController(item);
+    const itemSignal = itemController?.signal;
     const xhr = new XMLHttpRequest();
     item.xhr = xhr;
     xhr.timeout = UPLOAD_XHR_TIMEOUT_MS;
 
+    const handleSignalAbort = (): void => {
+      if (item.xhr === xhr) {
+        item.xhr = null;
+        xhr.abort();
+      }
+    };
+    itemSignal?.addEventListener('abort', handleSignalAbort, { once: true });
+
     xhr.upload.onprogress = (e) => {
-      if (item.cancelled) return;
+      if (item.cancelled || itemSignal?.aborted) return;
       if (e.lengthComputable) {
         item.progress = Math.round((e.loaded / e.total) * 100);
 
@@ -478,13 +547,14 @@ export function useUploadQueue() {
     };
 
     const finalizeXhrSlot = (): void => {
+      itemSignal?.removeEventListener('abort', handleSignalAbort);
       item.xhr = null;
       item.speed = 0;
       releaseSlot(item);
     };
 
     xhr.onload = () => {
-      if (item.cancelled) {
+      if (item.cancelled || itemSignal?.aborted) {
         finalizeXhrSlot();
         processQueue();
         return;
@@ -492,11 +562,12 @@ export function useUploadQueue() {
 
       // 401 统一走 Single-Flight 刷新并复用原 idempotencyKey 重试一次（保持槽位不泄露）
       if (xhr.status === 401 && !hasRetried401) {
+        itemSignal?.removeEventListener('abort', handleSignalAbort);
         item.xhr = null;
         item.speed = 0;
         void refreshSession()
           .then((refreshed) => {
-            if (item.cancelled) {
+            if (item.cancelled || itemSignal?.aborted) {
               releaseSlot(item);
               processQueue();
               return;
@@ -594,6 +665,7 @@ export function useUploadQueue() {
     if (index !== -1) {
       const item = queue.value[index];
       item.cancelled = true;
+      abortItemController(item);
       if (item.xhr) {
         const xhr = item.xhr;
         item.xhr = null;
@@ -606,7 +678,12 @@ export function useUploadQueue() {
   };
 
   const resetItemForRetry = (item: UploadItem): void => {
+    abortItemController(item);
     item.cancelled = false;
+    item.abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (!item.idempotencyKey) {
+      item.idempotencyKey = createIdempotencyKey();
+    }
     item.status = 'pending';
     item.progress = 0;
     item.error = null;

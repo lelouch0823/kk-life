@@ -581,4 +581,68 @@ describe('useResource Composable Full Coverage', () => {
     slowRetryResource.abort();
     await expect(pending).resolves.toBe(false);
   });
+
+  it('prevents stale-write-back when clearCache() invalidates endpoint while loadItems() is in flight', async () => {
+    let resolveStale;
+    mockAuthFetch
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        json: () => Promise.resolve({ success: true, data: [{ id: 'fresh-1', name: 'New' }] }),
+      });
+
+    const resource = useResource('/api/stale-write-back', { cache: true });
+    const staleLoad = resource.loadItems({ page: 1 });
+
+    // 读请求在途期间发生写操作触发 clearCache() 递增端点失效代次
+    resource.clearCache();
+
+    // 旧读响应返回：绝不能回写进 resourceCache 污染后续加载
+    resolveStale({
+      json: () => Promise.resolve({ success: true, data: [{ id: 'stale-1', name: 'Old' }] }),
+    });
+    await expect(staleLoad).resolves.toBe(true);
+
+    // 下一次未强制刷新拉取必须未命中脏缓存、直连服务端并带 cache: 'no-store'
+    await expect(resource.loadItems({ page: 1 }, false)).resolves.toBe(true);
+    expect(mockAuthFetch).toHaveBeenCalledTimes(2);
+    expect(mockAuthFetch).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('/api/stale-write-back?'),
+      expect.objectContaining({ cache: 'no-store' })
+    );
+    expect(resource.items.value).toEqual([{ id: 'fresh-1', name: 'New' }]);
+  });
+
+  it('composes caller AbortSignal with mutationAbortController in rawRequest without swallowing caller aborts', async () => {
+    let capturedSignal;
+    mockAuthFetch.mockImplementationOnce((_url, options) => {
+      capturedSignal = options.signal;
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => {
+          const err = new Error('Caller aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+
+    const resource = useResource('/api/raw-abort-compose');
+    const callerController = new AbortController();
+    const pending = resource.rawRequest('/action', {
+      method: 'POST',
+      signal: callerController.signal,
+    });
+
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal.aborted).toBe(false);
+
+    callerController.abort();
+    expect(capturedSignal.aborted).toBe(true);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });

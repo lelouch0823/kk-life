@@ -75,18 +75,35 @@ function detachSharedObserverIfIdle(): void {
 
 export function useChartTheme(onThemeChange: ThemeChangeCallback) {
   let active = false;
+  // 记录本消费者实例最近一次已应用的主题签名：Keep-Alive 失活期间若他页切换主题，
+  // 再次 start() 时可立即感知签名漂移并自动触发一次重绘
+  let lastAppliedSignature = readThemeSignature();
+
+  const notifyConsumer = (): void => {
+    lastAppliedSignature = readThemeSignature();
+    onThemeChange();
+  };
 
   const start = (): void => {
     if (active || typeof document === 'undefined') return;
     active = true;
-    subscribers.add(onThemeChange);
+    subscribers.add(notifyConsumer);
     attachSharedObserver();
+    const currentSignature = readThemeSignature();
+    if (currentSignature !== lastAppliedSignature) {
+      lastAppliedSignature = currentSignature;
+      try {
+        onThemeChange();
+      } catch (err) {
+        console.error('[useChartTheme] subscriber error on start:', err);
+      }
+    }
   };
 
   const stop = (): void => {
     if (!active) return;
     active = false;
-    subscribers.delete(onThemeChange);
+    subscribers.delete(notifyConsumer);
     detachSharedObserverIfIdle();
   };
 

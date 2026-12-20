@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
+import { HTTP_TIMEOUT } from '@/utils/http-core';
 import BackupSettings from '../BackupSettings.vue';
 
 const mocks = vi.hoisted(() => ({
@@ -106,7 +107,10 @@ describe('BackupSettings behavior', () => {
 
     await flushPromises();
 
-    expect(mocks.authFetch).toHaveBeenCalledWith('/api/manage/backups');
+    expect(mocks.authFetch).toHaveBeenCalledWith(
+      '/api/manage/backups',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
     expect(wrapper.get('[data-testid="column-keys"]').text()).toContain('name');
     expect(wrapper.text()).toContain('backup-2026-04-18.zip');
     expect(wrapper.text()).toContain('Download');
@@ -133,8 +137,20 @@ describe('BackupSettings behavior', () => {
     await wrapper.find('button').trigger('click');
     await flushPromises();
 
-    expect(mocks.authFetch).toHaveBeenNthCalledWith(2, '/api/manage/backups', { method: 'POST' });
-    expect(mocks.authFetch).toHaveBeenNthCalledWith(3, '/api/manage/backups');
+    expect(mocks.authFetch).toHaveBeenNthCalledWith(
+      2,
+      '/api/manage/backups',
+      expect.objectContaining({
+        method: 'POST',
+        timeout: HTTP_TIMEOUT.LONG_OPERATION,
+        signal: expect.any(AbortSignal),
+      })
+    );
+    expect(mocks.authFetch).toHaveBeenNthCalledWith(
+      3,
+      '/api/manage/backups',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
     expect(mocks.addToast).toHaveBeenCalledWith({
       type: 'success',
       message: 'settings.backup.createSuccess',
@@ -189,7 +205,11 @@ describe('BackupSettings behavior', () => {
 
       expect(mocks.authFetch).toHaveBeenNthCalledWith(
         2,
-        '/api/manage/backups/download%20me%231.zip'
+        '/api/manage/backups/download%20me%231.zip',
+        expect.objectContaining({
+          timeout: HTTP_TIMEOUT.STREAM,
+          signal: expect.any(AbortSignal),
+        })
       );
       expect(createObjectURL).toHaveBeenCalled();
       expect(clickSpy).toHaveBeenCalled();
@@ -233,7 +253,11 @@ describe('BackupSettings behavior', () => {
     expect(mocks.authFetch).toHaveBeenNthCalledWith(
       2,
       '/api/manage/backups/restore-me.zip/validate',
-      { method: 'POST' }
+      expect.objectContaining({
+        method: 'POST',
+        timeout: HTTP_TIMEOUT.LONG_OPERATION,
+        signal: expect.any(AbortSignal),
+      })
     );
     expect(wrapper.get('[data-testid="restore-dialog-backup"]').text()).toBe('restore-me.zip');
     expect(wrapper.get('[data-testid="restore-dialog-mode"]').text()).toBe('validate');
@@ -286,9 +310,17 @@ describe('BackupSettings behavior', () => {
     expect(mocks.authFetch).toHaveBeenNthCalledWith(
       3,
       '/api/manage/backups/restore-me.zip/restore',
-      { method: 'POST' }
+      expect.objectContaining({
+        method: 'POST',
+        timeout: HTTP_TIMEOUT.LONG_OPERATION,
+        signal: expect.any(AbortSignal),
+      })
     );
-    expect(mocks.authFetch).toHaveBeenNthCalledWith(4, '/api/manage/backups');
+    expect(mocks.authFetch).toHaveBeenNthCalledWith(
+      4,
+      '/api/manage/backups',
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
     expect(mocks.addToast).toHaveBeenCalledWith({
       type: 'success',
       message: 'settings.backup.restoreSuccess',
@@ -362,5 +394,36 @@ describe('BackupSettings behavior', () => {
     await flushPromises();
     // 即使事件触发也不会发起 /restore 请求
     expect(mocks.authFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts in-flight long backup operations on unmount without surfacing false error toasts', async () => {
+    let capturedSignal;
+    let rejectCreate;
+    mocks.authFetch
+      .mockResolvedValueOnce({
+        json: async () => ({ success: true, data: [] }),
+      })
+      .mockImplementationOnce((_url, options) => {
+        capturedSignal = options?.signal;
+        return new Promise((_resolve, reject) => {
+          rejectCreate = reject;
+        });
+      });
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    await wrapper.find('button').trigger('click');
+    expect(capturedSignal?.aborted).toBe(false);
+
+    wrapper.unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    const abortErr = new Error('Aborted');
+    abortErr.name = 'AbortError';
+    rejectCreate(abortErr);
+    await flushPromises();
+
+    expect(mocks.addToast).not.toHaveBeenCalled();
   });
 });

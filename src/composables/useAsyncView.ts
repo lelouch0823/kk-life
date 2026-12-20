@@ -11,7 +11,7 @@ import { computed, getCurrentScope, onActivated, onDeactivated, onMounted, onSco
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { isAbortError } from '@/utils/app-error';
 import { ErrorCode } from '@/utils/error-codes';
-import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { useAppRefreshBus, type NormalizedRefreshEvent } from '@/composables/useAppRefreshBus';
 
 export type AsyncViewStatus = 'idle' | 'loading' | 'ready' | 'forbidden' | 'error';
 
@@ -137,26 +137,37 @@ export interface KeepAliveRefreshOptions {
   onDeactivate?: () => void;
 }
 
+const GLOBAL_VERSION_KEY = '__global__';
+
 /**
- * 统一管理 `<keep-alive>` 页面首进防双拉、失活清理与版本化脏标补刷。
+ * 统一管理 `<keep-alive>` 页面首进防双拉、活跃态总线订阅、失活清理与版本化脏标补刷。
  */
 export function useKeepAliveRefresh(options: KeepAliveRefreshOptions) {
-  const { getTopicVersion } = useAppRefreshBus();
-  const topics = options.topics || [];
+  const { getTopicVersion, subscribeModule } = useAppRefreshBus();
+  const topics = Array.from(
+    new Set((options.topics || []).map((topic) => String(topic || '').trim()).filter(Boolean))
+  );
+  const trackedVersionKeys = [GLOBAL_VERSION_KEY, ...topics];
   const lastSeenVersions = new Map<string, number>();
 
   let skipFirstActivated = true;
+  let stopSubscriptions: Array<() => void> = [];
   const isActive = ref(true);
 
+  const readTopicVersion = (key: string): number => {
+    if (typeof getTopicVersion !== 'function') return 0;
+    return key === GLOBAL_VERSION_KEY ? getTopicVersion('') : getTopicVersion(key);
+  };
+
   const snapshotVersions = (): void => {
-    for (const topic of topics) {
-      lastSeenVersions.set(topic, getTopicVersion(topic));
+    for (const key of trackedVersionKeys) {
+      lastSeenVersions.set(key, readTopicVersion(key));
     }
   };
 
   const hasDirtyTopic = (): boolean => {
-    for (const topic of topics) {
-      if (getTopicVersion(topic) !== (lastSeenVersions.get(topic) ?? 0)) {
+    for (const key of trackedVersionKeys) {
+      if (readTopicVersion(key) !== (lastSeenVersions.get(key) ?? 0)) {
         return true;
       }
     }
@@ -181,10 +192,61 @@ export function useKeepAliveRefresh(options: KeepAliveRefreshOptions) {
     }
   };
 
+  const isRelevantRefreshEvent = (event?: NormalizedRefreshEvent): boolean => {
+    if (!event) return true;
+    const mod = String(event.module || '').trim();
+    const domain = String(event.domain || '').trim();
+    // 全局刷新（Header 刷新按钮 / publishRefresh({ module: '' }) / publishDomainRefresh('all')）
+    if (!mod || mod === 'all' || domain === 'all') {
+      return true;
+    }
+    if (topics.length === 0) {
+      return false;
+    }
+    if (topics.includes(mod) || (domain && topics.includes(domain))) {
+      return true;
+    }
+    if (Array.isArray(event.affectedTopics)) {
+      return event.affectedTopics.some((topic) => topics.includes(String(topic || '').trim()));
+    }
+    return false;
+  };
+
+  const handleBusRefresh = (event: NormalizedRefreshEvent): void => {
+    if (!isActive.value || !isRelevantRefreshEvent(event)) return;
+    snapshotVersions();
+    runRefresh();
+  };
+
+  const startRefreshSubscriptions = (): void => {
+    if (stopSubscriptions.length > 0 || typeof subscribeModule !== 'function') return;
+    const unsubs: Array<() => void> = [];
+    // 活跃态统一监听全局刷新（''）及全部声明的 topics；同一回调引用在总线层自动去重
+    unsubs.push(subscribeModule('', handleBusRefresh));
+    for (const topic of topics) {
+      unsubs.push(subscribeModule(topic, handleBusRefresh));
+    }
+    stopSubscriptions = unsubs;
+  };
+
+  const stopRefreshSubscriptions = (): void => {
+    if (stopSubscriptions.length === 0) return;
+    const toStop = stopSubscriptions;
+    stopSubscriptions = [];
+    for (const unsub of toStop) {
+      try {
+        unsub();
+      } catch {
+        // 忽略单个退订异常
+      }
+    }
+  };
+
   onMounted(() => {
     isActive.value = true;
     skipFirstActivated = true;
     snapshotVersions();
+    startRefreshSubscriptions();
     options.onActivate?.();
     runInitial();
   });
@@ -195,6 +257,7 @@ export function useKeepAliveRefresh(options: KeepAliveRefreshOptions) {
       skipFirstActivated = false;
       return;
     }
+    startRefreshSubscriptions();
     options.onActivate?.();
     const dirty = hasDirtyTopic();
     if (options.alwaysRefreshOnActivate || dirty) {
@@ -205,13 +268,15 @@ export function useKeepAliveRefresh(options: KeepAliveRefreshOptions) {
 
   onDeactivated(() => {
     isActive.value = false;
-    snapshotVersions();
+    stopRefreshSubscriptions();
+    // 严禁在失活时 snapshotVersions()，避免抹平活跃期未消费或即将到达的脏标
     options.onDeactivate?.();
   });
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
       isActive.value = false;
+      stopRefreshSubscriptions();
       options.onDeactivate?.();
     });
   }

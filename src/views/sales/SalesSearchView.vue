@@ -1586,6 +1586,7 @@ watch(
 );
 
 const keepAliveRestored = ref(false);
+let skipFirstActivated = true;
 let keepAliveRestoreRaf1 = null;
 let keepAliveRestoreRaf2 = null;
 
@@ -1603,6 +1604,10 @@ const cancelKeepAliveRestoreRaf = () => {
 
 onActivated(() => {
   isViewActive.value = true;
+  if (skipFirstActivated) {
+    skipFirstActivated = false;
+    return;
+  }
   bindPasteListener();
   const changed = hydrateFromQuery(route.query || {});
   liveTypingQuery.value = keyword.value;
@@ -1650,6 +1655,7 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   isViewActive.value = true;
+  skipFirstActivated = true;
   bindPasteListener();
   loadDiscoveryData();
   probeVisualSearchStatus();

@@ -7,9 +7,13 @@ const mocks = vi.hoisted(() => ({
   addToast: vi.fn(),
 }));
 
-vi.mock('@/utils/http-core', () => ({
-  request: mocks.request,
-}));
+vi.mock('@/utils/http-core', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    request: mocks.request,
+  };
+});
 
 vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ addToast: mocks.addToast }),

@@ -76,6 +76,13 @@ export interface PaletteGroup {
   items: PaletteRenderEntry[];
 }
 
+const REMOTE_SEARCH_PERMISSIONS = [
+  'files:read',
+  'products:read',
+  'orders:read',
+  'orders:manage',
+] as const;
+
 const CATEGORY_ORDER: readonly PaletteCategory[] = [
   'navigation',
   'actions',
@@ -200,8 +207,13 @@ export function useCommandPalette() {
 
   // ---------- 远程搜索 ----------
 
+  const canPerformRemoteSearch = computed<boolean>(() => {
+    if (!permissionsLoaded.value) return false;
+    return REMOTE_SEARCH_PERMISSIONS.some((permission) => hasPermission(permission));
+  });
+
   const performRemoteSearch = async (q: string) => {
-    if (!q || q.length < 2) {
+    if (!q || q.length < 2 || !canPerformRemoteSearch.value) {
       cancelPendingRemoteSearch();
       searchResults.value = [];
       return;
@@ -259,7 +271,7 @@ export function useCommandPalette() {
           searchTimeout = null;
         }
         const trimmed = newVal ? newVal.trim() : '';
-        if (trimmed.length < 2) {
+        if (trimmed.length < 2 || !canPerformRemoteSearch.value) {
           cancelPendingRemoteSearch();
           searchResults.value = [];
           return;

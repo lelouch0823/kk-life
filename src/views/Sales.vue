@@ -257,7 +257,6 @@ import { useSalesOrderStateMachine } from '@/composables/sales/useSalesOrderStat
 import { useNotifications } from '@/composables/useNotifications';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useSearchState } from '@/composables/useSearchState';
-import { onSalesSessionExpired } from '@/composables/useRequestAdapters';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { useSalesPreorderBag } from '@/composables/sales/useSalesPreorderBag';
@@ -296,6 +295,7 @@ const {
   mustChangePassword: unifiedMustChangePassword,
   checkAuth: checkUnifiedAuth,
   clearSessionState: clearUnifiedSessionState,
+  onSessionInvalidated: onUnifiedSessionInvalidated,
   logout: unifiedLogout,
   logoutAll: unifiedLogoutAll,
 } = useAuth();
@@ -469,14 +469,12 @@ const salesOrderEntry = computed(() =>
 const { searchQuery } = useSearchState();
 const orderStatusFilter = ref('');
 
-// 待审核红点：优先采用未过滤基线数，切到其他状态筛选时绝不误归零
+// 待审核红点：严格以 /api/sales/stats 为单一真源，严禁由第 1 页局部切片覆写
 const pendingOrderCount = computed(() => {
   if (baselinePendingCount.value !== null) {
     return baselinePendingCount.value;
   }
-  return orders.value.filter(
-    (item) => String(item?.status || '').toLowerCase() === 'pending'
-  ).length;
+  return 0;
 });
 
 const bottomNavItems = computed(() => [
@@ -512,9 +510,13 @@ const bottomNavItems = computed(() => [
   },
 ]);
 
+let pendingBadgeRequestId = 0;
+
 const refreshPendingBadgeFromStats = async () => {
+  const reqId = ++pendingBadgeRequestId;
   try {
     const res = await salesApi.stats();
+    if (reqId !== pendingBadgeRequestId) return;
     if (res?.ok && res.data && typeof res.data === 'object') {
       const pending = Number(res.data.pendingOrders ?? res.data.pending);
       if (Number.isFinite(pending) && pending >= 0) {
@@ -590,13 +592,6 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
         ordersListTruncated.value = false;
       }
 
-      // 仅在无状态/关键词筛选的第 1 页更新基准待审核数
-      if (!append && !String(search || '').trim() && !String(status || '').trim()) {
-        baselinePendingCount.value = orders.value.filter(
-          (item) => String(item?.status || '').toLowerCase() === 'pending'
-        ).length;
-      }
-
       return { ok: true, data: { orders: orders.value }, status: res.status };
     } finally {
       ordersLoading.value = false;
@@ -609,6 +604,7 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
         : {};
     const res = await salesApi.create(orderPayload, ctx?.idempotencyKey);
     if (res.ok) {
+      void refreshPendingBadgeFromStats();
       return { ok: true, data: res.data ?? null, status: res.status };
     }
     return {
@@ -844,14 +840,17 @@ const redirectToUnifiedLogin = async ({ expired = false, preserveRedirect = true
   await router.replace(Object.keys(query).length > 0 ? { path: '/login', query } : '/login');
 };
 
+// 登出统一走 /api/v1/auth/logout（与 /api/v1/auth/logout-all）单口，杜绝与旧 /api/sales/auth/logout 双发吊销
 const handleLogout = async () => {
-  await Promise.allSettled([salesApi.logout(), unifiedLogout()]);
-  await redirectToUnifiedLogin({ expired: false, preserveRedirect: false });
+  await unifiedLogout();
+  resetToLoggedOutState();
+  await router.replace('/login');
 };
 
 const handleLogoutAll = async () => {
-  await Promise.allSettled([salesApi.logoutAll(), unifiedLogoutAll()]);
-  await redirectToUnifiedLogin({ expired: false, preserveRedirect: false });
+  await unifiedLogoutAll();
+  resetToLoggedOutState();
+  await router.replace('/login');
 };
 
 // Provide shared sales context to all child views
@@ -975,11 +974,16 @@ onMounted(async () => {
   syncDocumentEditorialAttributes();
   syncMetaThemeColor();
 
-  stopSessionExpiredSubscription = onSalesSessionExpired(() => {
-    if (isAuthenticated.value) {
-      void redirectToUnifiedLogin({ expired: true });
-    }
-  });
+  // 会话失效路由重定向由 src/router/index.ts 经 useAuth().onSessionInvalidated 统一单源接管；
+  // 销售端外壳仅负责同步清理本地轮询、在途飞入动效与分桶状态，杜绝双重 router.replace('/login') 竞态
+  stopSessionExpiredSubscription =
+    typeof onUnifiedSessionInvalidated === 'function'
+      ? onUnifiedSessionInvalidated(() => {
+          if (isAuthenticated.value) {
+            resetToLoggedOutState();
+          }
+        })
+      : null;
 
   stopSalesOrdersRefreshSubscription = subscribeModule('salesOrders', async () => {
     if (isAuthenticated.value) {

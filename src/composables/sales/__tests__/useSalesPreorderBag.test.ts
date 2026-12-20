@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { runSessionCleanup } from '@/utils/session-cleanup';
 import {
   _resetSalesPreorderBagForTest,
   extractVariantSpecFields,
@@ -278,5 +279,27 @@ describe('useSalesPreorderBag', () => {
     expect(eur?.unavailable).toBe(false);
     expect(bag.lastRefreshFailedCount.value).toBe(1);
     expect(cny?.unitPrice).toBeNull();
+  });
+
+  it('removes persisted kk_sales_preorder_bag_v1:* keys from localStorage on runSessionCleanup()', () => {
+    const bag = useSalesPreorderBag();
+    bag.setSalespersonScope('sp-logout-test');
+    bag.addItem({
+      productId: 'p-1',
+      variantId: 'v-1',
+      productName: '测试单品',
+      preorderQty: 2,
+    });
+    localStorage.setItem('kk_sales_preorder_bag_v1:sp-old', '[]');
+    localStorage.setItem('unrelated_pref_key', 'keep');
+
+    expect(localStorage.getItem('kk_sales_preorder_bag_v1:sp-logout-test')).not.toBeNull();
+
+    runSessionCleanup();
+
+    expect(bag.itemCount.value).toBe(0);
+    expect(localStorage.getItem('kk_sales_preorder_bag_v1:sp-logout-test')).toBeNull();
+    expect(localStorage.getItem('kk_sales_preorder_bag_v1:sp-old')).toBeNull();
+    expect(localStorage.getItem('unrelated_pref_key')).toBe('keep');
   });
 });

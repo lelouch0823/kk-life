@@ -351,10 +351,27 @@ describe('manage core authz gates', () => {
       },
     };
 
-    // 1. viewer / user / store_manager 均无 products:manage，访问 scope=products 必须 403
+    // 1. 无 products:read 权限的 user / auditor 访问 scope=products 必须 403；
+    //    具备 products:read 的 viewer / store_manager 允许只读搜索商品
+    for (const user of [
+      { id: 'u-member', type: 'user', role: 'user', permissions: [] },
+      { id: 'u-auditor', type: 'user', role: 'auditor', permissions: [] },
+    ]) {
+      const app = new Hono();
+      withUser(app, user);
+      app.route('/api/manage/search', searchApp);
+
+      const res = await app.request(
+        'http://localhost/api/manage/search?q=lamp&scope=products',
+        { method: 'GET' },
+        { DB: searchDbStub },
+        { waitUntil: vi.fn() }
+      );
+      expect(res.status).toBe(403);
+    }
+
     for (const user of [
       { id: 'u-viewer', type: 'user', role: 'viewer', permissions: [] },
-      { id: 'u-member', type: 'user', role: 'user', permissions: [] },
       {
         id: 'u-sm',
         type: 'user',
@@ -373,32 +390,28 @@ describe('manage core authz gates', () => {
         { DB: searchDbStub },
         { waitUntil: vi.fn() }
       );
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(200);
     }
 
-    // 2. store_manager 访问 scope=all：允许搜文件+门店订单/客户，但严禁触达 products 表
+    // 2. 普通 user（仅有 files:read）访问 scope=all：仅查询 files，严禁触达 products/orders/customers
     executedSql.length = 0;
-    const smApp = new Hono();
-    withUser(smApp, {
-      id: 'u-sm',
-      type: 'user',
-      role: 'store_manager',
-      assignments: [{ role: 'store_manager', scope_type: 'store', scope_id: 'store_hz' }],
-      permissions: [],
-    });
-    smApp.route('/api/manage/search', searchApp);
-    const smAllRes = await smApp.request(
+    const memberApp = new Hono();
+    withUser(memberApp, { id: 'u-member', type: 'user', role: 'user', permissions: [] });
+    memberApp.route('/api/manage/search', searchApp);
+    const memberAllRes = await memberApp.request(
       'http://localhost/api/manage/search?q=lamp&scope=all',
       { method: 'GET' },
       { DB: searchDbStub },
       { waitUntil: vi.fn() }
     );
-    expect(smAllRes.status).toBe(200);
-    const smAllBody = await smAllRes.json();
-    expect(smAllBody.data.map((item) => item.result_type)).not.toContain('product');
+    expect(memberAllRes.status).toBe(200);
+    const memberAllBody = await memberAllRes.json();
+    expect(memberAllBody.data.map((item) => item.result_type)).toEqual(['file']);
     expect(executedSql.some((s) => s.includes('FROM products'))).toBe(false);
+    expect(executedSql.some((s) => s.includes('FROM orders'))).toBe(false);
+    expect(executedSql.some((s) => s.includes('FROM customers'))).toBe(false);
 
-    // 3. auditor 三域均无权限，访问 scope=all 必须 403
+    // 3. auditor 所有搜索域均无权限，访问 scope=all 必须 403
     const auditorApp = new Hono();
     withUser(auditorApp, { id: 'u-auditor', type: 'user', role: 'auditor', permissions: [] });
     auditorApp.route('/api/manage/search', searchApp);

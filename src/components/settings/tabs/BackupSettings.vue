@@ -130,7 +130,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, onUnmounted, computed } from 'vue';
 import SettingsSection from '../SettingsSection.vue';
 import BackupRestoreDialog from '@/components/settings/backup/BackupRestoreDialog.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -140,6 +140,8 @@ import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { extractErrorMessage } from '@/utils/api-helpers';
+import { isAbortError } from '@/utils/app-error';
+import { HTTP_TIMEOUT } from '@/utils/http-core';
 import { triggerBlobDownload } from '@/utils/download';
 import { formatSize, formatDate } from '@/utils/formatters';
 
@@ -160,6 +162,8 @@ const restoreLoading = ref(false);
 const activeRestoreAction = ref(null);
 
 let restoreActionSeq = 0;
+const lifecycleAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+const lifecycleSignal = lifecycleAbortController?.signal;
 
 const columns = computed(() => [
   {
@@ -192,8 +196,12 @@ const fetchBackups = async () => {
   loadError.value = '';
   try {
     loading.value = true;
-    const res = await authFetch('/api/manage/backups');
+    const res = await authFetch(
+      '/api/manage/backups',
+      lifecycleSignal ? { signal: lifecycleSignal } : undefined
+    );
     const json = await res.json();
+    if (lifecycleSignal?.aborted) return;
     if (json.success) {
       backups.value = json.data || [];
     } else {
@@ -202,6 +210,7 @@ const fetchBackups = async () => {
       addToast({ type: 'error', message: msg });
     }
   } catch (err) {
+    if (isAbortError(err) || lifecycleSignal?.aborted) return;
     const msg = extractErrorMessage(err, t('settings.backup.loadFailed'));
     loadError.value = msg;
     addToast({ type: 'error', message: msg });
@@ -214,8 +223,13 @@ const createBackup = async () => {
   if (creating.value) return;
   try {
     creating.value = true;
-    const res = await authFetch('/api/manage/backups', { method: 'POST' });
+    const res = await authFetch('/api/manage/backups', {
+      method: 'POST',
+      timeout: HTTP_TIMEOUT.LONG_OPERATION,
+      ...(lifecycleSignal ? { signal: lifecycleSignal } : {}),
+    });
     const json = await res.json();
+    if (lifecycleSignal?.aborted) return;
 
     if (json.success) {
       addToast({ type: 'success', message: t('settings.backup.createSuccess') });
@@ -224,6 +238,7 @@ const createBackup = async () => {
       addToast({ type: 'error', message: json.error || t('settings.backup.createFailed') });
     }
   } catch (err) {
+    if (isAbortError(err) || lifecycleSignal?.aborted) return;
     addToast({
       type: 'error',
       message: extractErrorMessage(err, t('settings.backup.createFailed')),
@@ -244,9 +259,13 @@ const executeRestoreAction = async (action, backup = selectedBackup.value) => {
     restoreLoading.value = true;
     activeRestoreAction.value = action;
     const endpoint = `/api/manage/backups/${encodeURIComponent(backup.name)}/${action}`;
-    const res = await authFetch(endpoint, { method: 'POST' });
+    const res = await authFetch(endpoint, {
+      method: 'POST',
+      timeout: HTTP_TIMEOUT.LONG_OPERATION,
+      ...(lifecycleSignal ? { signal: lifecycleSignal } : {}),
+    });
     const json = await res.json();
-    if (seq !== restoreActionSeq) return;
+    if (seq !== restoreActionSeq || lifecycleSignal?.aborted) return;
 
     if (json.success) {
       restoreResult.value = json.data;
@@ -261,7 +280,7 @@ const executeRestoreAction = async (action, backup = selectedBackup.value) => {
       });
     }
   } catch (err) {
-    if (seq !== restoreActionSeq) return;
+    if (seq !== restoreActionSeq || isAbortError(err) || lifecycleSignal?.aborted) return;
     addToast({
       type: 'error',
       message: extractErrorMessage(err, t('settings.backup.restoreFailed', 'Backup restore failed')),
@@ -298,10 +317,15 @@ const downloadBackup = async (backup) => {
   if (!backup?.name || downloadingName.value === backup.name) return;
   downloadingName.value = backup.name;
   try {
-    const res = await authFetch(`/api/manage/backups/${encodeURIComponent(backup.name)}`);
+    const res = await authFetch(`/api/manage/backups/${encodeURIComponent(backup.name)}`, {
+      timeout: HTTP_TIMEOUT.STREAM,
+      ...(lifecycleSignal ? { signal: lifecycleSignal } : {}),
+    });
     const blob = await res.blob();
+    if (lifecycleSignal?.aborted) return;
     triggerBlobDownload(blob, res.headers?.get?.('Content-Disposition'), backup.name);
   } catch (err) {
+    if (isAbortError(err) || lifecycleSignal?.aborted) return;
     addToast({ type: 'error', message: extractErrorMessage(err, t('common.operationFailed')) });
   } finally {
     if (downloadingName.value === backup.name) {
@@ -312,5 +336,10 @@ const downloadBackup = async (backup) => {
 
 onMounted(() => {
   fetchBackups();
+});
+
+onUnmounted(() => {
+  restoreActionSeq += 1;
+  lifecycleAbortController?.abort();
 });
 </script>

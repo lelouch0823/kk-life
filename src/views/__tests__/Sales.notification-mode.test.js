@@ -18,6 +18,10 @@ const mocks = vi.hoisted(() => ({
   statsApi: vi.fn(),
   logoutApi: vi.fn(),
   logoutAllApi: vi.fn(),
+  unifiedLogout: vi.fn(async () => ({ ok: true })),
+  unifiedLogoutAll: vi.fn(async () => ({ ok: true })),
+  clearUnifiedSessionState: vi.fn(),
+  checkUnifiedAuth: vi.fn(async () => true),
   setSalesMode: vi.fn(),
   startNotificationPolling: vi.fn(),
   stopNotificationPolling: vi.fn(),
@@ -41,16 +45,28 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: mocks.routerPush, replace: mocks.routerReplace }),
 }));
 
+vi.mock('@/composables/useAuth', () => ({
+  useAuth: () => ({
+    canAccessAdmin: ref(false),
+    currentUser: ref({ id: 'sp-1', role: 'sales' }),
+    mustChangePassword: ref(false),
+    checkAuth: mocks.checkUnifiedAuth,
+    clearSessionState: mocks.clearUnifiedSessionState,
+    onSessionInvalidated: (fn) => {
+      mocks.sessionExpiredHandler = fn;
+      return () => {
+        mocks.sessionExpiredHandler = null;
+      };
+    },
+    logout: mocks.unifiedLogout,
+    logoutAll: mocks.unifiedLogoutAll,
+  }),
+}));
+
 vi.mock('@/composables/useRequestAdapters', () => ({
   useRequestAdapters: () => ({
     requestSales: vi.fn(),
   }),
-  onSalesSessionExpired: (fn) => {
-    mocks.sessionExpiredHandler = fn;
-    return () => {
-      mocks.sessionExpiredHandler = null;
-    };
-  },
 }));
 
 vi.mock('@/composables/sales/useSalesOrderApi', () => ({
@@ -170,7 +186,7 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     });
   });
 
-  it('activates notifications without unsolicited push prompt and redirects to /login on session expiration', async () => {
+  it('activates notifications without unsolicited push prompt and cleans up sales state on unified session invalidation without duplicate redirect', async () => {
     const wrapper = mountSales();
     await flushPromises();
 
@@ -179,15 +195,60 @@ describe('Sales notification mode & stateful session lifecycle', () => {
     // 绝不在页面挂载时未经用户手势自动弹浏览器通知权限框
     expect(mocks.requestPermission).not.toHaveBeenCalled();
 
-    // 模拟单飞 refresh 失败触发全局会话过期事件
-    mocks.sessionExpiredHandler?.();
+    // 模拟全局 useAuth().onSessionInvalidated 广播（由 router/index.ts 单源负责跳 /login）
+    mocks.sessionExpiredHandler?.('expired');
     await flushPromises();
 
     expect(mocks.stopNotificationPolling).toHaveBeenCalled();
-    expect(mocks.routerReplace).toHaveBeenCalledWith({
-      path: '/login',
-      query: { redirect: '/sales/stats', reason: 'expired' },
+    // 销售外壳不再二次调用 router.replace('/login')，杜绝与全局路由守卫双重跳转竞态
+    expect(mocks.routerReplace).not.toHaveBeenCalled();
+
+    wrapper.unmount();
+  });
+
+  it('keeps baselinePendingCount sourced solely from /api/sales/stats even when page 1 order list has different pending count', async () => {
+    mocks.statsApi.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: { pendingOrders: 35 },
+      error: null,
     });
+    mocks.listApi.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      data: [{ id: 'o-1', status: 'pending' }, { id: 'o-2', status: 'confirmed' }],
+      pagination: { page: 1, limit: 20, total: 50, totalPages: 3 },
+      error: null,
+    });
+
+    const wrapper = mountSales();
+    await flushPromises();
+
+    // 手动触发第 1 页无筛选订单加载，绝不拿局部 1 条 pending 覆写 /api/sales/stats 返回的全量 35
+    await mocks.capturedStateMachineActions.loadOrders({ page: 1, append: false, search: '', status: '' });
+    await flushPromises();
+
+    const bottomNav = wrapper.findComponent({ name: 'SalesBottomNav' });
+    const ordersNavItem = bottomNav.props('items')?.find((item) => item.key === 'orders');
+    expect(ordersNavItem?.badge).toBe(35);
+
+    wrapper.unmount();
+  });
+
+  it('uses unified /api/v1/auth/logout single endpoint without double-calling legacy salesApi.logout', async () => {
+    const wrapper = mountSales();
+    await flushPromises();
+
+    // 通过 provide 的 salesContext 验证 logout 单口收敛
+    const provided = wrapper.vm.$.provides?.salesContext;
+    await provided.logout();
+    expect(mocks.unifiedLogout).toHaveBeenCalledTimes(1);
+    expect(mocks.logoutApi).not.toHaveBeenCalled();
+    expect(mocks.routerReplace).toHaveBeenCalledWith('/login');
+
+    await provided.logoutAll();
+    expect(mocks.unifiedLogoutAll).toHaveBeenCalledTimes(1);
+    expect(mocks.logoutAllApi).not.toHaveBeenCalled();
 
     wrapper.unmount();
   });

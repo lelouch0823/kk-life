@@ -129,10 +129,10 @@ export function clearSalesPreorderBagSessionState(): void {
   lastRefreshFailedCount.value = 0;
 }
 
-// 仅在退出登录/401 清空内存与中断刷新；保留各账号分桶持久化或按账号切回，
-// 如需彻底清退本地多账号残留则同步清空当前前缀下的历史草稿。
+// 退出登录 / 401 / 切号时严格按两阶段同步清空内存与在途刷新，并清理本地所有分桶预购袋草稿防跨账号残留
 registerSessionStore({
   clearMemoryAndTimers: clearSalesPreorderBagSessionState,
+  storageKeys: [{ prefix: STORAGE_PREFIX }],
 });
 
 export function makePreorderBagKey(productId: string, variantId: string): string {

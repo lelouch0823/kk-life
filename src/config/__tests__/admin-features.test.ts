@@ -29,6 +29,12 @@ describe('admin feature manifest', () => {
       permission: 'audit:read',
       icon: 'arrow-path',
     });
+    expect(getAdminFeatureByKey('products')).toMatchObject({
+      key: 'products',
+      path: 'products',
+      name: 'Products',
+      permission: 'products:read',
+    });
     expect(getAdminFeaturePath('outbox-ops')).toBe('/admin/outbox-ops');
   });
 

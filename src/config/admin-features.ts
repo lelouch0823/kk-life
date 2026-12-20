@@ -80,7 +80,7 @@ export const adminFeatures = Object.freeze(
       name: 'Products',
       component: () => import('@/components/ProductManager.vue'),
       titleKey: 'router.product_management',
-      permission: 'products:manage',
+      permission: 'products:read',
       icon: 'cube',
       labelKey: 'views.products',
       commandKeywords: ['products', '商品'],

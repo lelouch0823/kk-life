@@ -228,21 +228,32 @@ describe('useUploadQueue public behavior', () => {
 
     expect(queueApi.isMinimized.value).toBe(false);
     expect(mocks.compressImage).toHaveBeenCalledTimes(1);
-    expect(mocks.requestAuth).toHaveBeenCalledWith('/api/manage/files/check-hash', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ original_hash: 'original-hash' }),
-    });
-    // R2：秒传命中必须发生服务端建行调用（instant-upload），而不是本地跳过
-    expect(mocks.requestAuth).toHaveBeenCalledWith('/api/manage/files/instant-upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        original_hash: 'original-hash',
-        folderId: 'folder-1',
-        name: 'photo.jpg',
-      }),
-    });
+    expect(mocks.requestAuth).toHaveBeenCalledWith(
+      '/api/manage/files/check-hash',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ original_hash: 'original-hash' }),
+        signal: expect.any(AbortSignal),
+      })
+    );
+    // R2 + P2-6：秒传命中必须发生服务端建行调用（instant-upload），并透传独立 AbortSignal 与 Idempotency-Key
+    expect(mocks.requestAuth).toHaveBeenCalledWith(
+      '/api/manage/files/instant-upload',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'Idempotency-Key': expect.stringMatching(/^idem-/),
+        }),
+        body: JSON.stringify({
+          original_hash: 'original-hash',
+          folderId: 'folder-1',
+          name: 'photo.jpg',
+        }),
+        signal: expect.any(AbortSignal),
+      })
+    );
     expect(queueApi.queue.value[0]).toEqual(
       expect.objectContaining({
         status: 'success',
@@ -595,5 +606,44 @@ describe('useUploadQueue public behavior', () => {
     expect(queueApi.activeCount.value).toBe(3);
     expect(queueApi.pendingCount.value).toBe(1);
     queueApi.clearAll();
+  });
+
+  it('aborts in-flight claimInstantUpload AbortSignal on removeFile and prevents ghost file or fallback XHR', async () => {
+    let capturedClaimSignal;
+    let resolveClaim;
+    mocks.requestAuth
+      .mockResolvedValueOnce({
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: { exists: true, file: { id: 'existing-file' } },
+          }),
+      })
+      .mockImplementationOnce((_url, options) => {
+        capturedClaimSignal = options.signal;
+        return new Promise((resolve) => {
+          resolveClaim = resolve;
+        });
+      });
+
+    const queueApi = useUploadQueue();
+    const img = new File(['image'], 'cancel-claim.jpg', { type: 'image/jpeg' });
+    queueApi.addFiles([img], 'folder-claim');
+    await flushPromises();
+
+    expect(capturedClaimSignal).toBeDefined();
+    expect(capturedClaimSignal.aborted).toBe(false);
+
+    // 在秒传认领阶段取消任务：独立 AbortController 立即中止，不回退 XHR 也不泄露槽位
+    queueApi.removeFile(queueApi.queue.value[0].id);
+    expect(capturedClaimSignal.aborted).toBe(true);
+
+    resolveClaim({
+      json: () => Promise.resolve({ success: true, data: { exists: true, file: { id: 'ghost' } } }),
+    });
+    await flushPromises();
+
+    expect(mocks.xhrInstances).toHaveLength(0);
+    expect(queueApi.isUploading.value).toBe(false);
   });
 });

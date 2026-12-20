@@ -6,9 +6,13 @@ const mockRequest = vi.fn();
 const mockAuthFetch = vi.fn();
 const mockAddToast = vi.fn();
 
-vi.mock('@/utils/http-core', () => ({
-  request: (...args) => mockRequest(...args),
-}));
+vi.mock('@/utils/http-core', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    request: (...args) => mockRequest(...args),
+  };
+});
 
 vi.mock('@/composables/useAuth', () => ({
   useAuth: () => ({

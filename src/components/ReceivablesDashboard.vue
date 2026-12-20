@@ -154,9 +154,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
+import { useKeepAliveRefresh } from '@/composables/useAsyncView';
+import { isAbortError } from '@/utils/app-error';
 import { API } from '@/utils/constants';
 import { formatReadableLabel } from '@/utils/event-display';
 import { formatCurrency } from '@/utils/formatters';
@@ -178,15 +180,37 @@ const summary = ref({
   topDebtors: [],
 });
 
+let loadSeq = 0;
+let activeController = null;
+
+function abortPendingLoad() {
+  loadSeq += 1;
+  if (activeController) {
+    activeController.abort();
+    activeController = null;
+  }
+}
+
 /**
- * 加载应收账款数据
+ * 加载应收账款数据（含请求序号与 AbortController 并发守卫）
  */
 async function loadReceivables() {
+  const seq = ++loadSeq;
+  if (activeController) {
+    activeController.abort();
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  activeController = controller;
+
   loading.value = true;
   loadError.value = '';
   try {
-    const res = await authFetch(API.MANAGE_RECEIVABLES);
+    const res = await authFetch(
+      API.MANAGE_RECEIVABLES,
+      controller ? { signal: controller.signal } : undefined
+    );
     const data = await res.json();
+    if (seq !== loadSeq || controller?.signal.aborted) return;
 
     if (data.success) {
       summary.value = data.data;
@@ -194,9 +218,15 @@ async function loadReceivables() {
       loadError.value = data.message || t('common.loadFailed');
     }
   } catch (err) {
+    if (seq !== loadSeq || isAbortError(err)) return;
     loadError.value = err?.message || t('common.networkError');
   } finally {
-    loading.value = false;
+    if (activeController === controller) {
+      activeController = null;
+    }
+    if (seq === loadSeq) {
+      loading.value = false;
+    }
   }
 }
 
@@ -234,7 +264,13 @@ function getAgingPercent(amount) {
   return Math.min(100, ((Number(amount) || 0) / maxAmount) * 100);
 }
 
-onMounted(() => {
-  loadReceivables();
+useKeepAliveRefresh({
+  topics: ['receivables', 'orders'],
+  load: () => {
+    void loadReceivables();
+  },
+  onDeactivate: () => {
+    abortPendingLoad();
+  },
 });
 </script>

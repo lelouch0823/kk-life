@@ -519,8 +519,11 @@ export function useSalesProducts() {
     } = params;
 
     try {
-      const localPreview = await tryLocalFilterPreview(params);
-      if (requestId !== previewRequestId) {
+      const localPreview = await tryLocalFilterPreview(
+        params,
+        controller ? { signal: controller.signal } : undefined
+      );
+      if (requestId !== previewRequestId || controller?.signal.aborted) {
         return { ok: false, total: null, stale: true };
       }
       if (localPreview) {
@@ -592,8 +595,12 @@ export function useSalesProducts() {
     suggestController = controller;
     const trimmed = String(q || '').trim();
     try {
-      const localSuggest = await tryLocalSuggestions(trimmed, limit);
-      if (requestId !== suggestRequestId) {
+      const localSuggest = await tryLocalSuggestions(
+        trimmed,
+        limit,
+        controller ? { signal: controller.signal } : undefined
+      );
+      if (requestId !== suggestRequestId || controller?.signal.aborted) {
         return {
           ok: false,
           mode: trimmed ? 'suggest' : 'discovery',

@@ -1,13 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import { useFileManager } from '../useFileManager';
 
 const mockAuthFetch = vi.fn();
+const mockIsAuthenticated = ref(false);
+const mockPermissionsLoaded = ref(false);
+const mockHasPermission = vi.fn(() => true);
+const mockLoadPermissions = vi.fn(async () => []);
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
 
 vi.mock('../useAuth', () => ({
   useAuth: () => ({
     authFetch: mockAuthFetch,
+    isAuthenticated: mockIsAuthenticated,
+  }),
+}));
+
+vi.mock('../useAccessControl', () => ({
+  useAccessControl: () => ({
+    hasPermission: mockHasPermission,
+    permissionsLoaded: mockPermissionsLoaded,
+    loadPermissions: mockLoadPermissions,
   }),
 }));
 
@@ -27,6 +41,9 @@ vi.mock('../useI18n', () => ({
 describe('useFileManager authz behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockIsAuthenticated.value = false;
+    mockPermissionsLoaded.value = false;
+    mockHasPermission.mockReturnValue(true);
   });
 
   it('keeps page-level error clean when mutation is forbidden', async () => {
@@ -75,5 +92,29 @@ describe('useFileManager authz behavior', () => {
     expect(store.error.value).toBe(null);
     expect(store.subfolders.value).toEqual([]);
     expect(store.files.value).toEqual([{ id: 'file-1', name: 'root-file.jpg' }]);
+  });
+
+  it('skips /api/manage/folders request entirely when user lacks folders:read permission (zero 403)', async () => {
+    mockIsAuthenticated.value = true;
+    mockPermissionsLoaded.value = true;
+    mockHasPermission.mockImplementation((perm) => perm === 'files:read');
+    mockAuthFetch.mockResolvedValueOnce({
+      json: () =>
+        Promise.resolve({
+          success: true,
+          data: [{ id: 'file-2', name: 'viewer-file.jpg' }],
+        }),
+    });
+
+    const store = useFileManager();
+    await store.loadFolderData();
+
+    expect(mockAuthFetch).toHaveBeenCalledTimes(1);
+    expect(mockAuthFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/manage/files?'),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+    expect(store.subfolders.value).toEqual([]);
+    expect(store.files.value).toEqual([{ id: 'file-2', name: 'viewer-file.jpg' }]);
   });
 });

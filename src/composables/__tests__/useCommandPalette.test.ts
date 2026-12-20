@@ -4,7 +4,7 @@ import { effectScope, ref } from 'vue';
 const routerPushMock = vi.fn();
 const authFetchMock = vi.fn();
 const permissionsLoaded = ref(true);
-const hasPermissionMock = vi.fn(() => true);
+const hasPermissionMock = vi.fn((_permission: string) => true);
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({
@@ -125,6 +125,24 @@ describe('useCommandPalette (single ordered source of truth & entity deep-link)'
     expect(palette.selectedIndex.value).toBe(0);
     palette.moveDown();
     expect(palette.selectedIndex.value).toBe(0);
+
+    scope.stop();
+  });
+
+  it('skips remote /api/manage/search requests completely when user lacks all search domain permissions (e.g. auditor)', async () => {
+    hasPermissionMock.mockImplementation((perm: string) => perm === 'audit:read');
+
+    const scope = effectScope();
+    let palette!: ReturnType<typeof useCommandPalette>;
+    scope.run(() => {
+      palette = useCommandPalette();
+      palette.open();
+      palette.query.value = 'audit';
+    });
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(authFetchMock).not.toHaveBeenCalled();
+    expect(palette.searchResults.value).toEqual([]);
 
     scope.stop();
   });

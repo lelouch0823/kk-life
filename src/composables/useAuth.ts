@@ -11,7 +11,11 @@
  */
 import { computed, ref, type Ref } from 'vue';
 import { API } from '@/utils/constants';
-import { request } from '@/utils/http-core';
+import {
+  abortControllerWithReason,
+  composeAbortSignals,
+  request,
+} from '@/utils/http-core';
 import { injectIdempotencyKey } from '@/utils/idempotency';
 import { isAbortError } from '@/utils/app-error';
 import { registerSessionStore, runSessionCleanup } from '@/utils/session-cleanup';
@@ -166,70 +170,6 @@ let sessionChannel: BroadcastChannel | null = null;
 let crossTabSyncInitialized = false;
 // 等待跨标签会话刷新恢复的唤醒回调集合（409 CONCURRENT_REFRESH 期间可被胜出标签提前唤醒）
 const sessionRefreshedWaiters = new Set<() => void>();
-
-function abortControllerWithReason(controller: AbortController, reason?: unknown): void {
-  if (controller.signal.aborted) return;
-  try {
-    controller.abort(reason);
-  } catch {
-    controller.abort();
-  }
-}
-
-/**
- * 组合调用方 AbortSignal 与会话级 AbortSignal：
- * - 优先原生 `AbortSignal.any()`（零泄漏，响应头返回后仍保持连通，SSE/大包体可随时中止）；
- * - 降级环境使用桥接 AbortController，仅在失败/抛错退出时清理，成功返回 Response 不拆链。
- */
-function mergeAbortSignals(signals: Array<AbortSignal | null | undefined>): {
-  signal?: AbortSignal;
-  cleanup: () => void;
-} {
-  const activeSignals = signals.filter((signal): signal is AbortSignal => Boolean(signal));
-  if (activeSignals.length === 0) {
-    return { cleanup: () => {} };
-  }
-  if (activeSignals.length === 1) {
-    return { signal: activeSignals[0], cleanup: () => {} };
-  }
-
-  const abortSignalCtor =
-    typeof AbortSignal !== 'undefined'
-      ? (AbortSignal as typeof AbortSignal & { any?: (list: AbortSignal[]) => AbortSignal })
-      : undefined;
-
-  if (abortSignalCtor && typeof abortSignalCtor.any === 'function') {
-    return {
-      signal: abortSignalCtor.any(activeSignals),
-      cleanup: () => {},
-    };
-  }
-
-  const controller = new AbortController();
-  const cleanupCallbacks: Array<() => void> = [];
-
-  for (const signal of activeSignals) {
-    const abortFromSignal = (): void => {
-      abortControllerWithReason(controller, signal.reason);
-      for (const cb of cleanupCallbacks) cb();
-      cleanupCallbacks.length = 0;
-    };
-    if (signal.aborted) {
-      abortFromSignal();
-      break;
-    }
-    signal.addEventListener('abort', abortFromSignal, { once: true });
-    cleanupCallbacks.push(() => signal.removeEventListener('abort', abortFromSignal));
-  }
-
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      for (const cb of cleanupCallbacks) cb();
-      cleanupCallbacks.length = 0;
-    },
-  };
-}
 
 function normalizeHydratedUser(
   raw: AuthApiResponse['data'] | UserInfo | null | undefined
@@ -530,7 +470,7 @@ const defaultHome = computed<string>(() => {
     ? '/admin/dashboard'
     : canAccessSales.value
       ? '/sales'
-      : '/admin/forbidden';
+      : '/forbidden';
 });
 
 const managedStores = computed<StoreSummary[]>(() => currentUser.value?.managedStores || []);
@@ -801,7 +741,7 @@ export function useAuth() {
   ): Promise<Response> => {
     const startEpoch = authEpoch;
     const { skipRefresh = false, ...rawOptions } = options;
-    const { signal, cleanup } = mergeAbortSignals([rawOptions.signal, abortController.signal]);
+    const { signal, cleanup } = composeAbortSignals([rawOptions.signal, abortController.signal]);
 
     // 首试前固化变更方法的 Idempotency-Key，确保 401 刷新重试与首试完全同键
     const baseHeaders = new Headers(injectIdempotencyKey(rawOptions.headers, rawOptions.method));

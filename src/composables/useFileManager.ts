@@ -2,6 +2,7 @@ import { ref, computed, getCurrentScope, onScopeDispose } from 'vue';
 import { chunkArray, runBatched } from '@/utils/batch';
 import { useToast } from './useToast';
 import { useAuth } from './useAuth';
+import { useAccessControl } from './useAccessControl';
 import { useI18n } from './useI18n';
 import { useAppRefreshBus } from './useAppRefreshBus';
 import { formatSize, formatDate, getFileExtension, isImage } from '@/utils/formatters';
@@ -107,9 +108,24 @@ function extractApiErrorOrFallback(err: unknown, fallback: string): string {
 
 export function useFileManager() {
   const toast = useToast();
-  const { authFetch } = useAuth();
+  const { authFetch, isAuthenticated } = useAuth();
+  const { hasPermission, permissionsLoaded, loadPermissions } = useAccessControl();
   const { publishDomainRefresh } = useAppRefreshBus();
   const { t } = useI18n();
+
+  const resolveCanReadFolders = async (): Promise<boolean> => {
+    if (permissionsLoaded.value) {
+      return hasPermission('folders:read');
+    }
+    if (isAuthenticated?.value) {
+      await loadPermissions();
+      if (permissionsLoaded.value) {
+        return hasPermission('folders:read');
+      }
+    }
+    // 权限未水合或瞬态加载失败时交由后端兜底校验，避免误拦截
+    return true;
+  };
 
   const loading = ref<boolean>(false);
   const actionLoading = ref<boolean>(false);
@@ -212,6 +228,14 @@ export function useFileManager() {
 
     try {
       if (folderId) {
+        const canReadFolders = await resolveCanReadFolders();
+        if (seq !== folderRequestSeq || controller.signal.aborted) return;
+        if (!canReadFolders) {
+          subfolders.value = [];
+          files.value = [];
+          setErrorState(t('common.error.forbidden'), 403, { silent });
+          return;
+        }
         const res: FolderDetailResponse = await authFetch(API.FOLDER_BY_ID(folderId), {
           signal: controller.signal,
         }).then((r) => r.json());
@@ -258,9 +282,16 @@ export function useFileManager() {
         return;
       }
 
-      // 根目录首屏加载：文件读取必须成功，文件夹列表按权限降级
+      // 根目录首屏加载：先按 folders:read 前置门控，无文件夹读权限时直接跳过 /folders 杜绝 403
+      const canReadFolders = await resolveCanReadFolders();
+      if (seq !== folderRequestSeq || controller.signal.aborted) return;
+
+      const foldersPromise: Promise<ApiResponse | null> = canReadFolders
+        ? authFetch(API.FOLDERS, { signal: controller.signal }).then((r) => r.json())
+        : Promise.resolve(null);
+
       const [foldersRes, filesRes] = await Promise.allSettled([
-        authFetch(API.FOLDERS, { signal: controller.signal }).then((r) => r.json()),
+        foldersPromise,
         authFetch(`${API.FILES}?limit=${ROOT_FILES_PAGE_SIZE}&page=${rootPage}`, {
           signal: controller.signal,
         }).then((r) => r.json()),
@@ -274,7 +305,9 @@ export function useFileManager() {
       breadcrumbs.value = [];
 
       let folderError: { status: number; message: string } | null = null;
-      if (
+      if (!canReadFolders) {
+        subfolders.value = [];
+      } else if (
         foldersRes.status === 'fulfilled' &&
         foldersRes.value &&
         typeof foldersRes.value === 'object' &&

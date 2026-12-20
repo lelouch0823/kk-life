@@ -139,6 +139,15 @@ const routes: RouteRecordRaw[] = [
     ],
   },
   {
+    path: '/forbidden',
+    name: 'Forbidden',
+    component: () => import('@/views/Forbidden.vue'),
+    meta: {
+      requiresAuth: true,
+      titleKey: 'router.forbidden',
+    },
+  },
+  {
     path: '/admin',
     component: AdminLayout,
     meta: {
@@ -156,9 +165,7 @@ const routes: RouteRecordRaw[] = [
       ...adminFeatureRoutes,
       {
         path: 'forbidden',
-        name: 'Forbidden',
-        component: () => import('@/views/Forbidden.vue'),
-        meta: { titleKey: 'router.forbidden' },
+        redirect: (to) => ({ name: FORBIDDEN_ROUTE_NAME, query: to.query }),
       },
       {
         path: ':pathMatch(.*)*',
@@ -270,7 +277,9 @@ router.beforeEach(async (to, from) => {
   const resolveAuthenticatedHome = () => {
     if (mustChangePassword?.value) return '/change-password';
     if (defaultHome?.value && defaultHome.value !== '/login') return defaultHome.value;
-    return getAdminFeaturePath('dashboard');
+    if (canAccessAdmin?.value) return getAdminFeaturePath('dashboard');
+    if (canAccessSales?.value) return '/sales';
+    return '/forbidden';
   };
 
   const resolveGuestAuthenticatedTarget = () => {

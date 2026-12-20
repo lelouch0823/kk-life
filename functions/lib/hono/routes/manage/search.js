@@ -12,9 +12,12 @@ searchRoute.get(
   async (c, next) => {
     const scope = c.req.query('scope') || 'files';
     if (scope === 'products') {
-      return requirePermission('products:manage')(c, next);
+      return requirePermission('products:read')(c, next);
     }
-    if (scope === 'orders' || scope === 'customers') {
+    if (scope === 'orders') {
+      return requirePermission('orders:read')(c, next);
+    }
+    if (scope === 'customers') {
       return requirePermission('orders:manage')(c, next);
     }
     if (scope === 'all') {
@@ -22,18 +25,20 @@ searchRoute.get(
       if (!user) {
         return c.json({ success: false, error: MSG.AUTH.REQUIRED }, 401);
       }
-      const [canFiles, canProducts, canOrders] = await Promise.all([
+      const [canFiles, canProducts, canOrders, canCustomers] = await Promise.all([
         checkPermission(c, user, 'files:read'),
-        checkPermission(c, user, 'products:manage'),
+        checkPermission(c, user, 'products:read'),
+        checkPermission(c, user, 'orders:read'),
         checkPermission(c, user, 'orders:manage'),
       ]);
-      if (!canFiles && !canProducts && !canOrders) {
+      if (!canFiles && !canProducts && !canOrders && !canCustomers) {
         return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
       }
       c.set('searchDomainPermissions', {
         files: canFiles,
         products: canProducts,
         orders: canOrders,
+        customers: canCustomers,
       });
       return next();
     }
@@ -51,7 +56,9 @@ searchRoute.get(
     const searchRepo = new SearchRepository(db);
     const domainPerms = c.get('searchDomainPermissions') || {};
     const needsOrderScope =
-      scope === 'orders' || scope === 'customers' || (scope === 'all' && Boolean(domainPerms.orders));
+      scope === 'orders' ||
+      scope === 'customers' ||
+      (scope === 'all' && (Boolean(domainPerms.orders) || Boolean(domainPerms.customers)));
     const storeIds = needsOrderScope ? resolveRequestStoreFilter(c) : null;
     const scopeOpt = storeIds !== null ? { storeIds } : undefined;
     let results = [];
@@ -61,7 +68,7 @@ searchRoute.get(
         includeFiles: Boolean(domainPerms.files),
         includeProducts: Boolean(domainPerms.products),
         includeOrders: Boolean(domainPerms.orders),
-        includeCustomers: Boolean(domainPerms.orders),
+        includeCustomers: Boolean(domainPerms.customers),
       });
     } else if (scope === 'products') {
       results = await searchRepo.searchProducts(query);

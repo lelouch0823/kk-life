@@ -73,4 +73,32 @@ describe('useChartTheme & resolveCanvasColor', () => {
       vi.stubGlobal('MutationObserver', OrigMO);
     }
   });
+
+  it('detects theme drift that occurred while stopped (Keep-Alive deactivated) and triggers redraw once on next start()', () => {
+    const onThemeChange = vi.fn();
+    const watcher = useChartTheme(onThemeChange);
+
+    // 初始亮色启动，无漂移不重复触发
+    watcher.start();
+    expect(onThemeChange).toHaveBeenCalledTimes(0);
+
+    // Keep-Alive 失活停止订阅
+    watcher.stop();
+    expect(getActiveChartThemeSubscriberCount()).toBe(0);
+
+    // 失活期间其他页面切换暗黑模式
+    document.documentElement.classList.add('dark');
+    expect(onThemeChange).toHaveBeenCalledTimes(0);
+
+    // 再次激活 start() 时感知实例级 lastAppliedSignature 漂移，自动重绘一次
+    watcher.start();
+    expect(onThemeChange).toHaveBeenCalledTimes(1);
+
+    // 再次 stop/start 且期间主题未再变动 -> 不重复重绘
+    watcher.stop();
+    watcher.start();
+    expect(onThemeChange).toHaveBeenCalledTimes(1);
+
+    watcher.stop();
+  });
 });

@@ -8,11 +8,17 @@ export type RefreshDomain =
   | 'inventory'
   | 'customers'
   | 'stores'
+  | 'members'
   | 'stats'
   | 'files'
   | 'spaces'
   | 'outbox'
+  | 'audit'
   | 'settings'
+  | 'oauth'
+  | 'receivables'
+  | 'goodsOverview'
+  | 'salesOrders'
   | 'all'
   | (string & {});
 
@@ -46,11 +52,17 @@ export const DOMAIN_DEPENDENCY_MATRIX: Readonly<Record<string, readonly string[]
   inventory: Object.freeze(['inventory', 'products', 'goodsOverview', 'stats']),
   customers: Object.freeze(['customers', 'orders', 'stats']),
   stores: Object.freeze(['stores', 'inventory', 'members']),
+  members: Object.freeze(['members', 'stores']),
   stats: Object.freeze(['stats']),
   files: Object.freeze(['files', 'spaces', 'stats']),
   spaces: Object.freeze(['spaces', 'files']),
   outbox: Object.freeze(['outbox', 'audit']),
+  audit: Object.freeze(['audit']),
   settings: Object.freeze(['settings']),
+  oauth: Object.freeze(['oauth']),
+  receivables: Object.freeze(['receivables', 'orders']),
+  goodsOverview: Object.freeze(['goodsOverview', 'products', 'inventory']),
+  salesOrders: Object.freeze(['salesOrders', 'orders']),
 });
 
 const ALL_KNOWN_TOPICS = Object.freeze(
@@ -70,15 +82,30 @@ function normalizeModuleKey(module?: string): string {
   return String(module || '').trim();
 }
 
+function bumpTopics(topics: Iterable<string>): Record<string, number> {
+  const uniqueKeys = new Set<string>();
+  for (const topic of topics) {
+    const key = normalizeModuleKey(topic);
+    if (key) uniqueKeys.add(key);
+  }
+  if (uniqueKeys.size === 0) {
+    return topicVersions.value;
+  }
+
+  const nextVersions: Record<string, number> = { ...topicVersions.value };
+  for (const key of uniqueKeys) {
+    nextVersions[key] = (nextVersions[key] || 0) + 1;
+  }
+  // 单次批量合并写入，消除全局刷新 15+ 次全量响应式对象重建与派发风暴
+  topicVersions.value = nextVersions;
+  return nextVersions;
+}
+
 function bumpTopicVersion(topic: string): number {
   const key = normalizeModuleKey(topic);
   if (!key) return 0;
-  const next = (topicVersions.value[key] || 0) + 1;
-  topicVersions.value = {
-    ...topicVersions.value,
-    [key]: next,
-  };
-  return next;
+  const updated = bumpTopics([key]);
+  return updated[key] || 0;
 }
 
 function invokeListenerSafely(listener: RefreshListener, payload: NormalizedRefreshEvent): void {
@@ -126,12 +153,9 @@ export function useAppRefreshBus() {
 
     lastRefreshEvent.value = payload;
 
-    // 空 module 或 'all' = 全局刷新（Header 刷新按钮）：递增全部主题版本号并通知所有监听者一次
+    // 空 module 或 'all' = 全局刷新（Header 刷新按钮）：单次批量递增全部主题版本号并通知所有监听者一次
     if (!module || module === 'all') {
-      bumpTopicVersion('__global__');
-      for (const topic of resolveDependentTopics('all')) {
-        bumpTopicVersion(topic);
-      }
+      bumpTopics(['__global__', ...resolveDependentTopics('all')]);
       const notified = new Set<RefreshListener>();
       for (const listeners of listenersByModule.values()) {
         for (const listener of listeners) {
@@ -175,13 +199,12 @@ export function useAppRefreshBus() {
 
     lastRefreshEvent.value = payload;
 
-    if (normalizedDomain === 'all') {
-      bumpTopicVersion('__global__');
-    }
+    bumpTopics(
+      normalizedDomain === 'all' ? ['__global__', ...affectedTopics] : affectedTopics
+    );
 
     const notified = new Set<RefreshListener>();
     for (const topic of affectedTopics) {
-      bumpTopicVersion(topic);
       const listeners = listenersByModule.get(topic);
       if (!listeners) continue;
       for (const listener of listeners) {
@@ -230,6 +253,7 @@ export function useAppRefreshBus() {
     lastRefreshEvent,
     topicVersions,
     getTopicVersion,
+    bumpTopics,
     publishRefresh,
     publishDomainRefresh,
     subscribeModule,

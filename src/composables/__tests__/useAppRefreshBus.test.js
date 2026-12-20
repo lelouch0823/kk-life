@@ -67,4 +67,32 @@ describe('useAppRefreshBus', () => {
     stopOrders();
     stopStats();
   });
+
+  it('batches multi-topic version increments into a single reactive topicVersions write and includes oauth domain', async () => {
+    const { watch, nextTick } = await import('vue');
+    const { topicVersions, publishRefresh, bumpTopics, getTopicVersion } = useAppRefreshBus();
+
+    expect(DOMAIN_DEPENDENCY_MATRIX.oauth).toEqual(['oauth']);
+
+    const versionWatchSpy = vi.fn();
+    const stopWatch = watch(topicVersions, versionWatchSpy, { flush: 'sync' });
+
+    // 全局刷新需递增 15+ 个已知 topic 及 __global__，但 topicVersions 仅发生 1 次批量赋值
+    publishRefresh({ module: '' });
+    await nextTick();
+
+    expect(versionWatchSpy).toHaveBeenCalledTimes(1);
+    expect(getTopicVersion('')).toBe(1);
+    expect(getTopicVersion('oauth')).toBe(1);
+    expect(getTopicVersion('receivables')).toBe(1);
+
+    versionWatchSpy.mockClear();
+    bumpTopics(['orders', 'orders', 'receivables', 'oauth']);
+    expect(versionWatchSpy).toHaveBeenCalledTimes(1);
+    expect(getTopicVersion('orders')).toBe(2);
+    expect(getTopicVersion('receivables')).toBe(2);
+    expect(getTopicVersion('oauth')).toBe(2);
+
+    stopWatch();
+  });
 });

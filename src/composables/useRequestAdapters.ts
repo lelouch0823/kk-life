@@ -1,7 +1,7 @@
-import { request } from '@/utils/http-core';
+import { composeAbortSignals, request } from '@/utils/http-core';
 import { injectIdempotencyKey } from '@/utils/idempotency';
 import { isAbortError } from '@/utils/app-error';
-import { useAuth } from '@/composables/useAuth';
+import { onSessionInvalidated, useAuth } from '@/composables/useAuth';
 import { API } from '@/utils/constants';
 
 export interface RequestAdapterOptions extends Omit<RequestInit, 'headers'> {
@@ -22,23 +22,14 @@ const AUTH_NO_REFRESH_PATHS = [
   '/api/sales/wechat-login',
 ];
 
-const salesSessionExpiredListeners = new Set<() => void>();
-
+/**
+ * 兼容别名：统一收敛至 `useAuth().onSessionInvalidated` 单一会话失活源，
+ * 消除销售端与全局路由守卫的双重重定向竞态。
+ */
 export function onSalesSessionExpired(listener: () => void): () => void {
-  salesSessionExpiredListeners.add(listener);
-  return () => {
-    salesSessionExpiredListeners.delete(listener);
-  };
-}
-
-function notifySalesSessionExpired(): void {
-  for (const listener of salesSessionExpiredListeners) {
-    try {
-      listener();
-    } catch {
-      /* 单个监听器异常不影响广播 */
-    }
-  }
+  return onSessionInvalidated(() => {
+    listener();
+  });
 }
 
 function shouldSkipRefreshForUrl(url: string): boolean {
@@ -58,40 +49,6 @@ function getErrorCode(error: unknown): string {
     return String(rec.code || rec.data?.code || '');
   }
   return '';
-}
-
-function composeSalesSignal(
-  callerSignal: AbortSignal | null | undefined,
-  sessionSignal: AbortSignal | null | undefined
-): AbortSignal | undefined {
-  if (!callerSignal) return sessionSignal ?? undefined;
-  if (!sessionSignal) return callerSignal;
-  const ctor =
-    typeof AbortSignal !== 'undefined'
-      ? (AbortSignal as typeof AbortSignal & { any?: (signals: AbortSignal[]) => AbortSignal })
-      : undefined;
-  if (ctor && typeof ctor.any === 'function') {
-    return ctor.any([callerSignal, sessionSignal]);
-  }
-  const controller = new AbortController();
-  const forward = (src: AbortSignal): void => {
-    if (!controller.signal.aborted) {
-      try {
-        controller.abort(src.reason);
-      } catch {
-        controller.abort();
-      }
-    }
-  };
-  if (callerSignal.aborted) {
-    forward(callerSignal);
-  } else if (sessionSignal.aborted) {
-    forward(sessionSignal);
-  } else {
-    callerSignal.addEventListener('abort', () => forward(callerSignal), { once: true });
-    sessionSignal.addEventListener('abort', () => forward(sessionSignal), { once: true });
-  }
-  return controller.signal;
 }
 
 export function useRequestAdapters() {
@@ -137,8 +94,9 @@ export function useRequestAdapters() {
 
   /**
    * 销售端有状态会话请求适配器：
-   * - 彻底收敛至 useAuth 单一 Single-Flight refreshSession 与全局登出 AbortController，
-   *   消除双轨 Refresh 锁并发冲突与重放熔断风险；
+   * - 彻底收敛至 useAuth 单一 Single-Flight refreshSession、全局登出 AbortController 与
+   *   `onSessionInvalidated` 单源会话失效事件，消除双轨 Refresh 与双重重定向竞态；
+   * - 统一复用 `http-core.ts` 的 `composeAbortSignals`（含降级环境监听器安全清理）；
    * - 首试前固化 Idempotency-Key，401 刷新重试复用同键并校验 authEpoch；
    * - 403 PASSWORD_CHANGE_REQUIRED 直接置位 mustChangePassword；
    * - 5xx / 网络波动透传报错，绝不误踢登出。
@@ -146,7 +104,7 @@ export function useRequestAdapters() {
   const requestSales = async (url: string, options: RequestAdapterOptions = {}) => {
     const { token = '', headers: inputHeaders, skipRefresh = false, ...rest } = options;
     const startEpoch = readAuthEpoch();
-    const signal = composeSalesSignal(rest.signal, readSessionSignal());
+    const { signal, cleanup } = composeAbortSignals([rest.signal, readSessionSignal()]);
 
     // 首次发请求前固化变更命令的 Idempotency-Key，确保 401 刷新会话后重放时复用同一幂等键
     const baseHeaders = injectIdempotencyKey(inputHeaders, rest.method);
@@ -164,8 +122,11 @@ export function useRequestAdapters() {
       };
     };
 
+    let succeeded = false;
     try {
-      return await request(url, buildInit());
+      const response = await request(url, buildInit());
+      succeeded = true;
+      return response;
     } catch (error: unknown) {
       if (isAbortError(error)) {
         throw error;
@@ -199,21 +160,25 @@ export function useRequestAdapters() {
             throw error;
           }
           try {
-            return await request(url, buildInit());
+            const retryResponse = await request(url, buildInit());
+            succeeded = true;
+            return retryResponse;
           } catch (retryError: unknown) {
             if (getErrorStatus(retryError) === 401 && startEpoch === readAuthEpoch()) {
               auth.clearSessionState?.({ reason: 'expired', notify: true });
-              notifySalesSessionExpired();
             }
             throw retryError;
           }
         }
         if (startEpoch === readAuthEpoch()) {
           auth.clearSessionState?.({ reason: 'expired', notify: true });
-          notifySalesSessionExpired();
         }
       }
       throw error;
+    } finally {
+      if (!succeeded) {
+        cleanup();
+      }
     }
   };
 

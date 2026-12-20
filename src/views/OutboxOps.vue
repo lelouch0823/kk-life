@@ -333,6 +333,7 @@
             :replay-loading="replayLoading"
             :dry-run-loading="dryRunLoading"
             :execute-loading="executeLoading"
+            :can-execute="canExecuteReplay"
             :last-replay-result="lastReplayResult"
             @refresh="handleRefreshDetail"
             @dry-run="handleDryRun"
@@ -364,6 +365,7 @@
 <script setup>
 import { computed, onUnmounted, reactive, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAccessControl } from '@/composables/useAccessControl';
 import { useOutboxOps } from '@/composables/useOutboxOps';
 import { useKeepAliveRefresh } from '@/composables/useAsyncView';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
@@ -386,6 +388,8 @@ import { formatConsumerStatus } from '@/utils/event-display';
 import { formatDate } from '@/utils/formatters';
 
 const { t } = useI18n();
+const { hasPermission } = useAccessControl();
+const canExecuteReplay = computed(() => hasPermission('admin:full'));
 // 保持 healthOps 在前、主 queueOps 在后的实例化顺序（与单元测试契约一致）
 const healthOps = useOutboxOps();
 const queueOps = useOutboxOps();
@@ -573,12 +577,13 @@ const showExecuteReplayConfirm = ref(false);
 let pendingReplayPayload = null;
 
 async function handleExecute(payload) {
+  if (!canExecuteReplay.value) return;
   pendingReplayPayload = payload;
   showExecuteReplayConfirm.value = true;
 }
 
 async function confirmExecuteReplay() {
-  if (replayLoading.value || !pendingReplayPayload) return;
+  if (!canExecuteReplay.value || replayLoading.value || !pendingReplayPayload) return;
   const payload = pendingReplayPayload;
   try {
     const result = await executeReplay(payload);

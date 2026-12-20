@@ -98,4 +98,39 @@ describe('OutboxReplayPanel', () => {
     expect(text).not.toContain('"dryRun"');
     expect(text).not.toContain('"affectedEvents"');
   });
+
+  it('gates execute replay button on canExecute (admin:full) while preserving dry-run for auditors', async () => {
+    const module = await import('../OutboxReplayPanel.vue');
+    const OutboxReplayPanel = module.default;
+
+    const stubButton = {
+      template: '<button :data-testid="$attrs[\'data-testid\']" @click="$emit(\'click\')"><slot />{{ text }}</button>',
+      props: ['text'],
+      emits: ['click'],
+    };
+
+    const auditorWrapper = mount(OutboxReplayPanel, {
+      props: {
+        event: { id: 'evt-1', event_type: 'file_uploaded', consumerJobs: [] },
+        canExecute: false,
+      },
+      global: { stubs: { AppButton: stubButton, AppInput: { template: '<input />' } } },
+    });
+
+    expect(auditorWrapper.find('[data-testid="outbox-execute-replay-btn"]').exists()).toBe(false);
+    expect(auditorWrapper.text()).toContain('Dry Run');
+
+    const adminWrapper = mount(OutboxReplayPanel, {
+      props: {
+        event: { id: 'evt-1', event_type: 'file_uploaded', consumerJobs: [] },
+        canExecute: true,
+      },
+      global: { stubs: { AppButton: stubButton, AppInput: { template: '<input />' } } },
+    });
+
+    const executeBtn = adminWrapper.find('[data-testid="outbox-execute-replay-btn"]');
+    expect(executeBtn.exists()).toBe(true);
+    await executeBtn.trigger('click');
+    expect(adminWrapper.emitted('execute')).toHaveLength(1);
+  });
 });

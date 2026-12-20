@@ -12,7 +12,14 @@
 import { AppError, isAbortError } from './app-error';
 import { injectIdempotencyKey } from './idempotency';
 
-const DEFAULT_TIMEOUT = 30000; // 30 秒
+/** 统一语义化 HTTP 超时配置（供长耗时操作、流式响应与常规接口显式声明） */
+export const HTTP_TIMEOUT = Object.freeze({
+  DEFAULT: 30_000,
+  LONG_OPERATION: 180_000,
+  STREAM: 0,
+} as const);
+
+const DEFAULT_TIMEOUT = HTTP_TIMEOUT.DEFAULT;
 
 // 翻译函数注入（避免 utils 层依赖 composable）
 type TranslateFn = (key: string, fallback?: string) => string;

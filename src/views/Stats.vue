@@ -441,10 +441,12 @@ const handleManualRefresh = () => {
 // MutationObserver 若只挂在 onUnmounted 上，切走后仍会在后台每 5 分钟
 // 打重统计接口。改为 onActivated/onDeactivated 成对启停。
 let pollTimer = null;
-// 深/浅色切换 → 重建图表配色（与 Dashboard 共用 useChartTheme）
+// 深/浅色切换 → 重建图表配色（与 Dashboard 共用 useChartTheme；失活期切主题激活即自动重绘）
 const chartThemeWatcher = useChartTheme(() => {
   configureChartDefaults();
-  createCharts();
+  if (stats.value) {
+    createCharts();
+  }
 });
 
 const startBackgroundJobs = () => {
@@ -526,5 +528,13 @@ onUnmounted(() => {
 
 .animate-fade-in-up {
   animation: fade-in-up 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in-up {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
 }
 </style>

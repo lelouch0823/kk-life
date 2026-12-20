@@ -25,7 +25,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { useVModel } from '@vueuse/core';
 import { hasEntries } from '@/utils/object-utils';
 import { useI18n } from '@/composables/useI18n';
@@ -56,8 +56,21 @@ const themeWatcher = useChartTheme(() => {
   themeRevision.value += 1;
 });
 
-onMounted(() => {
-  themeWatcher.start();
+// 仅在弹窗打开期间订阅主题变更，关闭或所在 Keep-Alive 视图失活后立即退订释放 MutationObserver
+watch(
+  visible,
+  (isOpen) => {
+    if (isOpen) {
+      themeWatcher.start();
+    } else {
+      themeWatcher.stop();
+    }
+  },
+  { immediate: true }
+);
+
+onDeactivated(() => {
+  themeWatcher.stop();
 });
 
 onBeforeUnmount(() => {
@@ -81,6 +94,7 @@ const legendItems = computed(() => {
 });
 
 const buildChartConfig = computed(() => {
+  void themeRevision.value;
   const entries = Object.entries(props.distribution || {});
   return () => {
     const palette = getDashboardChartPalette();
