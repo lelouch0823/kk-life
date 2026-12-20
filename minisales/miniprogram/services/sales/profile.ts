@@ -1,12 +1,14 @@
 import { API_ENDPOINTS } from '../../config/api';
-import { httpRequest } from '../http/client';
+import { httpRequest, type RequestCancelController } from '../http/client';
 import type { SalesAdvisorProfile, SalesStoreItem } from '../../stores/session';
 import { formatDateTime } from '../../utils/editorial';
+import { maskIpAddress } from '../../utils/privacy';
 
 export interface SalesStatsData {
   totalOrders: number;
   completedOrders: number;
   monthOrders: number;
+  pendingOrders?: number;
   completionRate: number;
   monthlyTrend: Array<{ date: string; shortDate: string; count: number }>;
 }
@@ -16,6 +18,7 @@ export interface SalesSessionDevice {
   clientSurface: string;
   deviceLabel: string;
   ipAddress: string;
+  ipAddressMasked: string;
   lastUsedAtText: string;
   createdAtText: string;
   isCurrent: boolean;
@@ -74,23 +77,34 @@ export async function fetchSalesProfile(): Promise<{
   };
 }
 
-export async function fetchSalesStats(): Promise<{
+export async function fetchSalesStats(
+  cancelController?: RequestCancelController
+): Promise<{
   ok: boolean;
+  aborted?: boolean;
   data: SalesStatsData | null;
   error: string | null;
 }> {
   const res = await httpRequest<Record<string, unknown>>({
     path: API_ENDPOINTS.salesStats,
     method: 'GET',
+    cancelController,
   });
 
   if (!res.ok || !res.data) {
-    return { ok: false, data: null, error: res.error || '统计数据加载失败' };
+    return {
+      ok: false,
+      aborted: res.aborted,
+      data: null,
+      error: res.aborted ? null : res.error || '统计数据加载失败',
+    };
   }
 
   const totalOrders = Number(res.data.totalOrders ?? 0) || 0;
   const completedOrders = Number(res.data.completedOrders ?? 0) || 0;
   const monthOrders = Number(res.data.monthOrders ?? 0) || 0;
+  const pendingOrders =
+    typeof res.data.pendingOrders === 'number' ? Math.max(0, Number(res.data.pendingOrders)) : undefined;
   const rawTrend = Array.isArray(res.data.monthlyTrend) ? res.data.monthlyTrend : [];
 
   const monthlyTrend = rawTrend.map((item) => {
@@ -110,6 +124,7 @@ export async function fetchSalesStats(): Promise<{
       totalOrders,
       completedOrders,
       monthOrders,
+      pendingOrders,
       completionRate: totalOrders > 0 ? Math.round((completedOrders / totalOrders) * 100) : 0,
       monthlyTrend,
     },
@@ -117,17 +132,26 @@ export async function fetchSalesStats(): Promise<{
   };
 }
 
-export async function fetchSalesSessions(): Promise<{
+export async function fetchSalesSessions(
+  cancelController?: RequestCancelController
+): Promise<{
   ok: boolean;
+  aborted?: boolean;
   items: SalesSessionDevice[];
   error: string | null;
 }> {
   const res = await httpRequest<unknown[]>({
     path: API_ENDPOINTS.salesSessions,
     method: 'GET',
+    cancelController,
   });
   if (!res.ok) {
-    return { ok: false, items: [], error: res.error || '活跃设备加载失败' };
+    return {
+      ok: false,
+      aborted: res.aborted,
+      items: [],
+      error: res.aborted ? null : res.error || '活跃设备加载失败',
+    };
   }
 
   const rawList = Array.isArray(res.data) ? res.data : [];
@@ -137,11 +161,13 @@ export async function fetchSalesSessions(): Promise<{
     const surfaceName =
       surface === 'miniprogram' ? '微信小程序' : surface === 'wechat' ? '微信内打开' : 'Web 浏览器';
     const label = String(r.deviceLabel ?? r.device_label ?? '').trim() || surfaceName;
+    const rawIp = String(r.ipAddress ?? r.ip_address ?? '未知 IP');
     return {
       id: String(r.id || ''),
       clientSurface: surface,
       deviceLabel: label,
-      ipAddress: String(r.ipAddress ?? r.ip_address ?? '未知 IP'),
+      ipAddress: rawIp,
+      ipAddressMasked: maskIpAddress(rawIp),
       lastUsedAtText: formatDateTime(Number(r.lastUsedAt ?? r.last_used_at ?? r.createdAt ?? r.created_at ?? 0)),
       createdAtText: formatDateTime(Number(r.createdAt ?? r.created_at ?? 0)),
       isCurrent: Boolean(r.isCurrent),

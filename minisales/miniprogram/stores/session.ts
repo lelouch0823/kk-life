@@ -92,22 +92,82 @@ export function subscribeSession(listener: SessionListener): () => void {
   };
 }
 
+function sanitizeStoredUser(raw: unknown): UnifiedUserProfile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = String(r.id || '').trim();
+  if (!id) return null;
+  const roles = Array.isArray(r.roles) ? r.roles.map((x) => String(x || '')).filter(Boolean) : [];
+  const permissions = Array.isArray(r.permissions)
+    ? r.permissions.map((x) => String(x || '')).filter(Boolean)
+    : [];
+  return {
+    id,
+    username: r.username ? String(r.username) : null,
+    name: String(r.name || r.username || '销售顾问'),
+    email: r.email ? String(r.email) : null,
+    phone: r.phone ? String(r.phone) : null,
+    primaryStoreId: r.primaryStoreId ? String(r.primaryStoreId) : null,
+    store: r.store ? String(r.store) : null,
+    role: String(r.role || roles[0] || 'sales'),
+    roles,
+    permissions,
+    type: String(r.type || 'user'),
+    mustChangePassword: Boolean(r.mustChangePassword),
+    canAccessAdmin: Boolean(r.canAccessAdmin),
+    canAccessSales: Boolean(r.canAccessSales),
+    sessionId: r.sessionId ? String(r.sessionId) : null,
+  };
+}
+
+function sanitizeStoredSalesProfile(raw: unknown): SalesAdvisorProfile | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const id = String(r.id || '').trim();
+  if (!id) return null;
+  const salesStores: SalesStoreItem[] = Array.isArray(r.salesStores)
+    ? r.salesStores
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const sr = item as Record<string, unknown>;
+          const sid = String(sr.id || '').trim();
+          return sid ? { id: sid, name: String(sr.name || sid), code: String(sr.code || '') } : null;
+        })
+        .filter((x): x is SalesStoreItem => Boolean(x))
+    : [];
+  const salesStoreIds = Array.isArray(r.salesStoreIds)
+    ? r.salesStoreIds.map((x) => String(x || '').trim()).filter(Boolean)
+    : salesStores.map((s) => s.id);
+
+  return {
+    id,
+    name: String(r.name || '销售顾问'),
+    store: r.store ? String(r.store) : salesStores[0]?.name || null,
+    storeId: r.storeId ? String(r.storeId) : salesStores[0]?.id || null,
+    phone: r.phone ? String(r.phone) : null,
+    sessionId: r.sessionId ? String(r.sessionId) : null,
+    canAccessAdmin: Boolean(r.canAccessAdmin),
+    salesStoreIds,
+    salesStores,
+  };
+}
+
 export function hydrateSessionFromStorage(): void {
   try {
-    const user = (wx.getStorageSync(STORAGE_KEYS.USER_PROFILE) as UnifiedUserProfile) || null;
-    const salesProfile =
-      (wx.getStorageSync(STORAGE_KEYS.SALES_PROFILE) as SalesAdvisorProfile) || null;
+    const user = sanitizeStoredUser(wx.getStorageSync(STORAGE_KEYS.USER_PROFILE));
+    const salesProfile = sanitizeStoredSalesProfile(wx.getStorageSync(STORAGE_KEYS.SALES_PROFILE));
+    const rawActiveStore = wx.getStorageSync(STORAGE_KEYS.ACTIVE_STORE_ID);
     const storedActiveStore =
-      (wx.getStorageSync(STORAGE_KEYS.ACTIVE_STORE_ID) as string) || null;
-    const loginMethod =
-      (wx.getStorageSync(STORAGE_KEYS.LOGIN_METHOD) as 'password' | 'wechat' | '') || null;
+      typeof rawActiveStore === 'string' && rawActiveStore.trim() ? rawActiveStore.trim() : null;
+    const loginMethod = wx.getStorageSync(STORAGE_KEYS.LOGIN_METHOD);
     const wechatFlag = wx.getStorageSync(STORAGE_KEYS.WECHAT_ENABLED);
 
     state = {
       ...state,
-      user: user && typeof user === 'object' ? user : null,
-      salesProfile: salesProfile && typeof salesProfile === 'object' ? salesProfile : null,
-      activeStoreId: storedActiveStore || salesProfile?.storeId || salesProfile?.salesStores?.[0]?.id || null,
+      user,
+      salesProfile,
+      activeStoreId:
+        storedActiveStore || salesProfile?.storeId || salesProfile?.salesStores?.[0]?.id || null,
       loginMethod: loginMethod === 'wechat' || loginMethod === 'password' ? loginMethod : null,
       wechatConfigured: wechatFlag === false ? false : true,
     };
@@ -136,11 +196,12 @@ export function setUnifiedUserProfile(user: UnifiedUserProfile | null): void {
 }
 
 export function setSalesAdvisorProfile(profile: SalesAdvisorProfile | null): void {
+  const safeProfile = profile ? sanitizeStoredSalesProfile(profile) : null;
   let nextActiveStore = state.activeStoreId;
-  if (profile) {
-    const allowedIds = profile.salesStores.map((s) => s.id);
+  if (safeProfile) {
+    const allowedIds = safeProfile.salesStores.map((s) => s.id);
     if (!nextActiveStore || (allowedIds.length > 0 && !allowedIds.includes(nextActiveStore))) {
-      nextActiveStore = profile.storeId || profile.salesStores[0]?.id || null;
+      nextActiveStore = safeProfile.storeId || safeProfile.salesStores[0]?.id || null;
     }
   } else {
     nextActiveStore = null;
@@ -148,13 +209,13 @@ export function setSalesAdvisorProfile(profile: SalesAdvisorProfile | null): voi
 
   state = {
     ...state,
-    salesProfile: profile,
+    salesProfile: safeProfile,
     activeStoreId: nextActiveStore,
   };
 
   try {
-    if (profile) {
-      wx.setStorageSync(STORAGE_KEYS.SALES_PROFILE, profile);
+    if (safeProfile) {
+      wx.setStorageSync(STORAGE_KEYS.SALES_PROFILE, safeProfile);
       if (nextActiveStore) {
         wx.setStorageSync(STORAGE_KEYS.ACTIVE_STORE_ID, nextActiveStore);
       }
@@ -236,9 +297,10 @@ export function getAdvisorInitial(name?: string | null): string {
 export function getActiveStoreName(): string {
   const profile = state.salesProfile;
   if (!profile) return '';
-  if (state.activeStoreId && profile.salesStores.length > 0) {
-    const hit = profile.salesStores.find((s) => s.id === state.activeStoreId);
+  const stores = Array.isArray(profile.salesStores) ? profile.salesStores : [];
+  if (state.activeStoreId && stores.length > 0) {
+    const hit = stores.find((s) => s.id === state.activeStoreId);
     if (hit) return hit.name;
   }
-  return profile.store || profile.salesStores[0]?.name || '';
+  return profile.store || stores[0]?.name || '';
 }

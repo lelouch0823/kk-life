@@ -219,6 +219,18 @@
           <quantity-stepper value="{{form.quantity}}" bind:change="onSingleQtyChange" />
         </view>
 
+        <view wx:if="{{!lockedProduct}}" class="field-item">
+          <text class="field-label">协商参考单价（选填，元）</text>
+          <input
+            class="editorial-input tabular-nums"
+            type="digit"
+            value="{{form.unitPrice}}"
+            placeholder="例如 1280（留空由后台核定）"
+            data-field="unitPrice"
+            bindinput="onFormInput"
+          />
+        </view>
+
         <view class="field-item">
           <text class="field-label">期望到货日期</text>
           <picker mode="date" start="{{today}}" value="{{form.deadline}}" bindchange="onSingleDeadlineChange">

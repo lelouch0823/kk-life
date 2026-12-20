@@ -1,10 +1,12 @@
 import { API_ENDPOINTS, CLIENT_SURFACE, ROUTES, STORAGE_KEYS } from '../../config/api';
 import {
   bumpHttpAuthEpoch,
+  getHttpAuthEpoch,
   getStoredAccessToken,
   getStoredRefreshToken,
   httpRequest,
   registerHttpAuthHooks,
+  runSingleFlightRefresh,
 } from '../http/client';
 import { clearMediaToken, ensureMediaToken } from '../media/index';
 import { fetchSalesProfile } from '../sales/profile';
@@ -51,6 +53,7 @@ export interface AuthActionResult {
 
 let redirectingToLogin = false;
 let redirectingToChangePassword = false;
+let inflightBootstrap: Promise<SessionBootStatusResult> | null = null;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -113,6 +116,7 @@ function bindScopedStores(profile: SalesAdvisorProfile): void {
 
 export function resetAllLocalSessionState(): void {
   bumpHttpAuthEpoch();
+  inflightBootstrap = null;
   pauseNotificationPolling();
   clearMediaToken();
   clearPreorderBagMemory();
@@ -229,7 +233,10 @@ export function initAuthRuntime(): void {
   registerHttpAuthHooks({
     refreshSession: refreshUnifiedSession,
     onSessionExpired: () => {
-      resetAllLocalSessionState();
+      const hasAnyToken = Boolean(getStoredAccessToken() || getStoredRefreshToken());
+      if (hasAnyToken || getSessionState().status !== 'unauthenticated') {
+        resetAllLocalSessionState();
+      }
       redirectToLoginPage();
     },
     onPasswordChangeRequired: () => {
@@ -239,7 +246,7 @@ export function initAuthRuntime(): void {
   });
 }
 
-export async function bootstrapSalesSession(): Promise<SessionBootStatusResult> {
+async function runBootstrapSalesSession(startEpoch: number): Promise<SessionBootStatusResult> {
   setSessionStatus('loading');
   const accessToken = getStoredAccessToken();
   const refreshToken = getStoredRefreshToken();
@@ -250,7 +257,10 @@ export async function bootstrapSalesSession(): Promise<SessionBootStatusResult> 
   }
 
   if (!accessToken && refreshToken) {
-    const refreshed = await refreshUnifiedSession();
+    const refreshed = await runSingleFlightRefresh();
+    if (startEpoch !== getHttpAuthEpoch()) {
+      return { status: 'unauthenticated' };
+    }
     if (!refreshed) {
       resetAllLocalSessionState();
       return { status: 'unauthenticated' };
@@ -261,6 +271,10 @@ export async function bootstrapSalesSession(): Promise<SessionBootStatusResult> 
     path: API_ENDPOINTS.authMe,
     method: 'GET',
   });
+
+  if (startEpoch !== getHttpAuthEpoch()) {
+    return { status: 'unauthenticated' };
+  }
 
   if (!meRes.ok || !meRes.data) {
     if (meRes.status === 401) {
@@ -285,6 +299,9 @@ export async function bootstrapSalesSession(): Promise<SessionBootStatusResult> 
   }
 
   const ws = await hydrateSalesWorkspace();
+  if (startEpoch !== getHttpAuthEpoch()) {
+    return { status: 'unauthenticated' };
+  }
   if (!ws.ok) {
     if (ws.authInvalid) {
       resetAllLocalSessionState();
@@ -299,6 +316,19 @@ export async function bootstrapSalesSession(): Promise<SessionBootStatusResult> 
   }
 
   return { status: 'ready' };
+}
+
+export async function bootstrapSalesSession(): Promise<SessionBootStatusResult> {
+  if (!inflightBootstrap) {
+    const startEpoch = getHttpAuthEpoch();
+    const promise = runBootstrapSalesSession(startEpoch).finally(() => {
+      if (inflightBootstrap === promise) {
+        inflightBootstrap = null;
+      }
+    });
+    inflightBootstrap = promise;
+  }
+  return inflightBootstrap;
 }
 
 export interface SessionBootStatusResult {

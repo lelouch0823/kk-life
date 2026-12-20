@@ -79,10 +79,22 @@ export const ORDER_STATUS_CONTRACT: Record<string, { label: string; tone: Semant
 };
 
 export const PROCUREMENT_STATUS_CONTRACT: Record<string, { label: string; tone: SemanticTone }> = {
-  none: { label: '待安排', tone: 'neutral' },
+  none: { label: '未采购', tone: 'neutral' },
+  unprocured: { label: '未采购', tone: 'neutral' },
+  planned: { label: '已规划', tone: 'info' },
+  ordered: { label: '已下单', tone: 'info' },
+  partially_procured: { label: '部分采购', tone: 'warning' },
+  fully_procured: { label: '已齐采', tone: 'info' },
+  partially_received: { label: '部分到货', tone: 'warning' },
+  partially_arrived: { label: '部分到货', tone: 'warning' },
+  arrived: { label: '全部到货', tone: 'success' },
+  ready: { label: '待发货', tone: 'primary' },
+  partially_shipped: { label: '部分出货', tone: 'info' },
+  completed: { label: '已完成', tone: 'success' },
+  cancelled: { label: '已取消', tone: 'neutral' },
+  // 兼容历史别名
   pending_procurement: { label: '待采购', tone: 'warning' },
   in_procurement: { label: '采购中', tone: 'info' },
-  partially_received: { label: '部分到货', tone: 'warning' },
   received: { label: '已到齐', tone: 'success' },
   in_stock: { label: '现货直出', tone: 'success' },
 };
@@ -114,7 +126,7 @@ export function resolveOrderStatus(status?: string | null): StatusMeta {
 
 export function resolveProcurementStatus(status?: string | null): StatusMeta | null {
   const key = String(status || '').trim().toLowerCase();
-  if (!key || key === 'none') return null;
+  if (!key || key === 'none' || key === 'unprocured') return null;
   const hit = PROCUREMENT_STATUS_CONTRACT[key];
   return hit ? { key, label: hit.label, tone: hit.tone } : null;
 }

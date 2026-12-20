@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_ENDPOINTS, STORAGE_KEYS } from '../../miniprogram/config/api';
 import {
+  bootstrapSalesSession,
   changeOwnPassword,
   initAuthRuntime,
   loginWithPassword,
@@ -9,7 +10,11 @@ import {
   refreshUnifiedSession,
   resetAllLocalSessionState,
 } from '../../miniprogram/services/auth/index';
-import { getSessionState } from '../../miniprogram/stores/session';
+import {
+  getActiveStoreName,
+  getSessionState,
+  hydrateSessionFromStorage,
+} from '../../miniprogram/stores/session';
 import { resetWxMockStorage } from '../setup/wx';
 
 function mockWxRoute(
@@ -161,5 +166,72 @@ describe('Unified auth lifecycle for minisales', () => {
     expect(logoutBodies[0]).toEqual({ refreshToken: 'ref-logout-12345' });
     expect(wx.getStorageSync(STORAGE_KEYS.ACCESS_TOKEN)).toBeUndefined();
     expect(wx.reLaunch).toHaveBeenCalledWith(expect.objectContaining({ url: '/pages/login/index' }));
+  });
+
+  it('deduplicates concurrent bootstrapSalesSession calls and sanitizes malformed cached profiles', async () => {
+    // 脏缓存容错：salesStores 非数组或缺失时不崩溃
+    wx.setStorageSync(STORAGE_KEYS.SALES_PROFILE, { id: 'sp-legacy', name: '陈顾问', store: '杭州大厦店' });
+    wx.setStorageSync(STORAGE_KEYS.USER_PROFILE, 'corrupted-json-string');
+    hydrateSessionFromStorage();
+    expect(getSessionState().user).toBeNull();
+    expect(getSessionState().salesProfile?.salesStores).toEqual([]);
+    expect(getActiveStoreName()).toBe('杭州大厦店');
+
+    wx.setStorageSync(STORAGE_KEYS.ACCESS_TOKEN, 'acc-boot-1');
+    let authMeCount = 0;
+    let salesMeCount = 0;
+
+    vi.mocked(wx.request).mockImplementation((opts) => {
+      setTimeout(() => {
+        if (opts.url.endsWith(API_ENDPOINTS.authMe)) {
+          authMeCount += 1;
+          opts.success?.({
+            statusCode: 200,
+            data: {
+              success: true,
+              data: {
+                user: { id: 'u1', name: '陈顾问', role: 'sales', roles: ['sales'] },
+                capabilities: { canAccessSales: true },
+              },
+            },
+            header: {},
+            cookies: [],
+            profile: {} as WechatMiniprogram.RequestProfile,
+            errMsg: 'request:ok',
+          });
+          return;
+        }
+        if (opts.url.endsWith(API_ENDPOINTS.salesMe)) {
+          salesMeCount += 1;
+          opts.success?.({
+            statusCode: 200,
+            data: {
+              success: true,
+              data: { id: 'sp-1', name: '陈顾问', store: '杭州大厦店' },
+            },
+            header: {},
+            cookies: [],
+            profile: {} as WechatMiniprogram.RequestProfile,
+            errMsg: 'request:ok',
+          });
+          return;
+        }
+        opts.success?.({
+          statusCode: 200,
+          data: { success: true, data: { token: 'mt-1', expiresIn: 600, productIds: [], list: [] } },
+          header: {},
+          cookies: [],
+          profile: {} as WechatMiniprogram.RequestProfile,
+          errMsg: 'request:ok',
+        });
+      }, 15);
+      return {} as WechatMiniprogram.RequestTask;
+    });
+
+    const [b1, b2] = await Promise.all([bootstrapSalesSession(), bootstrapSalesSession()]);
+    expect(b1.status).toBe('ready');
+    expect(b2.status).toBe('ready');
+    expect(authMeCount).toBe(1);
+    expect(salesMeCount).toBe(1);
   });
 });

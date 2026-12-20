@@ -1,6 +1,11 @@
 import { API_ENDPOINTS } from '../../config/api';
-import { httpRequest, httpUpload, type PaginationMeta } from '../http/client';
-import { resolveMediaUrl } from '../media/index';
+import {
+  httpRequest,
+  httpUpload,
+  type PaginationMeta,
+  type RequestCancelController,
+} from '../http/client';
+import { resolveMediaUrl, stripMediaAccessToken } from '../media/index';
 import {
   formatDateTime,
   formatRelativeTime,
@@ -9,6 +14,7 @@ import {
   resolveProcurementStatus,
   type StatusMeta,
 } from '../../utils/editorial';
+import { maskPhone } from '../../utils/privacy';
 
 export interface OrderLinePreview {
   id: string;
@@ -54,11 +60,17 @@ export interface SalesOrderLineDetail {
   id: string;
   name: string;
   brand: string;
+  series: string;
+  category: string;
+  color: string;
+  size: string;
+  material: string;
   sku: string;
   specSummary: string;
   quantity: number;
   productId: string | null;
   variantId: string | null;
+  variantStatus: string | null;
   stockSnapshot: number | null;
   currentAvailableStock: number | null;
   replenishmentQuantity: number;
@@ -69,6 +81,7 @@ export interface SalesOrderLineDetail {
   cancelledQty: number;
   reservedQty: number;
   returnedQty: number;
+  snapshotImageRaw: string;
   snapshotImageUrl: string;
   remark: string;
 }
@@ -128,6 +141,8 @@ export interface SalesOrderDetail {
   procurementMeta: StatusMeta | null;
   deliveryMeta: StatusMeta | null;
   canVoid: boolean;
+  canEdit: boolean;
+  isMultiLine: boolean;
   name: string;
   brand: string;
   series: string;
@@ -138,13 +153,14 @@ export interface SalesOrderDetail {
   material: string;
   remark: string;
   deadline: string;
+  unitPrice: number | null;
   quantity: number;
   totalQuantity: number;
   lineCount: number;
   productId: string | null;
   variantId: string | null;
   storeName: string;
-  customer: { name: string; phone: string; company: string } | null;
+  customer: { name: string; phone: string; phoneMasked: string; company: string } | null;
   createdAt: number;
   createdAtText: string;
   updatedAt: number;
@@ -201,6 +217,24 @@ export interface CreateSalesOrderPayload {
   stockSnapshot?: number | null;
   fileIds?: string[];
   lines?: CreateOrderLinePayload[];
+}
+
+export interface UpdateSalesOrderPayload {
+  reason: string;
+  updates?: {
+    name?: string;
+    brand?: string;
+    category?: string;
+    series?: string;
+    sku?: string;
+    size?: string;
+    color?: string;
+    material?: string;
+    remark?: string;
+    deadline?: string;
+    quantity?: number;
+    unitPrice?: number | null;
+  };
 }
 
 export interface UploadedFileItem {
@@ -284,7 +318,7 @@ export function normalizeOrderListItem(raw: unknown): SalesOrderListItem {
     status,
     statusMeta: resolveOrderStatus(status),
     procurementMeta: resolveProcurementStatus(
-      String(r.procurementStatus || r.procurement_status || '')
+      String(r.displayStatus || r.display_status || r.procurementStatus || r.procurement_status || '')
     ),
     deliveryMeta: resolveDeliveryStatus(String(r.deliveryStatus || r.delivery_status || '')),
     hasNewFeedback: Boolean(r.hasNewFeedback ?? r.unreadBySales ?? r.unread_by_sales),
@@ -315,9 +349,13 @@ const FIELD_LABELS: Record<string, string> = {
   color: '颜色',
   material: '材质',
   quantity: '预订数量',
+  unitPrice: '协商单价',
   deadline: '期望交期',
   remark: '备注',
+  files: '参考附件',
 };
+
+const EDITABLE_ORDER_STATUSES = new Set(['pending', 'rejected', 'void']);
 
 export function normalizeOrderDetail(raw: unknown): SalesOrderDetail {
   const r = asRecord(raw);
@@ -325,35 +363,72 @@ export function normalizeOrderDetail(raw: unknown): SalesOrderDetail {
   const originalData = parseObject(r.originalData ?? r.original_data);
   const merged = { ...originalData, ...currentData, ...r };
 
-  const status = String(r.status || 'pending');
+  const status = String(r.status || 'pending').trim().toLowerCase();
   const linesRaw = Array.isArray(r.lines) ? r.lines : [];
   const lines: SalesOrderLineDetail[] = linesRaw.map((l) => {
     const lr = asRecord(l);
-    const snapImg = String(lr.snapshotImageUrl || lr.snapshot_image_url || lr.image || '').trim();
-    const qty = Math.max(1, Number(lr.quantity ?? lr.orderedQuantity ?? 1) || 1);
+    const specs = parseObject(lr.specs ?? lr.snapshot_specs);
+    const snapRaw = stripMediaAccessToken(
+      String(
+        lr.snapshotImageUrl ||
+          lr.snapshot_image_url ||
+          lr.snapshotImage ||
+          lr.snapshot_image ||
+          lr.image ||
+          ''
+      ).trim()
+    );
+    const orderedQty = Math.max(
+      1,
+      Number(lr.orderedQuantity ?? lr.ordered_qty ?? lr.orderedQty ?? lr.quantity ?? 1) || 1
+    );
+    const qty = Math.max(1, Number(lr.quantity ?? orderedQty) || orderedQty);
     return {
       id: String(lr.id || ''),
-      name: String(lr.name || lr.productName || lr.product_name || '未命名商品'),
-      brand: String(lr.brand || ''),
-      sku: String(lr.sku || ''),
+      name: String(
+        lr.snapshotName || lr.snapshot_name || lr.name || lr.productName || lr.product_name || '未命名商品'
+      ),
+      brand: String(lr.brand || specs.brand || ''),
+      series: String(lr.series || specs.series || ''),
+      category: String(lr.category || specs.category || ''),
+      color: String(lr.color || specs.color || ''),
+      size: String(lr.size || specs.size || ''),
+      material: String(lr.material || specs.material || ''),
+      sku: String(lr.sku || lr.snapshot_sku || ''),
       specSummary: String(lr.specSummary || lr.spec_summary || lr.spec || ''),
       quantity: qty,
       productId: lr.productId || lr.product_id ? String(lr.productId || lr.product_id) : null,
       variantId: lr.variantId || lr.variant_id ? String(lr.variantId || lr.variant_id) : null,
-      stockSnapshot: parseNumOrNull(lr.stockSnapshot ?? lr.stock_snapshot),
+      variantStatus: lr.variantStatus || lr.variant_status ? String(lr.variantStatus || lr.variant_status) : null,
+      stockSnapshot: parseNumOrNull(lr.stockSnapshot ?? lr.stock_snapshot ?? specs.stockSnapshot),
       currentAvailableStock: parseNumOrNull(
         lr.currentAvailableStock ?? lr.current_available_stock
       ),
       replenishmentQuantity: Number(lr.replenishmentQuantity ?? lr.replenishment_quantity ?? 0) || 0,
-      orderedQty: Number(lr.orderedQty ?? lr.quantity ?? qty) || qty,
-      purchasedQty: Number(lr.purchasedQty ?? lr.purchased_quantity ?? 0) || 0,
-      receivedQty: Number(lr.receivedQty ?? lr.received_quantity ?? 0) || 0,
-      shippedQty: Number(lr.shippedQty ?? lr.shipped_quantity ?? 0) || 0,
-      cancelledQty: Number(lr.cancelledQty ?? lr.cancelled_quantity ?? 0) || 0,
-      reservedQty: Number(lr.reservedQty ?? lr.reserved_quantity ?? 0) || 0,
-      returnedQty: Number(lr.returnedQty ?? lr.returned_quantity ?? 0) || 0,
-      snapshotImageUrl: resolveMediaUrl(snapImg),
-      remark: String(lr.remark || ''),
+      orderedQty,
+      purchasedQty:
+        Number(
+          lr.procuredQuantity ??
+            lr.procured_qty ??
+            lr.purchasedQty ??
+            lr.purchased_quantity ??
+            0
+        ) || 0,
+      receivedQty:
+        Number(lr.receivedQuantity ?? lr.received_qty ?? lr.receivedQty ?? lr.received_quantity ?? 0) || 0,
+      shippedQty:
+        Number(lr.shippedQuantity ?? lr.shipped_qty ?? lr.shippedQty ?? lr.shipped_quantity ?? 0) || 0,
+      cancelledQty:
+        Number(
+          lr.cancelledQuantity ?? lr.cancelled_qty ?? lr.cancelledQty ?? lr.cancelled_quantity ?? 0
+        ) || 0,
+      reservedQty:
+        Number(lr.reservedQuantity ?? lr.reserved_qty ?? lr.reservedQty ?? lr.reserved_quantity ?? 0) || 0,
+      returnedQty:
+        Number(lr.returnedQuantity ?? lr.returned_qty ?? lr.returnedQty ?? lr.returned_quantity ?? 0) || 0,
+      snapshotImageRaw: snapRaw,
+      snapshotImageUrl: resolveMediaUrl(snapRaw),
+      remark: String(lr.remark ?? specs.remark ?? ''),
     };
   });
 
@@ -386,15 +461,30 @@ export function normalizeOrderDetail(raw: unknown): SalesOrderDetail {
     const comment = String(tr.comment || '');
     const oldValObj = parseObject(tr.oldValue ?? tr.old_value);
     const newValObj = parseObject(tr.newValue ?? tr.new_value);
+    const fieldName = String(tr.fieldName || tr.field_name || '').trim();
+    const displayObj = parseObject(tr.display);
 
     const changes: FieldChangeDiff[] = [];
     if (actionType === 'field_updated') {
       const keys = new Set([...Object.keys(oldValObj), ...Object.keys(newValObj)]);
-      for (const k of keys) {
-        const before = oldValObj[k] === undefined || oldValObj[k] === null ? '—' : String(oldValObj[k]);
-        const after = newValObj[k] === undefined || newValObj[k] === null ? '—' : String(newValObj[k]);
+      if (keys.size > 0) {
+        for (const k of keys) {
+          const before = oldValObj[k] === undefined || oldValObj[k] === null ? '—' : String(oldValObj[k]);
+          const after = newValObj[k] === undefined || newValObj[k] === null ? '—' : String(newValObj[k]);
+          if (before !== after) {
+            changes.push({ field: FIELD_LABELS[k] || k, oldValue: before, newValue: after });
+          }
+        }
+      } else if (fieldName) {
+        const rawOld = tr.oldValue ?? tr.old_value;
+        const rawNew = tr.newValue ?? tr.new_value;
+        const before =
+          rawOld === undefined || rawOld === null || rawOld === '' ? '—' : String(rawOld);
+        const after =
+          rawNew === undefined || rawNew === null || rawNew === '' ? '—' : String(rawNew);
         if (before !== after) {
-          changes.push({ field: FIELD_LABELS[k] || k, oldValue: before, newValue: after });
+          const label = String(displayObj.label || FIELD_LABELS[fieldName] || fieldName);
+          changes.push({ field: label, oldValue: before, newValue: after });
         }
       }
       if (changes.length > 0 || reason) {
@@ -418,11 +508,12 @@ export function normalizeOrderDetail(raw: unknown): SalesOrderDetail {
   const shipmentsRaw = Array.isArray(r.shipments) ? r.shipments : [];
   const shipments: SalesOrderShipment[] = shipmentsRaw.map((s) => {
     const sr = asRecord(s);
+    const lineLabel = String(sr.lineLabel || sr.line_label || '').trim();
     return {
       id: String(sr.id || ''),
-      carrier: String(sr.carrier || sr.logisticsCarrier || '物流配送'),
+      carrier: String(sr.carrier || sr.logisticsCarrier || lineLabel || '出货登记'),
       trackingNo: String(sr.trackingNo || sr.tracking_no || ''),
-      status: String(sr.status || ''),
+      status: String(sr.status || sr.actionType || ''),
       shippedAt: formatDateTime(Number(sr.shippedAt || sr.shipped_at || sr.createdAt || 0)),
       totalQuantity: Number(sr.totalQuantity || sr.total_quantity || sr.quantity || 0),
       remark: String(sr.remark || sr.note || ''),
@@ -430,24 +521,29 @@ export function normalizeOrderDetail(raw: unknown): SalesOrderDetail {
   });
 
   const returnsRaw = Array.isArray(r.returns) ? r.returns : [];
-  const returns: SalesOrderReturn[] = returnsRaw.map((ret) => {
+  const returns: SalesOrderReturn[] = returnsRaw.map((ret, idx) => {
     const rr = asRecord(ret);
+    const lineLabel = String(rr.lineLabel || rr.line_label || '').trim();
+    const explicitReturnNo = String(rr.returnNo || rr.return_no || '').trim();
+    const reasonParts = [String(rr.reason || '').trim(), String(rr.note || '').trim()].filter(Boolean);
     return {
-      id: String(rr.id || ''),
-      returnNo: String(rr.returnNo || rr.return_no || rr.id || ''),
+      id: String(rr.id || `ret-${idx}`),
+      returnNo: explicitReturnNo || lineLabel || `退货记录 #${idx + 1}`,
       status: String(rr.status || ''),
-      reason: String(rr.reason || ''),
+      reason: reasonParts.join(' · '),
       createdAt: formatDateTime(Number(rr.createdAt || rr.created_at || 0)),
       totalQuantity: Number(rr.totalQuantity || rr.total_quantity || rr.quantity || 0),
     };
   });
 
   const cust = asRecord(r.customer);
+  const rawCustPhone = String(cust.phone || '').trim();
   const customer =
-    cust.name || cust.phone || cust.company
+    cust.name || rawCustPhone || cust.company
       ? {
           name: String(cust.name || ''),
-          phone: String(cust.phone || ''),
+          phone: rawCustPhone,
+          phoneMasked: maskPhone(rawCustPhone),
           company: String(cust.company || ''),
         }
       : null;
@@ -456,6 +552,7 @@ export function normalizeOrderDetail(raw: unknown): SalesOrderDetail {
   const quantity = Math.max(1, Number(merged.quantity || totalQtyFromLines || 1));
   const createdAt = Number(r.createdAt || r.created_at || 0) || 0;
   const logistics = parseObject(r.logistics);
+  const rawUnitPrice = parseNumOrNull(merged.unitPrice ?? merged.unit_price);
 
   return {
     id: String(r.id || ''),
@@ -463,26 +560,31 @@ export function normalizeOrderDetail(raw: unknown): SalesOrderDetail {
     status,
     statusMeta: resolveOrderStatus(status),
     procurementMeta: resolveProcurementStatus(
-      String(r.procurementStatus || r.procurement_status || '')
+      String(r.displayStatus || r.display_status || r.procurementStatus || r.procurement_status || '')
     ),
     deliveryMeta: resolveDeliveryStatus(String(r.deliveryStatus || r.delivery_status || '')),
     canVoid: status === 'pending',
+    canEdit: EDITABLE_ORDER_STATUSES.has(status),
+    isMultiLine: lines.length > 1,
     name: String(merged.name || merged.productName || lines[0]?.name || '未命名预订单'),
     brand: String(merged.brand || lines[0]?.brand || ''),
-    series: String(merged.series || ''),
-    category: String(merged.category || ''),
+    series: String(merged.series || lines[0]?.series || ''),
+    category: String(merged.category || lines[0]?.category || ''),
     sku: String(merged.sku || lines[0]?.sku || ''),
-    size: String(merged.size || ''),
-    color: String(merged.color || ''),
-    material: String(merged.material || ''),
+    size: String(merged.size || lines[0]?.size || ''),
+    color: String(merged.color || lines[0]?.color || ''),
+    material: String(merged.material || lines[0]?.material || ''),
     remark: String(merged.remark || ''),
     deadline: String(merged.deadline || ''),
+    unitPrice: rawUnitPrice !== null && rawUnitPrice >= 0 ? rawUnitPrice : null,
     quantity,
     totalQuantity: totalQtyFromLines > 0 ? totalQtyFromLines : quantity,
     lineCount: Math.max(1, lines.length),
     productId: merged.productId || merged.product_id ? String(merged.productId || merged.product_id) : null,
     variantId: merged.variantId || merged.variant_id ? String(merged.variantId || merged.variant_id) : null,
-    storeName: String(r.storeName || r.store_name || ''),
+    storeName: String(
+      r.storeName || r.store_name || r.storeNameSnapshot || r.store_name_snapshot || ''
+    ),
     customer,
     createdAt,
     createdAtText: formatDateTime(createdAt),
@@ -504,8 +606,10 @@ export async function fetchSalesOrders(params: {
   limit?: number;
   status?: string;
   search?: string;
+  cancelController?: RequestCancelController;
 }): Promise<{
   ok: boolean;
+  aborted?: boolean;
   items: SalesOrderListItem[];
   pagination: PaginationMeta;
   error: string | null;
@@ -513,6 +617,7 @@ export async function fetchSalesOrders(params: {
   const res = await httpRequest<unknown[]>({
     path: API_ENDPOINTS.salesOrders,
     method: 'GET',
+    cancelController: params.cancelController,
     query: {
       page: params.page ?? 1,
       limit: params.limit ?? 20,
@@ -524,9 +629,10 @@ export async function fetchSalesOrders(params: {
   if (!res.ok) {
     return {
       ok: false,
+      aborted: res.aborted,
       items: [],
       pagination: { page: params.page ?? 1, limit: params.limit ?? 20, total: 0, totalPages: 1 },
-      error: res.error || '订单列表加载失败',
+      error: res.aborted ? null : res.error || '订单列表加载失败',
     };
   }
 
@@ -544,17 +650,27 @@ export async function fetchSalesOrders(params: {
   };
 }
 
-export async function fetchSalesOrderDetail(id: string): Promise<{
+export async function fetchSalesOrderDetail(
+  id: string,
+  cancelController?: RequestCancelController
+): Promise<{
   ok: boolean;
+  aborted?: boolean;
   data: SalesOrderDetail | null;
   error: string | null;
 }> {
   const res = await httpRequest<Record<string, unknown>>({
     path: API_ENDPOINTS.salesOrderById(id),
     method: 'GET',
+    cancelController,
   });
   if (!res.ok || !res.data) {
-    return { ok: false, data: null, error: res.error || '订单详情加载失败' };
+    return {
+      ok: false,
+      aborted: res.aborted,
+      data: null,
+      error: res.aborted ? null : res.error || '订单详情加载失败',
+    };
   }
   return { ok: true, data: normalizeOrderDetail(res.data), error: null };
 }
@@ -565,6 +681,7 @@ export async function createSalesOrder(
 ): Promise<{
   ok: boolean;
   status: number;
+  retryable?: boolean;
   data: { id: string; orderNo: string } | null;
   error: string | null;
 }> {
@@ -577,7 +694,33 @@ export async function createSalesOrder(
   return {
     ok: res.ok && Boolean(res.data?.id),
     status: res.status,
+    retryable: res.retryable,
     data: res.data,
+    error: res.error,
+  };
+}
+
+export async function updateSalesOrder(
+  id: string,
+  payload: UpdateSalesOrderPayload,
+  idempotencyKey?: string
+): Promise<{
+  ok: boolean;
+  status: number;
+  retryable?: boolean;
+  error: string | null;
+}> {
+  // 使用后端兼容别名 PUT /:id，规避微信小程序 wx.request 不支持 PATCH
+  const res = await httpRequest({
+    path: API_ENDPOINTS.salesOrderById(id),
+    method: 'PUT',
+    data: payload,
+    idempotencyKey,
+  });
+  return {
+    ok: res.ok,
+    status: res.status,
+    retryable: res.retryable,
     error: res.error,
   };
 }
@@ -591,24 +734,30 @@ export async function markSalesOrderRead(id: string): Promise<{ ok: boolean; err
   return { ok: res.ok, error: res.error };
 }
 
-export async function voidSalesOrder(id: string): Promise<{ ok: boolean; error: string | null }> {
+export async function voidSalesOrder(
+  id: string,
+  idempotencyKey?: string
+): Promise<{ ok: boolean; status: number; retryable?: boolean; error: string | null }> {
   const res = await httpRequest({
     path: API_ENDPOINTS.salesOrderById(id),
     method: 'DELETE',
+    idempotencyKey,
   });
-  return { ok: res.ok, error: res.error };
+  return { ok: res.ok, status: res.status, retryable: res.retryable, error: res.error };
 }
 
 export async function addSalesOrderComment(
   id: string,
-  comment: string
-): Promise<{ ok: boolean; error: string | null }> {
+  comment: string,
+  idempotencyKey?: string
+): Promise<{ ok: boolean; status: number; retryable?: boolean; error: string | null }> {
   const res = await httpRequest({
     path: API_ENDPOINTS.salesOrderComment(id),
     method: 'POST',
     data: { comment },
+    idempotencyKey,
   });
-  return { ok: res.ok, error: res.error };
+  return { ok: res.ok, status: res.status, retryable: res.retryable, error: res.error };
 }
 
 export async function uploadSalesAttachment(

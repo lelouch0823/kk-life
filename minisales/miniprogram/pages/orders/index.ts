@@ -1,18 +1,26 @@
 import { ROUTES } from '../../config/api';
 import { ensurePageSessionReady } from '../../services/auth/index';
+import {
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../services/http/client';
 import { fetchSalesOrders, type SalesOrderListItem } from '../../services/sales/orders';
 import { fetchSalesStats } from '../../services/sales/profile';
 import { subscribePreorderBag } from '../../stores/preorder-bag';
 import { refreshPendingOrderBadge, subscribeNotifications } from '../../stores/notifications';
-import { getActiveStoreName, subscribeSession } from '../../stores/session';
+import { getActiveStoreName, getSessionState, subscribeSession } from '../../stores/session';
+import { buildAppendListPatch } from '../../utils/set-data';
 
 const ORDER_STATUS_TABS = [
   { key: 'all', label: '全部' },
   { key: 'pending', label: '待审核' },
   { key: 'confirmed', label: '已确认' },
   { key: 'production', label: '备货中' },
+  { key: 'shipping', label: '运输中' },
+  { key: 'arrived', label: '已到店' },
   { key: 'fulfilled', label: '已完成' },
   { key: 'rejected', label: '已驳回' },
+  { key: 'void', label: '已作废' },
 ];
 
 Page({
@@ -43,24 +51,37 @@ Page({
   _unsubs: [] as Array<() => void>,
   _searchTimer: null as ReturnType<typeof setTimeout> | null,
   _initialized: false,
+  _loadSeq: 0,
+  _unloaded: false,
+  _listCanceller: null as RequestCancelController | null,
 
   onLoad() {
+    this._unloaded = false;
     this._unsubs = [
       subscribeSession((s) => {
         const store = getActiveStoreName();
         const name = s.salesProfile?.name || '';
-        this.setData({
-          subtitle: [store, name].filter(Boolean).join(' · '),
-        });
+        const nextSubtitle = [store, name].filter(Boolean).join(' · ');
+        if (!this._unloaded && nextSubtitle !== this.data.subtitle) {
+          this.setData({ subtitle: nextSubtitle });
+        }
       }),
       subscribePreorderBag((bag) => {
-        this.setData({ bagCount: bag.totalQuantity });
+        if (!this._unloaded && bag.totalQuantity !== this.data.bagCount) {
+          this.setData({ bagCount: bag.totalQuantity });
+        }
       }),
       subscribeNotifications((n) => {
-        this.setData({
-          unreadCount: n.unreadCount,
-          pendingOrderCount: n.pendingOrderCount,
-        });
+        if (
+          !this._unloaded &&
+          (n.unreadCount !== this.data.unreadCount ||
+            n.pendingOrderCount !== this.data.pendingOrderCount)
+        ) {
+          this.setData({
+            unreadCount: n.unreadCount,
+            pendingOrderCount: n.pendingOrderCount,
+          });
+        }
       }),
     ];
 
@@ -77,6 +98,9 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true;
+    this._listCanceller?.abort();
+    this._listCanceller = null;
     this._unsubs.forEach((fn) => fn());
     this._unsubs = [];
     if (this._searchTimer) {
@@ -85,8 +109,16 @@ Page({
     }
   },
 
-  onPullDownRefresh() {
-    void this.refreshAll().finally(() => wx.stopPullDownRefresh());
+  async onPullDownRefresh() {
+    try {
+      if (!this._initialized || getSessionState().status !== 'ready') {
+        await this.initPage();
+      } else {
+        await this.refreshAll();
+      }
+    } finally {
+      wx.stopPullDownRefresh();
+    }
   },
 
   onReachBottom() {
@@ -97,6 +129,7 @@ Page({
 
   async initPage() {
     const ready = await ensurePageSessionReady();
+    if (this._unloaded) return;
     if (!ready) {
       this.setData({ loading: false });
       return;
@@ -111,15 +144,27 @@ Page({
       this.loadOrders(true),
       refreshPendingOrderBadge(),
     ]);
+    if (this._unloaded) return;
     if (statsRes.ok && statsRes.data) {
       this.setData({
         monthOrders: statsRes.data.monthOrders,
         totalOrders: statsRes.data.totalOrders,
+        ...(typeof statsRes.data.pendingOrders === 'number'
+          ? { pendingOrderCount: statsRes.data.pendingOrders }
+          : {}),
       });
     }
   },
 
   async loadOrders(reset: boolean) {
+    if (this._unloaded) return;
+    if (reset) {
+      this._listCanceller?.abort();
+    }
+    const canceller = createRequestCancelController();
+    this._listCanceller = canceller;
+    const seq = ++this._loadSeq;
+
     const nextPage = reset ? 1 : this.data.page + 1;
     this.setData(reset ? { loading: true, error: '' } : { loadingMore: true });
 
@@ -128,7 +173,12 @@ Page({
       limit: 20,
       status: this.data.activeStatus,
       search: this.data.search,
+      cancelController: canceller,
     });
+
+    if (this._unloaded || seq !== this._loadSeq || res.aborted) {
+      return;
+    }
 
     if (!res.ok) {
       this.setData({
@@ -136,18 +186,29 @@ Page({
         loadingMore: false,
         error: reset ? res.error || '订单加载失败' : '',
       });
+      if (!reset) {
+        wx.showToast({ title: res.error || '加载更多失败', icon: 'none' });
+      }
       return;
     }
 
-    this.setData({
-      items: reset ? res.items : [...this.data.items, ...res.items],
+    const baseMeta = {
       page: res.pagination.page,
       total: res.pagination.total,
       totalPages: res.pagination.totalPages,
       loading: false,
       loadingMore: false,
       error: '',
-    });
+    };
+
+    if (reset) {
+      this.setData({
+        items: res.items,
+        ...baseMeta,
+      });
+    } else {
+      this.setData(buildAppendListPatch('items', this.data.items.length, res.items, baseMeta));
+    }
   },
 
   onSelectStatus(e: WechatMiniprogram.TouchEvent) {

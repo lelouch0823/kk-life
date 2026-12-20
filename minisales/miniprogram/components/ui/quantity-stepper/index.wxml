@@ -9,7 +9,7 @@
   <input
     class="stepper__input tabular-nums"
     type="number"
-    value="{{value}}"
+    value="{{displayValue}}"
     disabled="{{disabled}}"
     bindblur="onInputBlur"
     bindconfirm="onInputConfirm"

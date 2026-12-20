@@ -106,25 +106,53 @@ export function removeChipFromDraft(draft: FilterDraft, field: ActiveFilterChip[
   }
 }
 
+export function isTopCategoryActive(
+  selectedCategories: string[],
+  groupName: string,
+  facets: ProductFilterFacets | null
+): boolean {
+  if (selectedCategories.includes(groupName)) return true;
+  if (selectedCategories.some((sel) => sel.startsWith(`${groupName}/`))) return true;
+  const matchedGroup = facets?.categoryGroups?.find((g) => g.name === groupName);
+  if (!matchedGroup) return false;
+  return matchedGroup.children.some((c) =>
+    selectedCategories.includes(c.fullName) || selectedCategories.includes(c.name)
+  );
+}
+
 export function resolveActiveSubcategories(
   draft: FilterDraft,
   facets: ProductFilterFacets | null
 ): { parentName: string; items: Array<{ name: string; fullName: string; count: number; active: boolean }> } | null {
-  if (!facets || facets.categoryGroups.length === 0 || draft.categories.length !== 1) {
+  if (!facets || facets.categoryGroups.length === 0 || draft.categories.length === 0) {
     return null;
   }
-  const selected = draft.categories[0];
-  const matchedGroup: CategoryFacetGroup | undefined = facets.categoryGroups.find(
-    (g) => g.name === selected || g.children.some((c) => c.fullName === selected || c.name === selected)
-  );
+
+  const matchedGroups = new Set<CategoryFacetGroup>();
+  for (const selected of draft.categories) {
+    const hit = facets.categoryGroups.find(
+      (g) =>
+        g.name === selected ||
+        selected.startsWith(`${g.name}/`) ||
+        g.children.some((c) => c.fullName === selected || c.name === selected)
+    );
+    if (!hit) return null;
+    matchedGroups.add(hit);
+  }
+
+  if (matchedGroups.size !== 1) {
+    return null;
+  }
+  const [matchedGroup] = Array.from(matchedGroups);
   if (!matchedGroup || matchedGroup.children.length === 0) {
     return null;
   }
+
   return {
     parentName: matchedGroup.name,
     items: matchedGroup.children.map((c) => ({
       ...c,
-      active: selected === c.fullName || selected === c.name,
+      active: draft.categories.includes(c.fullName) || draft.categories.includes(c.name),
     })),
   };
 }

@@ -20,6 +20,10 @@ Component({
       value: false,
       observer(val: boolean) {
         if (val) {
+          const latest = (this as unknown as { _latestBag?: PreorderBagState })._latestBag;
+          if (latest) {
+            this.setData({ bag: latest });
+          }
           void refreshBagStock({ storeId: getSessionState().activeStoreId });
         }
       },
@@ -41,7 +45,10 @@ Component({
   lifetimes: {
     attached() {
       const unsub = subscribePreorderBag((bag) => {
-        this.setData({ bag });
+        (this as unknown as { _latestBag?: PreorderBagState })._latestBag = bag;
+        if (this.properties.visible) {
+          this.setData({ bag });
+        }
       });
       (this as unknown as { _unsub?: () => void })._unsub = unsub;
     },

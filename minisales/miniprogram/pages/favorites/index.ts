@@ -1,6 +1,10 @@
 import { ROUTES } from '../../config/api';
 import { ensurePageSessionReady } from '../../services/auth/index';
 import {
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../services/http/client';
+import {
   fetchFavoriteList,
   type SalesFavoriteProduct,
 } from '../../services/sales/favorites';
@@ -12,12 +16,13 @@ import {
   toggleProductFavorite,
 } from '../../stores/favorites';
 import { subscribeNotifications } from '../../stores/notifications';
-import { getAdvisorInitial, subscribeSession } from '../../stores/session';
+import { getAdvisorInitial, getSessionState, subscribeSession } from '../../stores/session';
 import {
   loadPreferredViewMode,
   savePreferredViewMode,
   type CatalogViewMode,
 } from '../../stores/search-history';
+import { buildAppendListPatch } from '../../utils/set-data';
 import { buildQuickAddBagInput } from '../catalog/controller';
 
 Page({
@@ -44,22 +49,35 @@ Page({
   _unsubs: [] as Array<() => void>,
   _searchTimer: null as ReturnType<typeof setTimeout> | null,
   _lastLoadedVersion: -1,
+  _loadSeq: 0,
+  _unloaded: false,
+  _listCanceller: null as RequestCancelController | null,
 
   onLoad() {
+    this._unloaded = false;
     this.setData({ viewMode: loadPreferredViewMode() });
 
     this._unsubs = [
       subscribeSession((s) => {
-        this.setData({ advisorInitial: getAdvisorInitial(s.salesProfile?.name) });
+        const nextInitial = getAdvisorInitial(s.salesProfile?.name);
+        if (!this._unloaded && nextInitial !== this.data.advisorInitial) {
+          this.setData({ advisorInitial: nextInitial });
+        }
       }),
       subscribePreorderBag((bag) => {
-        this.setData({ bagCount: bag.totalQuantity });
+        if (!this._unloaded && bag.totalQuantity !== this.data.bagCount) {
+          this.setData({ bagCount: bag.totalQuantity });
+        }
       }),
       subscribeNotifications((n) => {
-        this.setData({ unreadCount: n.unreadCount });
+        if (!this._unloaded && n.unreadCount !== this.data.unreadCount) {
+          this.setData({ unreadCount: n.unreadCount });
+        }
       }),
       subscribeFavorites((fav) => {
-        this.setData({ totalCount: fav.totalCount });
+        if (!this._unloaded && fav.totalCount !== this.data.totalCount) {
+          this.setData({ totalCount: fav.totalCount });
+        }
       }),
     ];
 
@@ -77,6 +95,9 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true;
+    this._listCanceller?.abort();
+    this._listCanceller = null;
     this._unsubs.forEach((fn) => fn());
     this._unsubs = [];
     if (this._searchTimer) {
@@ -85,8 +106,16 @@ Page({
     }
   },
 
-  onPullDownRefresh() {
-    void this.loadFavorites(true).finally(() => wx.stopPullDownRefresh());
+  async onPullDownRefresh() {
+    try {
+      if (getSessionState().status !== 'ready') {
+        await this.initPage();
+      } else {
+        await this.loadFavorites(true);
+      }
+    } finally {
+      wx.stopPullDownRefresh();
+    }
   },
 
   onReachBottom() {
@@ -97,6 +126,7 @@ Page({
 
   async initPage() {
     const ready = await ensurePageSessionReady();
+    if (this._unloaded) return;
     if (!ready) {
       this.setData({ loading: false });
       return;
@@ -105,6 +135,14 @@ Page({
   },
 
   async loadFavorites(reset: boolean) {
+    if (this._unloaded) return;
+    if (reset) {
+      this._listCanceller?.abort();
+    }
+    const canceller = createRequestCancelController();
+    this._listCanceller = canceller;
+    const seq = ++this._loadSeq;
+
     const nextPage = reset ? 1 : this.data.page + 1;
     this.setData(reset ? { loading: true, error: '' } : { loadingMore: true });
 
@@ -112,7 +150,12 @@ Page({
       page: nextPage,
       limit: 20,
       search: this.data.search,
+      cancelController: canceller,
     });
+
+    if (this._unloaded || seq !== this._loadSeq || res.aborted) {
+      return;
+    }
 
     if (!res.ok) {
       this.setData({
@@ -120,19 +163,30 @@ Page({
         loadingMore: false,
         error: reset ? res.error || '收藏列表加载失败' : '',
       });
+      if (!reset) {
+        wx.showToast({ title: res.error || '加载更多失败', icon: 'none' });
+      }
       return;
     }
 
     this._lastLoadedVersion = getFavoritesState().version;
-    this.setData({
-      items: reset ? res.items : [...this.data.items, ...res.items],
+    const baseMeta = {
       page: res.pagination.page,
       total: res.pagination.total,
       totalPages: res.pagination.totalPages,
       loading: false,
       loadingMore: false,
       error: '',
-    });
+    };
+
+    if (reset) {
+      this.setData({
+        items: res.items,
+        ...baseMeta,
+      });
+    } else {
+      this.setData(buildAppendListPatch('items', this.data.items.length, res.items, baseMeta));
+    }
   },
 
   onSearchInput(e: WechatMiniprogram.Input) {
@@ -172,6 +226,7 @@ Page({
     });
 
     const res = await toggleProductFavorite(id);
+    if (this._unloaded) return;
     if (!res.ok) {
       this.setData({ items: prevItems, total: prevTotal });
       wx.showToast({ title: res.error || '取消收藏失败', icon: 'none' });
@@ -180,6 +235,14 @@ Page({
 
     this._lastLoadedVersion = getFavoritesState().version;
     wx.showToast({ title: '已移出收藏', icon: 'none' });
+  },
+
+  onEmptyAction() {
+    if (this.data.search) {
+      this.onClearSearch();
+    } else {
+      this.onGoCatalog();
+    }
   },
 
   onQuickAdd(e: WechatMiniprogram.CustomEvent<{ product: SalesProductCard }>) {

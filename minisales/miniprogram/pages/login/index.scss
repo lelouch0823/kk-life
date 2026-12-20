@@ -4,6 +4,7 @@
 .login-page {
   min-height: 100vh;
   padding: 0 $space-lg $space-2xl;
+  @include safe-bottom($space-2xl);
   display: flex;
   flex-direction: column;
 }

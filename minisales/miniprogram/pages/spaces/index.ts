@@ -1,9 +1,13 @@
 import { ROUTES } from '../../config/api';
 import { ensurePageSessionReady } from '../../services/auth/index';
+import {
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../services/http/client';
 import { fetchSalesSpaces, type SalesSpaceCard } from '../../services/sales/spaces';
 import { subscribePreorderBag } from '../../stores/preorder-bag';
 import { subscribeNotifications } from '../../stores/notifications';
-import { getAdvisorInitial, subscribeSession } from '../../stores/session';
+import { getAdvisorInitial, getSessionState, subscribeSession } from '../../stores/session';
 
 const TEMPLATE_LABELS: Record<string, string> = {
   all: '全部',
@@ -33,17 +37,28 @@ Page({
   },
 
   _unsubs: [] as Array<() => void>,
+  _loadSeq: 0,
+  _unloaded: false,
+  _canceller: null as RequestCancelController | null,
 
   onLoad() {
+    this._unloaded = false;
     this._unsubs = [
       subscribeSession((s) => {
-        this.setData({ advisorInitial: getAdvisorInitial(s.salesProfile?.name) });
+        const nextInitial = getAdvisorInitial(s.salesProfile?.name);
+        if (!this._unloaded && nextInitial !== this.data.advisorInitial) {
+          this.setData({ advisorInitial: nextInitial });
+        }
       }),
       subscribePreorderBag((bag) => {
-        this.setData({ bagCount: bag.totalQuantity });
+        if (!this._unloaded && bag.totalQuantity !== this.data.bagCount) {
+          this.setData({ bagCount: bag.totalQuantity });
+        }
       }),
       subscribeNotifications((n) => {
-        this.setData({ unreadCount: n.unreadCount });
+        if (!this._unloaded && n.unreadCount !== this.data.unreadCount) {
+          this.setData({ unreadCount: n.unreadCount });
+        }
       }),
     ];
 
@@ -56,16 +71,28 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true;
+    this._canceller?.abort();
+    this._canceller = null;
     this._unsubs.forEach((fn) => fn());
     this._unsubs = [];
   },
 
-  onPullDownRefresh() {
-    void this.loadSpaces().finally(() => wx.stopPullDownRefresh());
+  async onPullDownRefresh() {
+    try {
+      if (getSessionState().status !== 'ready') {
+        await this.initPage();
+      } else {
+        await this.loadSpaces();
+      }
+    } finally {
+      wx.stopPullDownRefresh();
+    }
   },
 
   async initPage() {
     const ready = await ensurePageSessionReady();
+    if (this._unloaded) return;
     if (!ready) {
       this.setData({ loading: false });
       return;
@@ -74,8 +101,17 @@ Page({
   },
 
   async loadSpaces() {
+    if (this._unloaded) return;
+    this._canceller?.abort();
+    const canceller = createRequestCancelController();
+    this._canceller = canceller;
+    const seq = ++this._loadSeq;
+
     this.setData({ loading: true, error: '' });
-    const res = await fetchSalesSpaces();
+    const res = await fetchSalesSpaces(canceller);
+    if (this._unloaded || seq !== this._loadSeq || res.aborted) {
+      return;
+    }
     if (!res.ok) {
       this.setData({ loading: false, error: res.error || '共享空间加载失败' });
       return;

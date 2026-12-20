@@ -1,5 +1,5 @@
-import { API_ENDPOINTS } from '../../config/api';
-import { httpRequest } from '../http/client';
+import { API_ENDPOINTS, resolveApiBaseUrl } from '../../config/api';
+import { httpRequest, type RequestCancelController } from '../http/client';
 import { resolveMediaUrl } from '../media/index';
 import { formatFileSize, resolveSpaceTemplate, type StatusMeta } from '../../utils/editorial';
 
@@ -23,10 +23,15 @@ export interface SalesSpaceCard {
   description: string;
   template: string;
   templateMeta: StatusMeta;
+  coverRaw: string;
   coverUrl: string;
   fileCount: number;
+  viewCount: number;
+  downloadCount: number;
+  isPublic: boolean;
   hasPassword: boolean;
   shareToken: string;
+  publicShareUrl: string;
   productBrand: string;
   productSeries: string;
   productSku: string;
@@ -83,6 +88,13 @@ export function normalizeSpaceCard(raw: unknown): SalesSpaceCard {
   const templateData = parseJsonObject(r.template_data ?? r.templateData);
   const template = String(r.template || 'gallery').trim().toLowerCase();
   const coverRaw = pickCoverRaw(r, templateData);
+  const shareToken = String(r.share_token || r.shareToken || '').trim();
+  const isPublic =
+    r.is_public !== undefined || r.isPublic !== undefined
+      ? Boolean(r.is_public ?? r.isPublic)
+      : Boolean(shareToken);
+  const publicShareUrl =
+    isPublic && shareToken ? `${resolveApiBaseUrl()}/space/${encodeURIComponent(shareToken)}` : '';
 
   return {
     id: String(r.id || ''),
@@ -91,10 +103,15 @@ export function normalizeSpaceCard(raw: unknown): SalesSpaceCard {
     description: String(r.description || ''),
     template,
     templateMeta: resolveSpaceTemplate(template),
+    coverRaw,
     coverUrl: resolveMediaUrl(coverRaw),
     fileCount: Number(r.file_count ?? r.fileCount ?? 0) || 0,
+    viewCount: Number(r.view_count ?? r.viewCount ?? 0) || 0,
+    downloadCount: Number(r.download_count ?? r.downloadCount ?? 0) || 0,
+    isPublic,
     hasPassword: Boolean(r.hasPassword ?? r.has_password),
-    shareToken: String(r.share_token || r.shareToken || ''),
+    shareToken,
+    publicShareUrl,
     productBrand: String(r.p_brand || templateData.brand || ''),
     productSeries: String(r.p_series || templateData.series || ''),
     productSku: String(r.pv_sku || r.p_sku || templateData.sku || ''),
@@ -181,17 +198,26 @@ export function normalizeSpaceDetail(raw: unknown): SalesSpaceDetail {
   };
 }
 
-export async function fetchSalesSpaces(): Promise<{
+export async function fetchSalesSpaces(
+  cancelController?: RequestCancelController
+): Promise<{
   ok: boolean;
+  aborted?: boolean;
   items: SalesSpaceCard[];
   error: string | null;
 }> {
   const res = await httpRequest<unknown[]>({
     path: API_ENDPOINTS.salesSpaces,
     method: 'GET',
+    cancelController,
   });
   if (!res.ok) {
-    return { ok: false, items: [], error: res.error || '共享空间加载失败' };
+    return {
+      ok: false,
+      aborted: res.aborted,
+      items: [],
+      error: res.aborted ? null : res.error || '共享空间加载失败',
+    };
   }
   const rawList = Array.isArray(res.data) ? res.data : [];
   return {
@@ -201,17 +227,27 @@ export async function fetchSalesSpaces(): Promise<{
   };
 }
 
-export async function fetchSalesSpaceDetail(id: string): Promise<{
+export async function fetchSalesSpaceDetail(
+  id: string,
+  cancelController?: RequestCancelController
+): Promise<{
   ok: boolean;
+  aborted?: boolean;
   data: SalesSpaceDetail | null;
   error: string | null;
 }> {
   const res = await httpRequest<Record<string, unknown>>({
     path: API_ENDPOINTS.salesSpaceById(id),
     method: 'GET',
+    cancelController,
   });
   if (!res.ok || !res.data) {
-    return { ok: false, data: null, error: res.error || '共享空间详情加载失败' };
+    return {
+      ok: false,
+      aborted: res.aborted,
+      data: null,
+      error: res.aborted ? null : res.error || '共享空间详情加载失败',
+    };
   }
   return { ok: true, data: normalizeSpaceDetail(res.data), error: null };
 }

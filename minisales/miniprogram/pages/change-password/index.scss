@@ -3,6 +3,7 @@
 
 .cp-page {
   min-height: 100vh;
+  @include safe-bottom($space-xl);
 }
 
 .cp-body {

@@ -393,6 +393,16 @@
   padding: $space-xs $space-md $space-lg;
 }
 
+.results-more {
+  @include flex-center;
+  padding: $space-xs $space-md $space-lg;
+
+  &__end {
+    font-size: 22rpx;
+    color: $text-muted;
+  }
+}
+
 .crop-body {
   padding: $space-md $space-lg;
   display: flex;

@@ -73,6 +73,26 @@ export async function ensureMediaToken(force = false): Promise<string | null> {
   return inflightFetch;
 }
 
+/**
+ * 剥离 URL 上残留的短效 `access` 票据参数，同时完整保留其余查询参数（如裁剪/缩放参数）
+ */
+export function stripMediaAccessToken(rawUrl?: unknown): string {
+  const val = String(rawUrl || '').trim();
+  if (!val || !val.includes('access=')) return val;
+  const hashIdx = val.indexOf('#');
+  const hash = hashIdx >= 0 ? val.slice(hashIdx) : '';
+  const withoutHash = hashIdx >= 0 ? val.slice(0, hashIdx) : val;
+  const qIdx = withoutHash.indexOf('?');
+  if (qIdx < 0) return val;
+
+  const basePath = withoutHash.slice(0, qIdx);
+  const kept = withoutHash
+    .slice(qIdx + 1)
+    .split('&')
+    .filter((pair) => pair && !pair.startsWith('access='));
+  return `${basePath}${kept.length > 0 ? `?${kept.join('&')}` : ''}${hash}`;
+}
+
 export function normalizeFilePath(raw?: unknown): string {
   const val = String(raw || '').trim();
   if (!val) return '';
@@ -106,12 +126,14 @@ export function resolveMediaUrl(raw?: unknown, explicitToken?: string | null): s
     return absolute;
   }
 
+  // 始终先剥离缓存/快照中可能过期的历史 access= 参数，再注入最新有效票据
+  const cleanAbsolute = stripMediaAccessToken(absolute);
   const token = explicitToken !== undefined ? explicitToken : getCachedMediaToken();
-  if (!token || absolute.includes('access=')) {
-    return absolute;
+  if (!token) {
+    return cleanAbsolute;
   }
-  const sep = absolute.includes('?') ? '&' : '?';
-  return `${absolute}${sep}access=${encodeURIComponent(token)}`;
+  const sep = cleanAbsolute.includes('?') ? '&' : '?';
+  return `${cleanAbsolute}${sep}access=${encodeURIComponent(token)}`;
 }
 
 export async function previewProtectedImages(
@@ -140,14 +162,29 @@ export async function openProtectedDocument(
   if (!url) return false;
 
   const token = getStoredAccessToken();
-  wx.showLoading({ title: '正在加载文档…', mask: true });
+  let loadingShown = false;
+  try {
+    wx.showLoading({ title: '正在加载文档…', mask: true });
+    loadingShown = true;
+  } catch {
+    // ignore
+  }
+  const safeHideLoading = () => {
+    if (!loadingShown) return;
+    loadingShown = false;
+    try {
+      wx.hideLoading();
+    } catch {
+      // ignore
+    }
+  };
 
   return new Promise((resolve) => {
     wx.downloadFile({
       url,
       header: token ? { Authorization: `Bearer ${token}` } : {},
       success: (res) => {
-        wx.hideLoading();
+        safeHideLoading();
         if (res.statusCode !== 200 || !res.tempFilePath) {
           wx.showToast({ title: '文档下载失败', icon: 'none' });
           resolve(false);
@@ -167,7 +204,7 @@ export async function openProtectedDocument(
         });
       },
       fail: () => {
-        wx.hideLoading();
+        safeHideLoading();
         wx.showToast({ title: '文档下载失败，请稍后重试', icon: 'none' });
         resolve(false);
       },

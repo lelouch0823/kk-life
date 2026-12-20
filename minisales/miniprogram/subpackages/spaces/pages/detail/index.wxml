@@ -16,6 +16,26 @@
   />
 
   <view wx:else class="sdetail-body">
+    <!-- 对客公开分享与访问统计条（避免将内部鉴权路由误发给外部客户） -->
+    <view wx:if="{{detail.publicShareUrl || detail.viewCount > 0}}" class="editorial-card share-bar">
+      <view class="share-bar__meta">
+        <editorial-icon name="spaces" size="sm" tone="gold" />
+        <view class="share-bar__texts">
+          <text class="share-bar__title">{{detail.publicShareUrl ? '对客公开画册已就绪' : '内部共享空间'}}</text>
+          <text class="share-bar__sub tabular-nums">
+            累计浏览 {{detail.viewCount}} 次{{detail.hasPassword ? ' · 已设访问口令保护' : ''}}
+          </text>
+        </view>
+      </view>
+      <button
+        wx:if="{{detail.publicShareUrl}}"
+        class="editorial-btn editorial-btn--gold editorial-btn--sm"
+        bindtap="onCopyShareLink"
+      >
+        复制对客链接
+      </button>
+    </view>
+
     <!-- ================= 模板 1：Product 商品空间 ================= -->
     <block wx:if="{{detail.template === 'product'}}">
       <view wx:if="{{detail.imageFiles.length > 0}}" class="prod-gallery">

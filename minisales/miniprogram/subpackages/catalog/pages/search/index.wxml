@@ -284,18 +284,31 @@
       bind:action="onOpenReCrop"
     />
 
-    <view wx:else class="{{viewMode === 'grid' ? 'results-grid' : 'results-list'}}">
-      <product-card
-        wx:for="{{items}}"
-        wx:key="id"
-        product="{{item}}"
-        favorited="{{!!favoriteMap[item.id]}}"
-        mode="{{viewMode}}"
-        bind:open="onOpenProduct"
-        bind:favorite="onToggleFavorite"
-        bind:quickadd="onQuickAdd"
-      />
-    </view>
+    <block wx:else>
+      <view class="{{viewMode === 'grid' ? 'results-grid' : 'results-list'}}">
+        <product-card
+          wx:for="{{items}}"
+          wx:key="id"
+          product="{{item}}"
+          favorited="{{!!favoriteMap[item.id]}}"
+          mode="{{viewMode}}"
+          bind:open="onOpenProduct"
+          bind:favorite="onToggleFavorite"
+          bind:quickadd="onQuickAdd"
+        />
+      </view>
+
+      <view wx:if="{{!visualActive}}" class="results-more">
+        <button
+          wx:if="{{page < totalPages}}"
+          class="editorial-btn editorial-btn--secondary editorial-btn--sm"
+          bindtap="onLoadMoreTap"
+        >
+          {{loadingMore ? '正在加载更多…' : '加载更多（已显示 ' + items.length + ' / ' + total + '）'}}
+        </button>
+        <text wx:else class="results-more__end tabular-nums">已展示全部 {{total}} 款商品</text>
+      </view>
+    </block>
   </view>
 
   <!-- 主体框选裁切弹窗 -->

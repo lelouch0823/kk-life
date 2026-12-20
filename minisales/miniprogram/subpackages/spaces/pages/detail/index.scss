@@ -13,6 +13,37 @@
   gap: $space-md;
 }
 
+.share-bar {
+  @include flex-between;
+  gap: $space-sm;
+
+  &__meta {
+    display: flex;
+    align-items: center;
+    gap: 14rpx;
+    flex: 1;
+    min-width: 0;
+  }
+
+  &__texts {
+    display: flex;
+    flex-direction: column;
+    gap: 4rpx;
+    min-width: 0;
+  }
+
+  &__title {
+    font-size: $text-xs;
+    font-weight: 600;
+    color: $text-primary;
+  }
+
+  &__sub {
+    font-size: 20rpx;
+    color: $text-muted;
+  }
+}
+
 .prod-gallery {
   position: relative;
   width: 100%;

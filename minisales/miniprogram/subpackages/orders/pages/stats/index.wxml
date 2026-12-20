@@ -22,7 +22,7 @@
       <view class="advisor-card__info">
         <text class="advisor-card__name font-serif">{{profile.name}}</text>
         <text class="advisor-card__meta">
-          {{activeStoreName || '内部顾问'}}{{profile.phone ? ' · ' + profile.phone : ''}}
+          {{activeStoreName || '内部顾问'}}{{advisorPhoneMasked ? ' · ' + advisorPhoneMasked : ''}}
         </text>
       </view>
       <status-badge
@@ -130,7 +130,7 @@
               <text class="session-row__label">{{item.deviceLabel}}</text>
               <status-badge wx:if="{{item.isCurrent}}" label="当前设备" tone="success" size="xs" />
             </view>
-            <text class="session-row__meta tabular-nums">{{item.ipAddress}} · 活跃于 {{item.lastUsedAtText}}</text>
+            <text class="session-row__meta tabular-nums">{{item.ipAddressMasked}} · 活跃于 {{item.lastUsedAtText}}</text>
           </view>
           <view
             class="session-row__kick"

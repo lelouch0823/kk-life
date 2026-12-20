@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   buildActiveFilterChips,
   createDefaultFilterDraft,
+  isTopCategoryActive,
   removeChipFromDraft,
+  resolveActiveSubcategories,
 } from '../../miniprogram/pages/catalog/controller';
 import {
   buildUpstreamCodesView,
@@ -16,11 +18,14 @@ import {
 } from '../../miniprogram/subpackages/orders/pages/create/controller';
 import {
   buildDuplicateOrderPlan,
+  buildOrderUpdatePayload,
   buildWorkflowProgress,
+  createOrderEditDraft,
 } from '../../miniprogram/subpackages/orders/pages/detail/controller';
 import { buildStatsChartView } from '../../miniprogram/subpackages/orders/pages/stats/controller';
 import { normalizeSpaceDetail } from '../../miniprogram/services/sales/spaces';
 import { clampCropBox, computeOutputDimensions } from '../../miniprogram/subpackages/catalog/utils/visual-crop';
+import { buildAppendListPatch, buildFavoriteMapDiffPatch } from '../../miniprogram/utils/set-data';
 import type { SalesProductDetail } from '../../miniprogram/services/sales/products';
 import type { SalesOrderDetail } from '../../miniprogram/services/sales/orders';
 
@@ -149,6 +154,7 @@ describe('Page controllers & pure domain logic', () => {
           imageUrl: '',
           price: 1999,
           currency: 'CNY',
+          priceText: '¥1,999',
           quantity: 2,
           remark: '加急',
           availableQuantity: 1,
@@ -176,6 +182,16 @@ describe('Page controllers & pure domain logic', () => {
     });
     expect(manualFail.ok).toBe(false);
     expect(manualFail.error).toContain('参考图');
+
+    // 自由手工建单支持可选协商单价，绑定规格建单自动省略 unitPrice
+    const manualWithPrice = buildSingleOrderPayload({
+      form: { ...createEmptyManualForm(), name: '定制手工款', unitPrice: '1680.5' },
+      storeId: 'st-1',
+      uploadedFiles: [{ id: 'f1', storageKey: 'k1', name: 'a.jpg', size: 1, type: 'image/jpeg', url: '/file/k1', resolvedUrl: '', instantUpload: false }],
+      pendingLocalCount: 0,
+    });
+    expect(manualWithPrice.ok).toBe(true);
+    expect(manualWithPrice.payload?.unitPrice).toBe(1680.5);
   });
 
   it('computes order workflow steps, duplicate plans, stats window, space fallback images, and visual crop bounds', () => {
@@ -227,5 +243,74 @@ describe('Page controllers & pure domain logic', () => {
 
     const dims = computeOutputDimensions(2000, 1000, { x: 0.1, y: 0.1, width: 0.8, height: 0.8 }, 640);
     expect(Math.max(dims.outWidth, dims.outHeight)).toBeLessThanOrEqual(640);
+  });
+
+  it('keeps subcategory bar active by exact child name, builds order reopen/update payloads, and generates incremental setData patches', () => {
+    const facets = {
+      brands: [],
+      categories: [],
+      series: [],
+      categoryGroups: [
+        {
+          name: '包袋',
+          count: 10,
+          children: [
+            { name: '单肩包', fullName: '单肩包', count: 6 },
+            { name: '手提包', fullName: '手提包', count: 4 },
+          ],
+        },
+      ],
+    };
+    const draft = { ...createDefaultFilterDraft(), categories: ['单肩包'] };
+    expect(isTopCategoryActive(draft.categories, '包袋', facets)).toBe(true);
+    const subBar = resolveActiveSubcategories(draft, facets);
+    expect(subBar?.parentName).toBe('包袋');
+    expect(subBar?.items.find((i) => i.name === '单肩包')?.active).toBe(true);
+
+    // 多行驳回订单重提仅传整单备注与交期，不触碰单行禁止字段
+    const rejectedMulti = {
+      id: 'o-rej',
+      orderNo: 'ORD-REJ',
+      status: 'rejected',
+      canEdit: true,
+      isMultiLine: true,
+      name: '合单',
+      brand: '',
+      series: '',
+      category: '',
+      sku: '',
+      size: '',
+      color: '',
+      material: '',
+      remark: '旧备注',
+      deadline: '2099-10-01',
+      unitPrice: null,
+      quantity: 3,
+      productId: null,
+      variantId: null,
+    } as unknown as SalesOrderDetail;
+    const editDraft = createOrderEditDraft(rejectedMulti);
+    editDraft.remark = '已补充客户尺码确认单';
+    const updMulti = buildOrderUpdatePayload(rejectedMulti, editDraft);
+    expect(updMulti.ok).toBe(true);
+    expect(updMulti.payload?.updates).toEqual({
+      deadline: '2099-10-01',
+      remark: '已补充客户尺码确认单',
+    });
+
+    // 增量分页路径补丁与收藏表 diff 补丁
+    const pagePatch = buildAppendListPatch('items', 12, [{ id: 'p13' }, { id: 'p14' }], { page: 2 });
+    expect(pagePatch).toEqual({
+      page: 2,
+      'items[12]': { id: 'p13' },
+      'items[13]': { id: 'p14' },
+    });
+
+    const favInit = buildFavoriteMapDiffPatch({}, ['a', 'b'], false);
+    expect(favInit.patch).toEqual({ favoriteMap: { a: true, b: true } });
+    const favNoop = buildFavoriteMapDiffPatch(favInit.nextMap, ['a', 'b'], true);
+    expect(favNoop.patch).toBeNull();
+    const favDelta = buildFavoriteMapDiffPatch(favInit.nextMap, ['b', 'c'], true);
+    expect(favDelta.patch).toEqual({ 'favoriteMap.c': true, 'favoriteMap.a': false });
   });
 });

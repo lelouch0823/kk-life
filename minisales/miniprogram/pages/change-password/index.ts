@@ -12,11 +12,18 @@ Page({
     forced: false,
   },
 
+  _unloaded: false,
+
   onLoad() {
+    this._unloaded = false;
     const s = getSessionState();
     this.setData({
       forced: Boolean(s.status === 'must_change_password' || s.user?.mustChangePassword),
     });
+  },
+
+  onUnload() {
+    this._unloaded = true;
   },
 
   onInput(e: WechatMiniprogram.Input) {
@@ -61,7 +68,9 @@ Page({
         wx.navigateBack({ delta: 1 });
       }
     } finally {
-      this.setData({ loading: false });
+      if (!this._unloaded) {
+        this.setData({ loading: false });
+      }
     }
   },
 

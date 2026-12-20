@@ -16,6 +16,9 @@ export interface ManualOrderFormState {
   color: string;
   material: string;
   quantity: number;
+  unitPrice: string;
+  price: number | null;
+  currency: string;
   deadline: string;
   remark: string;
   productId: string | null;
@@ -50,6 +53,9 @@ export function createEmptyManualForm(): ManualOrderFormState {
     color: '',
     material: '',
     quantity: 1,
+    unitPrice: '',
+    price: null,
+    currency: 'CNY',
     deadline: '',
     remark: '',
     productId: null,
@@ -135,6 +141,15 @@ export function buildSingleOrderPayload(params: {
   const deadlineErr = validateDeadline(form.deadline);
   if (deadlineErr) return { ok: false, error: deadlineErr };
 
+  let parsedUnitPrice: number | undefined;
+  const cleanUnitPrice = String(form.unitPrice || '').trim();
+  if (!isBound && cleanUnitPrice) {
+    if (!/^\d+(?:\.\d{1,2})?$/.test(cleanUnitPrice)) {
+      return { ok: false, error: '协商单价格式不正确，请输入非负数字（最多两位小数）' };
+    }
+    parsedUnitPrice = Number(cleanUnitPrice);
+  }
+
   const qty = Math.max(1, Math.min(99999, Math.floor(Number(form.quantity || 1))));
   const fileIds = params.uploadedFiles.map((f) => f.id).filter(Boolean);
 
@@ -153,6 +168,7 @@ export function buildSingleOrderPayload(params: {
       remark: form.remark.trim(),
       deadline: form.deadline.trim(),
       quantity: qty,
+      ...(!isBound && parsedUnitPrice !== undefined ? { unitPrice: parsedUnitPrice } : {}),
       productId: isBound ? form.productId : null,
       variantId: isBound ? form.variantId : null,
       stockSnapshot: isBound ? form.stockSnapshot : null,

@@ -1,5 +1,11 @@
 import { API_ENDPOINTS } from '../../config/api';
-import { httpRequest, httpUpload, type HttpResult, type PaginationMeta } from '../http/client';
+import {
+  httpRequest,
+  httpUpload,
+  type HttpResult,
+  type PaginationMeta,
+  type RequestCancelController,
+} from '../http/client';
 import { resolveMediaUrl } from '../media/index';
 import {
   formatEditorialPrice,
@@ -107,6 +113,7 @@ export interface ProductQueryParams {
   includeFilters?: boolean;
   facetsOnly?: boolean;
   storeId?: string | null;
+  cancelController?: RequestCancelController;
 }
 
 export interface StoreStockRow {
@@ -177,6 +184,7 @@ export interface SalesProductDetail {
 export interface SuggestItem {
   type: 'category' | 'brand' | 'product';
   label: string;
+  value: string;
   sublabel: string;
   productId?: string;
   brand?: string;
@@ -404,7 +412,8 @@ function normalizeFacets(raw?: Record<string, unknown>): ProductFilterFacets | u
         .map((c) => {
           const cr = asRecord(c);
           const cname = String(cr.name || cr.label || '').trim();
-          const fullName = String(cr.fullName || cr.value || `${name}/${cname}`).trim();
+          // 对齐后端 categoryGroups[].children[].name 精确筛选契约，禁止拼接 "父大类/子细类"
+          const fullName = String(cr.value || cr.fullName || cname).trim();
           return cname ? { name: cname, fullName, count: Number(cr.count || 0) } : null;
         })
         .filter((x): x is { name: string; fullName: string; count: number } => Boolean(x));
@@ -455,6 +464,7 @@ export function buildProductQueryObject(params: ProductQueryParams) {
 
 export async function fetchSalesProducts(params: ProductQueryParams): Promise<{
   ok: boolean;
+  aborted?: boolean;
   items: SalesProductCard[];
   pagination: PaginationMeta;
   filters?: ProductFilterFacets;
@@ -464,14 +474,16 @@ export async function fetchSalesProducts(params: ProductQueryParams): Promise<{
     path: API_ENDPOINTS.salesProducts,
     method: 'GET',
     query: buildProductQueryObject(params),
+    cancelController: params.cancelController,
   });
 
   if (!res.ok) {
     return {
       ok: false,
+      aborted: res.aborted,
       items: [],
       pagination: { page: params.page ?? 1, limit: params.limit ?? 12, total: 0, totalPages: 1 },
-      error: res.error || '商品列表加载失败',
+      error: res.aborted ? null : res.error || '商品列表加载失败',
     };
   }
 
@@ -490,8 +502,13 @@ export async function fetchSalesProducts(params: ProductQueryParams): Promise<{
   };
 }
 
-export async function fetchProductSuggest(q = '', limit = 10): Promise<{
+export async function fetchProductSuggest(
+  q = '',
+  limit = 10,
+  cancelController?: RequestCancelController
+): Promise<{
   ok: boolean;
+  aborted?: boolean;
   data: ProductSuggestResult | null;
   error: string | null;
 }> {
@@ -499,38 +516,73 @@ export async function fetchProductSuggest(q = '', limit = 10): Promise<{
     path: API_ENDPOINTS.salesProductSuggest,
     method: 'GET',
     query: { q: q.trim(), limit },
+    cancelController,
   });
   if (!res.ok || !res.data) {
-    return { ok: false, data: null, error: res.error || '搜索联想失败' };
+    return {
+      ok: false,
+      aborted: res.aborted,
+      data: null,
+      error: res.aborted ? null : res.error || '搜索联想失败',
+    };
   }
 
   const d = res.data;
   const rawSuggestions = Array.isArray(d.suggestions) ? d.suggestions : [];
-  const suggestions: SuggestItem[] = rawSuggestions.map((item) => {
-    const r = asRecord(item);
-    const typeRaw = String(r.type || 'product');
-    const type: SuggestItem['type'] =
-      typeRaw === 'category' || typeRaw === 'brand' ? typeRaw : 'product';
-    const priceVal = r.price !== undefined && r.price !== null ? Number(r.price) : null;
-    const priceFmt = formatEditorialPrice(priceVal, r.currency || 'CNY');
-    return {
-      type,
-      label: String(r.label || r.name || ''),
-      sublabel: String(r.sublabel || r.brand || r.category || ''),
-      productId: r.productId ? String(r.productId) : r.id ? String(r.id) : undefined,
-      brand: r.brand ? String(r.brand) : undefined,
-      category: r.category ? String(r.category) : undefined,
-      sku: r.sku ? String(r.sku) : undefined,
-      matchedCode: r.matchedCode ? String(r.matchedCode) : undefined,
-      primaryImageUrl: r.primaryImage ? resolveMediaUrl(r.primaryImage) : undefined,
-      priceText: priceFmt?.fullText,
-    };
-  });
+  const suggestions: SuggestItem[] = rawSuggestions
+    .map((item) => {
+      const r = asRecord(item);
+      const typeRaw = String(r.type || 'product');
+      const type: SuggestItem['type'] =
+        typeRaw === 'category' || typeRaw === 'brand' ? typeRaw : 'product';
+      const label = String(r.text || r.label || r.name || r.value || '').trim();
+      const value = String(r.value || label).trim();
+      const count = typeof r.count === 'number' && r.count > 0 ? r.count : 0;
+
+      let sublabel = String(r.sublabel || '').trim();
+      if (!sublabel) {
+        if (type === 'category') {
+          sublabel = [r.parentName ? String(r.parentName) : '', count > 0 ? `${count} 款在售` : '']
+            .filter(Boolean)
+            .join(' · ');
+        } else if (type === 'brand') {
+          sublabel = count > 0 ? `${count} 款在售` : '';
+        } else {
+          sublabel = [r.brand ? String(r.brand) : '', r.series ? String(r.series) : r.category ? String(r.category) : '']
+            .filter(Boolean)
+            .join(' · ');
+        }
+      }
+
+      const priceVal = r.price !== undefined && r.price !== null ? Number(r.price) : null;
+      const priceFmt = formatEditorialPrice(priceVal, r.currency || 'CNY');
+      const rawId = r.productId ? String(r.productId) : r.id ? String(r.id) : '';
+      const productId = type === 'product' && rawId ? rawId : undefined;
+
+      return {
+        type,
+        label,
+        value,
+        sublabel,
+        productId,
+        brand: r.brand ? String(r.brand) : undefined,
+        category: r.category ? String(r.category) : undefined,
+        sku: r.sku ? String(r.sku) : undefined,
+        matchedCode: r.matchedCode ? String(r.matchedCode) : undefined,
+        primaryImageUrl: r.primaryImage ? resolveMediaUrl(r.primaryImage) : undefined,
+        priceText: priceFmt?.fullText,
+      };
+    })
+    .filter((item) => Boolean(item.label));
 
   const disc = asRecord(d.discovery);
   const hotKeywords = Array.isArray(disc.hotKeywords)
     ? disc.hotKeywords
-        .map((k) => (typeof k === 'string' ? k : String(asRecord(k).keyword || asRecord(k).label || '')))
+        .map((k) => {
+          if (typeof k === 'string') return k.trim();
+          const kr = asRecord(k);
+          return String(kr.text || kr.keyword || kr.label || kr.name || '').trim();
+        })
         .filter(Boolean)
     : [];
   const categories = normalizeFacetEntries(disc.categories);
@@ -583,6 +635,7 @@ export async function searchProductsByImage(
   params: Omit<ProductQueryParams, 'page' | 'search' | 'sortKey' | 'includeFilters' | 'facetsOnly'> = {}
 ): Promise<{
   ok: boolean;
+  aborted?: boolean;
   items: SalesProductCard[];
   cacheHit: boolean;
   latencyMs: number;
@@ -595,6 +648,7 @@ export async function searchProductsByImage(
     path: API_ENDPOINTS.salesVisualSearch,
     filePath,
     name: 'image',
+    cancelController: params.cancelController,
     formData: {
       stockState: params.stockState || 'all',
       brands: params.brands && params.brands.length > 0 ? params.brands.join(',') : undefined,
@@ -610,12 +664,13 @@ export async function searchProductsByImage(
   if (!res.ok) {
     return {
       ok: false,
+      aborted: res.aborted,
       items: [],
       cacheHit: false,
       latencyMs: 0,
       rateLimited: res.status === 429 || res.code === 'VISUAL_SEARCH_RATE_LIMITED' || res.code === 'VISUAL_SEARCH_QUOTA_EXCEEDED',
       retryAfter: res.retryAfter,
-      error: res.error || '以图搜图暂时不可用',
+      error: res.aborted ? null : res.error || '以图搜图暂时不可用',
       code: res.code,
     };
   }
@@ -839,9 +894,14 @@ export function normalizeProductDetail(raw: unknown): SalesProductDetail {
 
 export async function fetchSalesProductDetail(
   id: string,
-  options: { includeOutOfStock?: boolean; storeId?: string | null } = {}
+  options: {
+    includeOutOfStock?: boolean;
+    storeId?: string | null;
+    cancelController?: RequestCancelController;
+  } = {}
 ): Promise<{
   ok: boolean;
+  aborted?: boolean;
   status: number;
   data: SalesProductDetail | null;
   error: string | null;
@@ -849,13 +909,20 @@ export async function fetchSalesProductDetail(
   const res = await httpRequest<Record<string, unknown>>({
     path: API_ENDPOINTS.salesProductById(id),
     method: 'GET',
+    cancelController: options.cancelController,
     query: {
       includeOutOfStock: options.includeOutOfStock !== false ? '1' : undefined,
       storeId: options.storeId || undefined,
     },
   });
   if (!res.ok || !res.data) {
-    return { ok: false, status: res.status, data: null, error: res.error || '商品详情加载失败' };
+    return {
+      ok: false,
+      aborted: res.aborted,
+      status: res.status,
+      data: null,
+      error: res.aborted ? null : res.error || '商品详情加载失败',
+    };
   }
   return {
     ok: true,

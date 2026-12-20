@@ -1,4 +1,5 @@
 import { bootstrapSalesSession, initAuthRuntime } from './services/auth/index';
+import { ensureMediaToken } from './services/media/index';
 import { getAppTheme, getNavMetrics } from './utils/nav-metrics';
 import { initPrivacyListener } from './utils/privacy';
 import { pauseNotificationPolling, resumeNotificationPolling } from './stores/notifications';
@@ -48,6 +49,7 @@ App<IAppOption>({
 
   onShow() {
     if (getSessionState().status === 'ready') {
+      void ensureMediaToken();
       resumeNotificationPolling();
     }
   },

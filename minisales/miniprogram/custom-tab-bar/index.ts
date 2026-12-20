@@ -28,11 +28,16 @@ Component({
   },
   lifetimes: {
     attached() {
+      this.syncSelectedFromRoute();
       const unsubFav = subscribeFavorites((s) => {
-        this.setData({ favoriteCount: s.totalCount });
+        if (s.totalCount !== this.data.favoriteCount) {
+          this.setData({ favoriteCount: s.totalCount });
+        }
       });
       const unsubNotif = subscribeNotifications((s) => {
-        this.setData({ pendingOrderCount: s.pendingOrderCount });
+        if (s.pendingOrderCount !== this.data.pendingOrderCount) {
+          this.setData({ pendingOrderCount: s.pendingOrderCount });
+        }
       });
       (this as unknown as { _unsubs?: Array<() => void> })._unsubs = [unsubFav, unsubNotif];
     },
@@ -41,7 +46,26 @@ Component({
       unsubs.forEach((fn) => fn());
     },
   },
+  pageLifetimes: {
+    show() {
+      this.syncSelectedFromRoute();
+    },
+  },
   methods: {
+    syncSelectedFromRoute() {
+      try {
+        const pages = getCurrentPages();
+        const top = pages[pages.length - 1];
+        const route = top?.route ? `/${top.route}` : '';
+        if (!route) return;
+        const idx = TAB_LIST.findIndex((item) => item.pagePath === route);
+        if (idx >= 0 && this.data.selected !== idx) {
+          this.setData({ selected: idx });
+        }
+      } catch {
+        // ignore
+      }
+    },
     setSelected(index: number) {
       if (this.data.selected !== index) {
         this.setData({ selected: index });
@@ -50,8 +74,8 @@ Component({
     onSwitchTab(e: WechatMiniprogram.TouchEvent) {
       const idx = Number(e.currentTarget.dataset.index);
       const item = TAB_LIST[idx];
-      if (!item) return;
-      this.setData({ selected: idx });
+      if (!item || idx === this.data.selected) return;
+      // 不在离开页实例提前改写 selected，交由目标页 show 生命周期同步，防止回切时底栏闪烁错位
       wx.switchTab({ url: item.pagePath });
     },
   },

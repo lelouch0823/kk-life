@@ -20,8 +20,10 @@ Page({
   },
 
   _unsubSession: null as (() => void) | null,
+  _unloaded: false,
 
   onLoad() {
+    this._unloaded = false;
     const current = getSessionState();
     if (current.status === 'ready' && current.salesProfile) {
       wx.switchTab({ url: ROUTES.CATALOG });
@@ -29,11 +31,14 @@ Page({
     }
 
     this._unsubSession = subscribeSession((s) => {
-      this.setData({ wechatConfigured: s.wechatConfigured });
+      if (!this._unloaded && s.wechatConfigured !== this.data.wechatConfigured) {
+        this.setData({ wechatConfigured: s.wechatConfigured });
+      }
     });
   },
 
   onUnload() {
+    this._unloaded = true;
     if (this._unsubSession) {
       this._unsubSession();
       this._unsubSession = null;
@@ -101,7 +106,9 @@ Page({
 
       wx.switchTab({ url: ROUTES.CATALOG });
     } finally {
-      this.setData({ loading: false });
+      if (!this._unloaded) {
+        this.setData({ loading: false });
+      }
     }
   },
 
@@ -111,6 +118,7 @@ Page({
     this.setData({ wechatLoading: true, error: '' });
     try {
       const res = await loginWithWechat();
+      if (this._unloaded) return;
       if (res.ok) {
         if (res.mustChangePassword) {
           wx.reLaunch({ url: ROUTES.CHANGE_PASSWORD });
@@ -126,7 +134,9 @@ Page({
         error: res.error || '微信登录失败',
       });
     } finally {
-      this.setData({ wechatLoading: false });
+      if (!this._unloaded) {
+        this.setData({ wechatLoading: false });
+      }
     }
   },
 });

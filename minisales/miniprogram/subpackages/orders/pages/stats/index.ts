@@ -6,6 +6,10 @@ import {
   logoutCurrentDevice,
 } from '../../../../services/auth/index';
 import {
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../../../services/http/client';
+import {
   fetchSalesSessions,
   fetchSalesStats,
   revokeSalesSession,
@@ -14,9 +18,11 @@ import {
 } from '../../../../services/sales/profile';
 import {
   getActiveStoreName,
+  getSessionState,
   subscribeSession,
   type SalesAdvisorProfile,
 } from '../../../../stores/session';
+import { maskPhone } from '../../../../utils/privacy';
 import {
   buildStatsChartView,
   type StatsChartView,
@@ -26,6 +32,7 @@ import {
 Page({
   data: {
     profile: null as SalesAdvisorProfile | null,
+    advisorPhoneMasked: '',
     activeStoreName: '',
     wechatConfigured: true,
     loginMethod: 'password' as 'password' | 'wechat' | null,
@@ -43,11 +50,17 @@ Page({
   },
 
   _unsubSession: null as (() => void) | null,
+  _loadSeq: 0,
+  _unloaded: false,
+  _canceller: null as RequestCancelController | null,
 
   onLoad() {
+    this._unloaded = false;
     this._unsubSession = subscribeSession((s) => {
+      if (this._unloaded) return;
       this.setData({
         profile: s.salesProfile,
+        advisorPhoneMasked: maskPhone(s.salesProfile?.phone),
         activeStoreName: getActiveStoreName(),
         wechatConfigured: s.wechatConfigured,
         loginMethod: s.loginMethod,
@@ -58,18 +71,30 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true;
+    this._canceller?.abort();
+    this._canceller = null;
     if (this._unsubSession) {
       this._unsubSession();
       this._unsubSession = null;
     }
   },
 
-  onPullDownRefresh() {
-    void this.loadAll().finally(() => wx.stopPullDownRefresh());
+  async onPullDownRefresh() {
+    try {
+      if (getSessionState().status !== 'ready') {
+        await this.initPage();
+      } else {
+        await this.loadAll();
+      }
+    } finally {
+      wx.stopPullDownRefresh();
+    }
   },
 
   async initPage() {
     const ready = await ensurePageSessionReady();
+    if (this._unloaded) return;
     if (!ready) {
       this.setData({ loading: false });
       return;
@@ -78,8 +103,21 @@ Page({
   },
 
   async loadAll() {
+    if (this._unloaded) return;
+    this._canceller?.abort();
+    const canceller = createRequestCancelController();
+    this._canceller = canceller;
+    const seq = ++this._loadSeq;
+
     this.setData({ loading: !this.data.stats, sessionsLoading: true, error: '' });
-    const [statsRes, sessRes] = await Promise.all([fetchSalesStats(), fetchSalesSessions()]);
+    const [statsRes, sessRes] = await Promise.all([
+      fetchSalesStats(canceller),
+      fetchSalesSessions(canceller),
+    ]);
+
+    if (this._unloaded || seq !== this._loadSeq || statsRes.aborted) {
+      return;
+    }
 
     if (!statsRes.ok || !statsRes.data) {
       this.setData({
@@ -130,7 +168,9 @@ Page({
         wx.showToast({ title: res.error || '微信绑定失败', icon: 'none' });
       }
     } finally {
-      this.setData({ bindingWechat: false });
+      if (!this._unloaded) {
+        this.setData({ bindingWechat: false });
+      }
     }
   },
 
@@ -159,7 +199,7 @@ Page({
         }
         wx.showToast({ title: '设备已下线', icon: 'success' });
         const refreshed = await fetchSalesSessions();
-        if (refreshed.ok) this.setData({ sessions: refreshed.items });
+        if (!this._unloaded && refreshed.ok) this.setData({ sessions: refreshed.items });
       },
     });
   },

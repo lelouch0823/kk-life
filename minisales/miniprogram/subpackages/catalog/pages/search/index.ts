@@ -1,6 +1,10 @@
 import { ROUTES } from '../../../../config/api';
 import { ensurePageSessionReady } from '../../../../services/auth/index';
 import {
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../../../services/http/client';
+import {
   fetchProductSuggest,
   fetchSalesProducts,
   fetchVisualSearchStatus,
@@ -22,6 +26,7 @@ import {
   type CatalogViewMode,
 } from '../../../../stores/search-history';
 import { ensurePrivacyAuthorized } from '../../../../utils/privacy';
+import { buildAppendListPatch, buildFavoriteMapDiffPatch } from '../../../../utils/set-data';
 import type { FilterDraft } from '../../../../components/sales/filter-drawer/index';
 import {
   buildActiveFilterChips,
@@ -107,6 +112,14 @@ Page({
   _suggestTimer: null as ReturnType<typeof setTimeout> | null,
   _suggestSeq: 0,
   _previewSeq: 0,
+  _searchSeq: 0,
+  _unloaded: false,
+  _favMapReady: false,
+  _favMapShadow: {} as Record<string, boolean>,
+  _lastMoveFlushAt: 0,
+  _suggestCanceller: null as RequestCancelController | null,
+  _searchCanceller: null as RequestCancelController | null,
+  _previewCanceller: null as RequestCancelController | null,
   _dragStart: null as {
     mode: 'move' | 'resize';
     clientX: number;
@@ -117,6 +130,10 @@ Page({
   } | null,
 
   onLoad(options: Record<string, string | undefined>) {
+    this._unloaded = false;
+    this._favMapReady = false;
+    this._favMapShadow = {};
+
     this.setData({
       viewMode: loadPreferredViewMode(),
       history: loadSearchHistory(),
@@ -124,11 +141,19 @@ Page({
     });
 
     this._unsubs = [
-      subscribePreorderBag((bag) => this.setData({ bagCount: bag.totalQuantity })),
+      subscribePreorderBag((bag) => {
+        if (!this._unloaded && bag.totalQuantity !== this.data.bagCount) {
+          this.setData({ bagCount: bag.totalQuantity });
+        }
+      }),
       subscribeFavorites((fav) => {
-        const map: Record<string, boolean> = {};
-        for (const id of fav.favoriteIds) map[id] = true;
-        this.setData({ favoriteMap: map });
+        if (this._unloaded) return;
+        const diff = buildFavoriteMapDiffPatch(this._favMapShadow, fav.favoriteIds, this._favMapReady);
+        this._favMapShadow = diff.nextMap;
+        this._favMapReady = true;
+        if (diff.patch) {
+          this.setData(diff.patch);
+        }
       }),
     ];
 
@@ -136,6 +161,13 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true;
+    this._suggestCanceller?.abort();
+    this._suggestCanceller = null;
+    this._searchCanceller?.abort();
+    this._searchCanceller = null;
+    this._previewCanceller?.abort();
+    this._previewCanceller = null;
     this._unsubs.forEach((fn) => fn());
     this._unsubs = [];
     if (this._suggestTimer) {
@@ -158,12 +190,13 @@ Page({
 
   async initPage(options: Record<string, string | undefined>) {
     const ready = await ensurePageSessionReady();
-    if (!ready) return;
+    if (!ready || this._unloaded) return;
 
     const [visualStatus, discoveryRes] = await Promise.all([
       fetchVisualSearchStatus(),
       fetchProductSuggest('', 10),
     ]);
+    if (this._unloaded) return;
 
     const visualEnabled = Boolean(visualStatus.enabled && visualStatus.available);
     const hotAll = discoveryRes.ok && discoveryRes.data ? discoveryRes.data.discovery.hotKeywords : [];
@@ -206,9 +239,12 @@ Page({
   },
 
   async loadSuggestions(q: string) {
+    this._suggestCanceller?.abort();
+    const canceller = createRequestCancelController();
+    this._suggestCanceller = canceller;
     const seq = ++this._suggestSeq;
-    const res = await fetchProductSuggest(q, 10);
-    if (seq !== this._suggestSeq) return;
+    const res = await fetchProductSuggest(q, 10, canceller);
+    if (this._unloaded || seq !== this._suggestSeq || res.aborted) return;
     this.setData({
       suggestLoading: false,
       suggestions: res.ok && res.data ? res.data.suggestions : [],
@@ -293,7 +329,8 @@ Page({
       return;
     }
     if (item.type === 'category') {
-      const nextDraft: FilterDraft = { ...this.data.draft, categories: [item.label] };
+      const catVal = item.value || item.label;
+      const nextDraft: FilterDraft = { ...this.data.draft, categories: [catVal] };
       this.setData({
         query: '',
         draft: nextDraft,
@@ -304,7 +341,8 @@ Page({
       return;
     }
     if (item.type === 'brand') {
-      const nextDraft: FilterDraft = { ...this.data.draft, brands: [item.label] };
+      const brandVal = item.value || item.label;
+      const nextDraft: FilterDraft = { ...this.data.draft, brands: [brandVal] };
       this.setData({
         query: '',
         draft: nextDraft,
@@ -315,7 +353,7 @@ Page({
       return;
     }
 
-    this.setData({ query: item.label, visualActive: false });
+    this.setData({ query: item.value || item.label, visualActive: false });
     void this.runTextSearch(true);
   },
 
@@ -327,6 +365,15 @@ Page({
   },
 
   async runTextSearch(reset: boolean) {
+    if (this._unloaded) return;
+    this._suggestCanceller?.abort();
+    if (reset) {
+      this._searchCanceller?.abort();
+    }
+    const canceller = createRequestCancelController();
+    this._searchCanceller = canceller;
+    const seq = ++this._searchSeq;
+
     const kw = this.data.query.trim();
     if (kw && reset) {
       this.setData({ history: recordSearchHistory(kw) });
@@ -354,7 +401,12 @@ Page({
       sortKey: draft.sortKey,
       includeFilters: !this.data.facets,
       storeId: getSessionState().activeStoreId,
+      cancelController: canceller,
     });
+
+    if (this._unloaded || seq !== this._searchSeq || res.aborted) {
+      return;
+    }
 
     if (!res.ok) {
       this.setData({
@@ -362,11 +414,13 @@ Page({
         loadingMore: false,
         error: reset ? res.error || '搜索失败，请重试' : '',
       });
+      if (!reset) {
+        wx.showToast({ title: res.error || '加载更多失败', icon: 'none' });
+      }
       return;
     }
 
-    this.setData({
-      items: reset ? res.items : [...this.data.items, ...res.items],
+    const baseMeta = {
       page: res.pagination.page,
       total: res.pagination.total,
       totalPages: res.pagination.totalPages,
@@ -375,7 +429,16 @@ Page({
       loading: false,
       loadingMore: false,
       error: '',
-    });
+    };
+
+    if (reset) {
+      this.setData({
+        items: res.items,
+        ...baseMeta,
+      });
+    } else {
+      this.setData(buildAppendListPatch('items', this.data.items.length, res.items, baseMeta));
+    }
   },
 
   // ============================================================================
@@ -461,6 +524,9 @@ Page({
     const drag = this._dragStart;
     if (!touch || !drag) return;
 
+    const now = Date.now();
+    if (now - this._lastMoveFlushAt < 16) return;
+
     const dx = (touch.clientX - drag.clientX) / drag.stageWidth;
     const dy = (touch.clientY - drag.clientY) / drag.stageHeight;
 
@@ -477,6 +543,16 @@ Page({
             height: drag.box.height + dy,
           });
 
+    const cur = this.data.cropBox;
+    if (
+      nextBox.x === cur.x &&
+      nextBox.y === cur.y &&
+      nextBox.width === cur.width &&
+      nextBox.height === cur.height
+    ) {
+      return;
+    }
+    this._lastMoveFlushAt = now;
     this.setData({ cropBox: nextBox });
   },
 
@@ -495,7 +571,7 @@ Page({
 
   async onConfirmCropAndSearch() {
     const sourcePath = this.data.visualSourcePath;
-    if (!sourcePath) return;
+    if (!sourcePath || this._unloaded) return;
 
     this.setData({
       cropModalVisible: false,
@@ -514,7 +590,32 @@ Page({
       sourcePath,
       this.data.cropBox
     );
+    if (this._unloaded) return;
     this.setData({ visualPreviewPath: compressedPath });
+    await this.executeVisualUploadSearch(compressedPath);
+  },
+
+  async rerunVisualSearchWithCompressed() {
+    const existing = this.data.visualPreviewPath;
+    if (existing) {
+      this.setData({
+        visualScanning: true,
+        visualRateLimited: false,
+        visualError: '',
+        loading: true,
+        error: '',
+      });
+      await this.executeVisualUploadSearch(existing);
+      return;
+    }
+    await this.onConfirmCropAndSearch();
+  },
+
+  async executeVisualUploadSearch(compressedPath: string) {
+    this._searchCanceller?.abort();
+    const canceller = createRequestCancelController();
+    this._searchCanceller = canceller;
+    const seq = ++this._searchSeq;
 
     const { draft } = this.data;
     const res = await searchProductsByImage(compressedPath, {
@@ -525,7 +626,10 @@ Page({
       minPrice: draft.minPrice,
       maxPrice: draft.maxPrice,
       limit: 24,
+      cancelController: canceller,
     });
+
+    if (this._unloaded || seq !== this._searchSeq || res.aborted) return;
 
     if (!res.ok) {
       this.setData({
@@ -580,7 +684,7 @@ Page({
       draft: nextDraft,
       activeChips: buildActiveFilterChips(nextDraft),
     });
-    if (this.data.visualActive) void this.onConfirmCropAndSearch();
+    if (this.data.visualActive) void this.rerunVisualSearchWithCompressed();
     else void this.runTextSearch(true);
   },
 
@@ -588,7 +692,7 @@ Page({
     const nextStock = this.data.draft.stockState === 'in_stock' ? 'all' : 'in_stock';
     const nextDraft: FilterDraft = { ...this.data.draft, stockState: nextStock };
     this.setData({ draft: nextDraft, activeChips: buildActiveFilterChips(nextDraft) });
-    if (this.data.visualActive) void this.onConfirmCropAndSearch();
+    if (this.data.visualActive) void this.rerunVisualSearchWithCompressed();
     else void this.runTextSearch(true);
   },
 
@@ -620,7 +724,7 @@ Page({
       sortIndex,
       activeChips: buildActiveFilterChips(nextDraft),
     });
-    if (this.data.visualActive) void this.onConfirmCropAndSearch();
+    if (this.data.visualActive) void this.rerunVisualSearchWithCompressed();
     else void this.runTextSearch(true);
   },
 
@@ -631,6 +735,9 @@ Page({
     this.setData({ filterDrawerVisible: false });
   },
   async onFilterPreview(e: WechatMiniprogram.CustomEvent<{ draft: FilterDraft }>) {
+    this._previewCanceller?.abort();
+    const canceller = createRequestCancelController();
+    this._previewCanceller = canceller;
     const seq = ++this._previewSeq;
     const d = e.detail.draft;
     const res = await fetchSalesProducts({
@@ -645,8 +752,9 @@ Page({
       maxPrice: d.maxPrice,
       sortKey: d.sortKey,
       facetsOnly: true,
+      cancelController: canceller,
     });
-    if (seq !== this._previewSeq) return;
+    if (this._unloaded || seq !== this._previewSeq || res.aborted) return;
     if (res.ok) this.setData({ previewCount: res.pagination.total });
   },
   onFilterApply(e: WechatMiniprogram.CustomEvent<{ draft: FilterDraft }>) {
@@ -658,8 +766,19 @@ Page({
       sortIndex,
       activeChips: buildActiveFilterChips(nextDraft),
     });
-    if (this.data.visualActive) void this.onConfirmCropAndSearch();
+    if (this.data.visualActive) void this.rerunVisualSearchWithCompressed();
     else void this.runTextSearch(true);
+  },
+
+  onLoadMoreTap() {
+    if (
+      !this.data.visualActive &&
+      !this.data.loading &&
+      !this.data.loadingMore &&
+      this.data.page < this.data.totalPages
+    ) {
+      void this.runTextSearch(false);
+    }
   },
 
   onOpenProduct(e: WechatMiniprogram.CustomEvent<{ productId: string }>) {

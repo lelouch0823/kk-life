@@ -267,6 +267,23 @@
     color: $text-primary;
     text-align: right;
   }
+
+  &__phone-ops {
+    display: inline-flex;
+    align-items: center;
+    gap: 10rpx;
+  }
+
+  &__icon-btn {
+    @include flex-center;
+    width: 48rpx;
+    height: 48rpx;
+  }
+}
+
+.empty-att-hint {
+  font-size: 22rpx;
+  color: $text-muted;
 }
 
 .file-grid {
@@ -516,4 +533,48 @@
     color: $tone-success-ink;
     font-weight: 600;
   }
+}
+
+.edit-body {
+  padding: $space-sm $space-lg $space-lg;
+  max-height: 66vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: $space-md;
+}
+
+.edit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: $space-sm;
+}
+
+.edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+
+  &__label {
+    font-size: $text-xs;
+    font-weight: 500;
+    color: $text-secondary;
+  }
+}
+
+.edit-qty-row {
+  @include flex-between;
+  padding: 4rpx 0;
+}
+
+.edit-picker {
+  @include flex-between;
+
+  &__placeholder {
+    color: $text-muted;
+  }
+}
+
+.edit-footer {
+  padding: $space-sm $space-lg $space-lg;
 }

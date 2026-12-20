@@ -11,7 +11,11 @@ import {
   type SalesProductCard,
   type SalesProductDetail,
 } from '../../../../services/sales/products';
-import { createIdempotencyKeyTracker } from '../../../../services/http/client';
+import {
+  createIdempotencyKeyTracker,
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../../../services/http/client';
 import {
   addToPreorderBag,
   clearBagDraft,
@@ -89,17 +93,26 @@ Page({
   _unsubs: [] as Array<() => void>,
   _idemTracker: createIdempotencyKeyTracker('sales-ord'),
   _binderTimer: null as ReturnType<typeof setTimeout> | null,
+  _binderSeq: 0,
+  _binderCanceller: null as RequestCancelController | null,
+  _unloaded: false,
 
   onLoad(options: Record<string, string | undefined>) {
+    this._unloaded = false;
+    this._idemTracker.reset();
+
     this._unsubs = [
       subscribeSession((s) => {
+        if (this._unloaded) return;
         const stores = s.salesProfile?.salesStores || [];
         const activeId = s.activeStoreId || stores[0]?.id || '';
         const idx = Math.max(0, stores.findIndex((st) => st.id === activeId));
         this.setData({ stores, activeStoreId: activeId, storeIndex: idx });
       }),
       subscribePreorderBag((bag) => {
-        this.setData({ bag });
+        if (!this._unloaded) {
+          this.setData({ bag });
+        }
       }),
     ];
 
@@ -107,6 +120,9 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true;
+    this._binderCanceller?.abort();
+    this._binderCanceller = null;
     this._unsubs.forEach((fn) => fn());
     this._unsubs = [];
     if (this._binderTimer) {
@@ -151,21 +167,45 @@ Page({
   },
 
   async hydrateBoundProduct(productId: string, variantId: string, qty: number) {
-    wx.showLoading({ title: '加载商品规格…' });
-    const res = await fetchSalesProductDetail(productId, {
-      includeOutOfStock: true,
-      storeId: getSessionState().activeStoreId,
-    });
-    wx.hideLoading();
+    let loadingShown = false;
+    try {
+      wx.showLoading({ title: '加载商品规格…' });
+      loadingShown = true;
+    } catch {
+      // ignore
+    }
+
+    let res: Awaited<ReturnType<typeof fetchSalesProductDetail>>;
+    try {
+      res = await fetchSalesProductDetail(productId, {
+        includeOutOfStock: true,
+        storeId: getSessionState().activeStoreId,
+      });
+    } finally {
+      if (loadingShown) {
+        try {
+          wx.hideLoading();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (this._unloaded) return;
 
     if (!res.ok || !res.data) {
-      wx.showToast({ title: res.error || '商品加载失败', icon: 'none' });
+      const errMsg = res.status === 404 ? '原关联商品已下架，请重新绑定在售商品或改用手工单' : res.error || '商品加载失败';
+      this.setData({ lockedProduct: false, error: errMsg });
+      wx.showToast({ title: errMsg, icon: 'none' });
       return;
     }
 
     const detail = res.data;
+    const requestedMissing =
+      Boolean(variantId) && !detail.variants.some((v) => v.id === variantId);
     const variant = pickInitialVariant(detail, variantId);
     if (!variant) {
+      this.setData({ lockedProduct: false, error: '该商品当前暂无可预订规格，请重新选择' });
       wx.showToast({ title: '该商品暂无可预订规格', icon: 'none' });
       return;
     }
@@ -174,6 +214,9 @@ Page({
     this.setData({
       mode: 'single',
       lockedProduct: true,
+      error: requestedMissing
+        ? `原规格已下架，已切换至「${variant.specLabel || variant.sku}」，请核对后再提交`
+        : '',
       form: {
         ...this.data.form,
         name: detail.name,
@@ -185,6 +228,9 @@ Page({
         color: mirrors.color,
         material: mirrors.material,
         quantity: qty,
+        unitPrice: '',
+        price: variant.price ?? detail.price,
+        currency: detail.currency || 'CNY',
         productId: detail.id,
         variantId: variant.id,
         specLabel: variant.specLabel,
@@ -287,7 +333,10 @@ Page({
       sku: f.sku,
       specLabel: f.specLabel,
       imageRaw: f.imageRaw,
+      price: f.price,
+      currency: f.currency,
       quantity: f.quantity,
+      remark: f.remark,
       availableQuantity: f.stockSnapshot ?? 0,
       replenishmentQuantity: f.replenishmentQuantity,
     });
@@ -306,6 +355,7 @@ Page({
         ...this.data.form,
         productId: null,
         variantId: null,
+        price: null,
         specLabel: '',
         imageRaw: '',
         imageUrl: '',
@@ -352,13 +402,20 @@ Page({
   },
 
   async searchBinderProducts(search: string) {
+    this._binderCanceller?.abort();
+    const canceller = createRequestCancelController();
+    this._binderCanceller = canceller;
+    const seq = ++this._binderSeq;
+
     this.setData({ binderLoading: true });
     const res = await fetchSalesProducts({
       page: 1,
       limit: 20,
       search,
       stockState: 'all',
+      cancelController: canceller,
     });
+    if (this._unloaded || seq !== this._binderSeq || res.aborted) return;
     this.setData({
       binderLoading: false,
       binderProducts: res.ok ? res.items : [],
@@ -368,11 +425,18 @@ Page({
   async onPickBinderProduct(e: WechatMiniprogram.TouchEvent) {
     const pid = String(e.currentTarget.dataset.id || '');
     if (!pid) return;
+    this._binderCanceller?.abort();
+    const canceller = createRequestCancelController();
+    this._binderCanceller = canceller;
+    const seq = ++this._binderSeq;
+
     this.setData({ binderLoading: true });
     const res = await fetchSalesProductDetail(pid, {
       includeOutOfStock: true,
       storeId: this.data.activeStoreId || null,
+      cancelController: canceller,
     });
+    if (this._unloaded || seq !== this._binderSeq || res.aborted) return;
     this.setData({
       binderLoading: false,
       binderDetail: res.ok ? res.data : null,
@@ -405,6 +469,9 @@ Page({
         size: mirrors.size,
         color: mirrors.color,
         material: mirrors.material,
+        unitPrice: '',
+        price: variant.price ?? detail.price,
+        currency: detail.currency || 'CNY',
         productId: detail.id,
         variantId: variant.id,
         specLabel: variant.specLabel,
@@ -498,12 +565,18 @@ Page({
     this.setData({ submitting: true, error: '' });
 
     try {
+      // 合并建单提交前确保实时库存与上下架状态已同步，防止已下架规格抢跑提交
+      if (this.data.mode === 'bag' && this.data.bag.refreshing) {
+        await refreshBagStock({ force: true, storeId: this.data.activeStoreId || null });
+      }
+
       // Step 1：按顺序上传未传附件并回写结果，失败重试无需重复传已成功文件
       if (pendingUploads.length > 0) {
         this.setData({ submitStage: 'uploading' });
         for (let i = 0; i < attachments.length; i += 1) {
           if (attachments[i].uploaded) continue;
           const upRes = await uploadSalesAttachment(attachments[i].tempFilePath);
+          if (this._unloaded) return;
           if (!upRes.ok || !upRes.data) {
             this.setData({
               attachments,
@@ -523,7 +596,7 @@ Page({
       const built =
         this.data.mode === 'bag'
           ? buildBagOrderPayload({
-              bagItems: this.data.bag.items,
+              bagItems: getPreorderBagState().items,
               deadline: this.data.bagDeadline,
               remark: this.data.bagRemark,
               storeId: this.data.activeStoreId || null,
@@ -546,10 +619,11 @@ Page({
       const idemKey = this._idemTracker.getKey();
       const createRes = await createSalesOrder(built.payload, idemKey);
 
-      if (this._idemTracker.shouldResetForStatus(createRes.status)) {
+      if (this._idemTracker.shouldResetForStatus(createRes.status, createRes.retryable)) {
         this._idemTracker.reset();
       }
 
+      if (this._unloaded) return;
       if (!createRes.ok || !createRes.data?.id) {
         this.setData({ error: createRes.error || '创建预订单失败，请稍后重试' });
         return;
@@ -566,7 +640,9 @@ Page({
         url: `${ROUTES.ORDER_DETAIL}?id=${encodeURIComponent(createRes.data.id)}`,
       });
     } finally {
-      this.setData({ submitting: false, submitStage: '' });
+      if (!this._unloaded) {
+        this.setData({ submitting: false, submitStage: '' });
+      }
     }
   },
 });

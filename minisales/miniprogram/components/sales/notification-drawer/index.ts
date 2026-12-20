@@ -16,6 +16,10 @@ Component({
       value: false,
       observer(val: boolean) {
         if (val) {
+          const latest = (this as unknown as { _latestState?: NotificationStoreState })._latestState;
+          if (latest) {
+            this.setData({ state: latest });
+          }
           void refreshNotifications(false);
         }
       },
@@ -33,7 +37,10 @@ Component({
   lifetimes: {
     attached() {
       const unsub = subscribeNotifications((state) => {
-        this.setData({ state });
+        (this as unknown as { _latestState?: NotificationStoreState })._latestState = state;
+        if (this.properties.visible) {
+          this.setData({ state });
+        }
       });
       (this as unknown as { _unsub?: () => void })._unsub = unsub;
     },

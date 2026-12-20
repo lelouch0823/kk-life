@@ -51,6 +51,13 @@
 
       <view class="head-card__actions">
         <button class="editorial-btn editorial-btn--secondary editorial-btn--sm" bindtap="onCopyOrderNo">复制单号</button>
+        <button
+          wx:if="{{detail.canEdit}}"
+          class="editorial-btn editorial-btn--primary editorial-btn--sm"
+          bindtap="onOpenEditModal"
+        >
+          {{detail.status === 'pending' ? '修改订单' : '修正重提'}}
+        </button>
         <button class="editorial-btn editorial-btn--gold editorial-btn--sm" bindtap="onDuplicateOrder">再建一单</button>
         <button wx:if="{{detail.canVoid}}" class="editorial-btn editorial-btn--danger editorial-btn--sm" bindtap="onVoidOrder">作废订单</button>
       </view>
@@ -71,6 +78,12 @@
               <text class="line-card__sub">{{item.brand ? item.brand + ' · ' : ''}}{{item.specSummary || item.sku}}</text>
               <view class="line-card__stock-row tabular-nums">
                 <text class="line-card__pill">预订 {{item.quantity}} 件</text>
+                <status-badge
+                  wx:if="{{item.variantStatus && item.variantStatus !== 'active'}}"
+                  label="该规格已下架"
+                  tone="danger"
+                  size="xs"
+                />
                 <text wx:if="{{item.currentAvailableStock !== null}}" class="line-card__stock">实时现货 {{item.currentAvailableStock}}</text>
                 <text wx:if="{{item.replenishmentQuantity > 0}}" class="line-card__stock">在途 {{item.replenishmentQuantity}}</text>
                 <text wx:if="{{item.stockSnapshot !== null}}" class="line-card__stock">下单快照 {{item.stockSnapshot}}</text>
@@ -119,20 +132,39 @@
       </view>
     </view>
 
-    <!-- 关联客户（仅后台已关联时只读展示） -->
+    <!-- 关联客户（仅后台已关联时只读展示，手机号默认脱敏防窥屏） -->
     <view wx:if="{{detail.customer}}" class="editorial-card section-card">
       <text class="section-title font-serif">关联客户</text>
       <view class="kv-list">
         <view wx:if="{{detail.customer.name}}" class="kv-row"><text class="kv-row__k">客户姓名</text><text class="kv-row__v">{{detail.customer.name}}</text></view>
         <view wx:if="{{detail.customer.company}}" class="kv-row"><text class="kv-row__k">公司 / 渠道</text><text class="kv-row__v">{{detail.customer.company}}</text></view>
-        <view wx:if="{{detail.customer.phone}}" class="kv-row"><text class="kv-row__k">联系方式</text><text class="kv-row__v tabular-nums">{{detail.customer.phone}}</text></view>
+        <view wx:if="{{detail.customer.phone}}" class="kv-row">
+          <text class="kv-row__k">联系方式</text>
+          <view class="kv-row__phone-ops">
+            <text class="kv-row__v tabular-nums" bindtap="onCopyCustomerPhone">
+              {{showFullCustomerPhone ? detail.customer.phone : detail.customer.phoneMasked}}
+            </text>
+            <view class="kv-row__icon-btn" catchtap="onToggleCustomerPhone" aria-label="切换号码可见">
+              <editorial-icon name="{{showFullCustomerPhone ? 'eye-off' : 'eye'}}" size="xs" tone="muted" />
+            </view>
+          </view>
+        </view>
       </view>
     </view>
 
-    <!-- 参考图与附件 -->
-    <view wx:if="{{detail.files.length > 0}}" class="editorial-card section-card">
-      <text class="section-title font-serif">附件与参考图 ({{detail.files.length}})</text>
-      <view class="file-grid">
+    <!-- 参考图与附件（待审/驳回/作废状态支持原单补传图片） -->
+    <view wx:if="{{detail.files.length > 0 || detail.canEdit}}" class="editorial-card section-card">
+      <view class="section-head">
+        <text class="section-title font-serif">附件与参考图 ({{detail.files.length}})</text>
+        <text
+          wx:if="{{detail.canEdit && detail.files.length < 50}}"
+          class="diff-link"
+          bindtap="onSupplementAttachment"
+        >
+          {{uploadingAttachment ? '正在上传…' : '+ 补传参考图'}}
+        </text>
+      </view>
+      <view wx:if="{{detail.files.length > 0}}" class="file-grid">
         <view
           wx:for="{{detail.files}}"
           wx:key="id"
@@ -147,6 +179,7 @@
           </view>
         </view>
       </view>
+      <text wx:else class="empty-att-hint">暂无参考附件，可点击右上角补传商品实拍或手绘图</text>
     </view>
 
     <!-- 双分组 Tab：动态与留言 / 履约与物流 -->
@@ -247,6 +280,103 @@
       </view>
     </view>
   </view>
+
+  <!-- 修改订单 / 驳回重提抽屉 -->
+  <sheet-overlay
+    visible="{{editModalVisible}}"
+    position="bottom"
+    title="{{detail && detail.status !== 'pending' ? '修正并重新提交审核' : '修改预订单信息'}}"
+    subtitle="{{detail && detail.isMultiLine ? '多款合单支持调整公共交期与整单备注并重提待审' : '保存后将同步记录修改时间轴'}}"
+    bind:close="onCloseEditModal"
+  >
+    <view wx:if="{{editDraft && detail}}" class="edit-body">
+      <view wx:if="{{editError}}" class="term-banner term-banner--danger">
+        <editorial-icon name="alert" size="sm" tone="danger" />
+        <text>{{editError}}</text>
+      </view>
+
+      <block wx:if="{{!detail.isMultiLine}}">
+        <block wx:if="{{!detail.productId && !detail.variantId}}">
+          <view class="edit-field">
+            <text class="edit-field__label">商品名称 *</text>
+            <input
+              class="editorial-input"
+              value="{{editDraft.name}}"
+              data-field="name"
+              placeholder="商品名称"
+              bindinput="onEditFieldInput"
+            />
+          </view>
+          <view class="edit-grid">
+            <view class="edit-field">
+              <text class="edit-field__label">颜色</text>
+              <input class="editorial-input" value="{{editDraft.color}}" data-field="color" placeholder="颜色" bindinput="onEditFieldInput" />
+            </view>
+            <view class="edit-field">
+              <text class="edit-field__label">尺码 / 规格</text>
+              <input class="editorial-input" value="{{editDraft.size}}" data-field="size" placeholder="尺码" bindinput="onEditFieldInput" />
+            </view>
+            <view class="edit-field">
+              <text class="edit-field__label">材质</text>
+              <input class="editorial-input" value="{{editDraft.material}}" data-field="material" placeholder="材质" bindinput="onEditFieldInput" />
+            </view>
+            <view class="edit-field">
+              <text class="edit-field__label">协商单价（元）</text>
+              <input class="editorial-input tabular-nums" type="digit" value="{{editDraft.unitPrice}}" data-field="unitPrice" placeholder="留空不改" bindinput="onEditFieldInput" />
+            </view>
+          </view>
+        </block>
+
+        <view class="edit-qty-row">
+          <text class="edit-field__label">预订数量 *</text>
+          <quantity-stepper value="{{editDraft.quantity}}" bind:change="onEditQtyChange" />
+        </view>
+      </block>
+
+      <view class="edit-field">
+        <text class="edit-field__label">期望交期</text>
+        <picker mode="date" start="{{today}}" value="{{editDraft.deadline}}" bindchange="onEditDeadlineChange">
+          <view class="editorial-input edit-picker">
+            <text class="{{editDraft.deadline ? '' : 'edit-picker__placeholder'}}">{{editDraft.deadline || '选择期望到货日期'}}</text>
+            <editorial-icon name="clock" size="sm" tone="muted" />
+          </view>
+        </picker>
+      </view>
+
+      <view class="edit-field">
+        <text class="edit-field__label">整单备注</text>
+        <textarea
+          class="editorial-textarea"
+          value="{{editDraft.remark}}"
+          maxlength="1000"
+          data-field="remark"
+          placeholder="补充客户诉求、定制尺寸或交付说明…"
+          bindinput="onEditFieldInput"
+        />
+      </view>
+
+      <view class="edit-field">
+        <text class="edit-field__label">修改 / 重提说明 *</text>
+        <input
+          class="editorial-input"
+          value="{{editDraft.reason}}"
+          maxlength="500"
+          data-field="reason"
+          placeholder="简述本次修改原因（必填）"
+          bindinput="onEditFieldInput"
+        />
+      </view>
+    </view>
+
+    <view slot="footer" class="edit-footer">
+      <button
+        class="editorial-btn editorial-btn--primary editorial-btn--block {{editSubmitting ? 'editorial-btn--disabled' : ''}}"
+        bindtap="onSubmitEditOrder"
+      >
+        {{editSubmitting ? '正在保存…' : (detail && detail.status !== 'pending' ? '确认修正并重新提审' : '保存修改')}}
+      </button>
+    </view>
+  </sheet-overlay>
 
   <!-- 修正对比弹窗 -->
   <sheet-overlay

@@ -71,7 +71,7 @@
 
           <view class="bag-item__bottom">
             <text class="bag-item__price tabular-nums">
-              {{item.price ? '¥' + item.price : '参考价待定'}}
+              {{item.priceText || '参考价待定'}}
             </text>
             <quantity-stepper
               value="{{item.quantity}}"

@@ -24,6 +24,7 @@ export interface HttpResult<T> {
   error: string | null;
   code: string | null;
   message: string | null;
+  aborted?: boolean;
   pagination?: PaginationMeta;
   filters?: Record<string, unknown>;
   meta?: Record<string, unknown>;
@@ -31,6 +32,52 @@ export interface HttpResult<T> {
   remaining?: number;
   retryable?: boolean;
   raw: Record<string, unknown>;
+}
+
+export interface RequestCancelController {
+  readonly aborted: boolean;
+  abort: () => void;
+  track: (task: { abort?: () => void } | null | undefined) => () => void;
+}
+
+export function createRequestCancelController(): RequestCancelController {
+  let isAborted = false;
+  const activeTasks = new Set<{ abort?: () => void }>();
+
+  return {
+    get aborted() {
+      return isAborted;
+    },
+    abort() {
+      if (isAborted) return;
+      isAborted = true;
+      for (const task of activeTasks) {
+        try {
+          task.abort?.();
+        } catch {
+          // ignore abort error
+        }
+      }
+      activeTasks.clear();
+    },
+    track(task) {
+      if (!task || typeof task.abort !== 'function') {
+        return () => {};
+      }
+      if (isAborted) {
+        try {
+          task.abort();
+        } catch {
+          // ignore
+        }
+        return () => {};
+      }
+      activeTasks.add(task);
+      return () => {
+        activeTasks.delete(task);
+      };
+    },
+  };
 }
 
 export interface RequestOptions {
@@ -43,6 +90,7 @@ export interface RequestOptions {
   skipAuth?: boolean;
   skipRefresh?: boolean;
   idempotencyKey?: string;
+  cancelController?: RequestCancelController;
 }
 
 export interface UploadOptions {
@@ -50,15 +98,16 @@ export interface UploadOptions {
   filePath: string;
   name: string;
   query?: Record<string, string | number | boolean | null | undefined>;
-  formData?: Record<string, string | number | boolean | null | undefined>;
+  formData?: Record<string, string | number | boolean | undefined | null>;
   timeout?: number;
   idempotencyKey?: string;
+  cancelController?: RequestCancelController;
 }
 
 export interface IdempotencyKeyTracker {
   getKey: () => string;
   reset: () => void;
-  shouldResetForStatus: (status: number) => boolean;
+  shouldResetForStatus: (status: number, retryable?: boolean) => boolean;
 }
 
 export function createIdempotencyKey(prefix = 'idem'): string {
@@ -80,9 +129,17 @@ export function createIdempotencyKeyTracker(prefix = 'idem'): IdempotencyKeyTrac
     reset() {
       activeKey = null;
     },
-    shouldResetForStatus(status: number) {
-      // 网络失败(0)、408、429、5xx 属于可重试异常，复用原幂等键；其余 2xx / 4xx 重置
-      if (status === 0 || status === 408 || status === 429 || status >= 500) {
+    shouldResetForStatus(status: number, retryable?: boolean) {
+      // 对齐后端 command-idempotency.js：网络失败(0)、408、409(in-flight/并发冲突)、425、429、5xx 或显式 retryable 复用原幂等键
+      if (
+        retryable === true ||
+        status === 0 ||
+        status === 408 ||
+        status === 409 ||
+        status === 425 ||
+        status === 429 ||
+        status >= 500
+      ) {
         return false;
       }
       return true;
@@ -204,7 +261,7 @@ export function getStoredRefreshToken(): string | null {
   }
 }
 
-async function runSingleFlightRefresh(): Promise<boolean> {
+export async function runSingleFlightRefresh(): Promise<boolean> {
   if (!authHooks) return false;
   if (!inflightRefresh) {
     const startEpoch = authEpoch;
@@ -219,6 +276,18 @@ async function runSingleFlightRefresh(): Promise<boolean> {
   return inflightRefresh;
 }
 
+function resolveFallbackErrorByStatus(status: number): string {
+  if (status === 401) return '登录已过期，请重新登录';
+  if (status === 403) return '当前账号无权执行该操作';
+  if (status === 404) return '请求的资源不存在或已下架';
+  if (status === 408) return '请求处理超时，请稍后重试';
+  if (status === 409) return '请求正在处理或状态已变更，请稍后重试';
+  if (status === 413) return '上传文件体积超出限制';
+  if (status === 429) return '操作过于频繁，请稍后再试';
+  if (status >= 500) return '服务暂时繁忙，请稍后重试';
+  return '请求失败';
+}
+
 function parseResponsePayload<T>(status: number, rawData: unknown): HttpResult<T> {
   const payload = toRecord(rawData);
   const okFlag =
@@ -228,7 +297,7 @@ function parseResponsePayload<T>(status: number, rawData: unknown): HttpResult<T
 
   const code = typeof payload.code === 'string' ? payload.code : null;
   const message = typeof payload.message === 'string' ? payload.message : null;
-  const error = okFlag ? null : extractErrorMessage(payload, status === 401 ? '登录已过期，请重新登录' : '请求失败');
+  const error = okFlag ? null : extractErrorMessage(payload, resolveFallbackErrorByStatus(status));
 
   return {
     ok: okFlag,
@@ -258,39 +327,74 @@ function parseResponsePayload<T>(status: number, rawData: unknown): HttpResult<T
   };
 }
 
+function isAbortErrMsg(errMsg: unknown, controller?: RequestCancelController): boolean {
+  if (controller?.aborted) return true;
+  return typeof errMsg === 'string' && /abort|cancel/i.test(errMsg);
+}
+
 function rawWxRequest<T>(options: {
   url: string;
   method: WxSafeMethod;
   data?: unknown;
   header: Record<string, string>;
   timeout: number;
+  cancelController?: RequestCancelController;
 }): Promise<HttpResult<T>> {
+  if (options.cancelController?.aborted) {
+    return Promise.resolve({
+      ok: false,
+      status: 0,
+      data: null,
+      error: null,
+      code: 'REQUEST_ABORTED',
+      message: null,
+      aborted: true,
+      raw: { errMsg: 'request:fail abort' },
+    });
+  }
+
   return new Promise((resolve) => {
-    wx.request({
+    let untrack: () => void = () => {};
+    const task = wx.request({
       url: options.url,
       method: options.method,
       data: options.data as WechatMiniprogram.IAnyObject | string | ArrayBuffer | undefined,
       header: options.header,
       timeout: options.timeout,
       success: (res) => {
+        untrack();
         resolve(parseResponsePayload<T>(Number(res.statusCode || 0), res.data));
       },
       fail: (err) => {
-        const msg =
-          typeof err?.errMsg === 'string' && err.errMsg.includes('timeout')
-            ? '请求超时，请检查网络后重试'
-            : '网络连接异常，请稍后重试';
+        untrack();
+        const errMsg = typeof err?.errMsg === 'string' ? err.errMsg : '';
+        if (isAbortErrMsg(errMsg, options.cancelController)) {
+          resolve({
+            ok: false,
+            status: 0,
+            data: null,
+            error: null,
+            code: 'REQUEST_ABORTED',
+            message: null,
+            aborted: true,
+            raw: { errMsg },
+          });
+          return;
+        }
+        const isTimeout = /timeout|time out/i.test(errMsg);
         resolve({
           ok: false,
           status: 0,
           data: null,
-          error: msg,
-          code: 'NETWORK_ERROR',
+          error: isTimeout ? '请求超时，请检查网络后重试' : '网络连接异常，请稍后重试',
+          code: isTimeout ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR',
           message: null,
-          raw: { errMsg: err?.errMsg || '' },
+          retryable: true,
+          raw: { errMsg },
         });
       },
     });
+    untrack = options.cancelController?.track(task) || (() => {});
   });
 }
 
@@ -301,9 +405,24 @@ function rawWxUpload<T>(options: {
   formData: Record<string, string>;
   header: Record<string, string>;
   timeout: number;
+  cancelController?: RequestCancelController;
 }): Promise<HttpResult<T>> {
+  if (options.cancelController?.aborted) {
+    return Promise.resolve({
+      ok: false,
+      status: 0,
+      data: null,
+      error: null,
+      code: 'REQUEST_ABORTED',
+      message: null,
+      aborted: true,
+      raw: { errMsg: 'uploadFile:fail abort' },
+    });
+  }
+
   return new Promise((resolve) => {
-    wx.uploadFile({
+    let untrack: () => void = () => {};
+    const task = wx.uploadFile({
       url: options.url,
       filePath: options.filePath,
       name: options.name,
@@ -311,26 +430,45 @@ function rawWxUpload<T>(options: {
       header: options.header,
       timeout: options.timeout,
       success: (res) => {
+        untrack();
         resolve(parseResponsePayload<T>(Number(res.statusCode || 0), res.data));
       },
       fail: (err) => {
+        untrack();
+        const errMsg = typeof err?.errMsg === 'string' ? err.errMsg : '';
+        if (isAbortErrMsg(errMsg, options.cancelController)) {
+          resolve({
+            ok: false,
+            status: 0,
+            data: null,
+            error: null,
+            code: 'REQUEST_ABORTED',
+            message: null,
+            aborted: true,
+            raw: { errMsg },
+          });
+          return;
+        }
+        const isTimeout = /timeout|time out/i.test(errMsg);
         resolve({
           ok: false,
           status: 0,
           data: null,
-          error: '文件上传失败，请检查网络后重试',
-          code: 'UPLOAD_NETWORK_ERROR',
+          error: isTimeout ? '文件上传超时，请检查网络后重试' : '文件上传失败，请检查网络后重试',
+          code: isTimeout ? 'UPLOAD_TIMEOUT' : 'UPLOAD_NETWORK_ERROR',
           message: null,
-          raw: { errMsg: err?.errMsg || '' },
+          retryable: true,
+          raw: { errMsg },
         });
       },
     });
+    untrack = options.cancelController?.track(task) || (() => {});
   });
 }
 
 export async function httpRequest<T>(options: RequestOptions): Promise<HttpResult<T>> {
   const method: WxSafeMethod = options.method || 'GET';
-  const isMutation = method === 'POST' || method === 'PUT';
+  const isMutation = method === 'POST' || method === 'PUT' || method === 'DELETE';
   const stableIdemKey = isMutation ? options.idempotencyKey || createIdempotencyKey() : undefined;
   const fullUrl = `${resolveApiBaseUrl()}${options.path}${buildQueryString(options.query)}`;
   const timeout = options.timeout ?? 30000;
@@ -351,11 +489,13 @@ export async function httpRequest<T>(options: RequestOptions): Promise<HttpResul
       data: options.data,
       header,
       timeout,
+      cancelController: options.cancelController,
     });
   };
 
   const startEpoch = authEpoch;
   let result = await executeOnce();
+  if (result.aborted) return result;
 
   if (result.status === 403 && result.code === 'PASSWORD_CHANGE_REQUIRED' && !options.skipAuth) {
     authHooks?.onPasswordChangeRequired();
@@ -364,8 +504,21 @@ export async function httpRequest<T>(options: RequestOptions): Promise<HttpResul
 
   if (result.status === 401 && !options.skipAuth && !options.skipRefresh && authHooks) {
     const refreshed = await runSingleFlightRefresh();
+    if (options.cancelController?.aborted) {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: null,
+        code: 'REQUEST_ABORTED',
+        message: null,
+        aborted: true,
+        raw: {},
+      };
+    }
     if (refreshed && startEpoch === authEpoch) {
       result = await executeOnce();
+      if (result.aborted) return result;
       if (result.status === 403 && result.code === 'PASSWORD_CHANGE_REQUIRED') {
         authHooks.onPasswordChangeRequired();
         return result;
@@ -411,16 +564,40 @@ export async function httpUpload<T>(options: UploadOptions): Promise<HttpResult<
       formData: cleanFormData,
       header,
       timeout,
+      cancelController: options.cancelController,
     });
   };
 
   const startEpoch = authEpoch;
   let result = await executeOnce();
+  if (result.aborted) return result;
+
+  if (result.status === 403 && result.code === 'PASSWORD_CHANGE_REQUIRED') {
+    authHooks?.onPasswordChangeRequired();
+    return result;
+  }
 
   if (result.status === 401 && authHooks) {
     const refreshed = await runSingleFlightRefresh();
+    if (options.cancelController?.aborted) {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        error: null,
+        code: 'REQUEST_ABORTED',
+        message: null,
+        aborted: true,
+        raw: {},
+      };
+    }
     if (refreshed && startEpoch === authEpoch) {
       result = await executeOnce();
+      if (result.aborted) return result;
+      if (result.status === 403 && result.code === 'PASSWORD_CHANGE_REQUIRED') {
+        authHooks.onPasswordChangeRequired();
+        return result;
+      }
       if (result.status !== 401) {
         return result;
       }

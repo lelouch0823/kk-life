@@ -1,6 +1,10 @@
 import { ROUTES } from '../../../../config/api';
 import { ensurePageSessionReady } from '../../../../services/auth/index';
 import {
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../../../services/http/client';
+import {
   fetchSalesProductDetail,
   type SalesProductDetail,
   type SalesVariantDetail,
@@ -50,8 +54,12 @@ Page({
 
   _unsubs: [] as Array<() => void>,
   _justAddedTimer: null as ReturnType<typeof setTimeout> | null,
+  _loadSeq: 0,
+  _unloaded: false,
+  _canceller: null as RequestCancelController | null,
 
   onLoad(options: Record<string, string | undefined>) {
+    this._unloaded = false;
     const productId = decodeURIComponent(options.id || '');
     const preferredVariantId = options.variantId ? decodeURIComponent(options.variantId) : '';
     const searchQuery = options.q ? decodeURIComponent(options.q) : '';
@@ -60,15 +68,23 @@ Page({
 
     this._unsubs = [
       subscribePreorderBag((bag) => {
+        if (this._unloaded) return;
         const av = this.data.activeVariant;
         const inBag = av && productId ? isVariantInBag(productId, av.id) : null;
-        this.setData({
-          bagCount: bag.totalQuantity,
-          inBagQty: inBag ? inBag.quantity : 0,
-        });
+        const nextInBagQty = inBag ? inBag.quantity : 0;
+        if (bag.totalQuantity !== this.data.bagCount || nextInBagQty !== this.data.inBagQty) {
+          this.setData({
+            bagCount: bag.totalQuantity,
+            inBagQty: nextInBagQty,
+          });
+        }
       }),
       subscribeFavorites(() => {
-        this.setData({ favorited: isProductFavorited(productId) });
+        if (this._unloaded) return;
+        const nextFav = isProductFavorited(productId);
+        if (nextFav !== this.data.favorited) {
+          this.setData({ favorited: nextFav });
+        }
       }),
     ];
 
@@ -76,6 +92,9 @@ Page({
   },
 
   onUnload() {
+    this._unloaded = true;
+    this._canceller?.abort();
+    this._canceller = null;
     this._unsubs.forEach((fn) => fn());
     this._unsubs = [];
     if (this._justAddedTimer) {
@@ -84,8 +103,22 @@ Page({
     }
   },
 
+  async onPullDownRefresh() {
+    try {
+      const keepVid = this.data.activeVariant?.id || '';
+      if (getSessionState().status !== 'ready') {
+        await this.initPage(this.data.productId, keepVid);
+      } else {
+        await this.loadDetail(this.data.productId, keepVid, true);
+      }
+    } finally {
+      wx.stopPullDownRefresh();
+    }
+  },
+
   async initPage(productId: string, preferredVariantId: string) {
     const ready = await ensurePageSessionReady();
+    if (this._unloaded) return;
     if (!ready) {
       this.setData({ loading: false });
       return;
@@ -93,12 +126,29 @@ Page({
     await this.loadDetail(productId, preferredVariantId);
   },
 
-  async loadDetail(productId: string, preferredVariantId = '') {
-    this.setData({ loading: true, error: '' });
+  async loadDetail(productId: string, preferredVariantId = '', silent = false) {
+    if (this._unloaded) return;
+    if (!productId) {
+      this.setData({ loading: false, error: '缺少商品 ID' });
+      return;
+    }
+
+    this._canceller?.abort();
+    const canceller = createRequestCancelController();
+    this._canceller = canceller;
+    const seq = ++this._loadSeq;
+
+    if (!silent || !this.data.detail) {
+      this.setData({ loading: true, error: '' });
+    }
+
     const res = await fetchSalesProductDetail(productId, {
       includeOutOfStock: true,
       storeId: getSessionState().activeStoreId,
+      cancelController: canceller,
     });
+
+    if (this._unloaded || seq !== this._loadSeq || res.aborted) return;
 
     if (!res.ok || !res.data) {
       this.setData({ loading: false, error: res.error || '商品不存在或已下架' });
@@ -230,7 +280,9 @@ Page({
     this.setData({ justAdded: true });
     if (this._justAddedTimer) clearTimeout(this._justAddedTimer);
     this._justAddedTimer = setTimeout(() => {
-      this.setData({ justAdded: false });
+      if (!this._unloaded) {
+        this.setData({ justAdded: false });
+      }
     }, 1200);
     wx.showToast({ title: `已加入预订袋（+${quantity}）`, icon: 'success' });
   },

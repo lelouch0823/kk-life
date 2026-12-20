@@ -116,6 +116,46 @@ export async function copyTextWithPrivacy(data: string, successToast = '已复�
   });
 }
 
+/**
+ * 手机号隐私脱敏（展厅防窥屏：11 位大陆号码保留前 3 后 4，其余号码掩码中间段）
+ */
+export function maskPhone(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '';
+  if (/^\+?86[-\s]?1\d{10}$/.test(clean)) {
+    const digits = clean.replace(/\D/g, '').slice(-11);
+    return `${digits.slice(0, 3)}****${digits.slice(7)}`;
+  }
+  if (/^1\d{10}$/.test(clean)) {
+    return `${clean.slice(0, 3)}****${clean.slice(7)}`;
+  }
+  if (clean.length >= 7) {
+    const head = clean.slice(0, 3);
+    const tail = clean.slice(-2);
+    return `${head}${'*'.repeat(Math.min(4, clean.length - 5))}${tail}`;
+  }
+  return clean;
+}
+
+/**
+ * 客户端 IP 地址适度脱敏（保留网段辨识度，避免完整公网 IP 裸露）
+ */
+export function maskIpAddress(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  if (!clean || clean === '未知 IP') return '未知 IP';
+  const v4 = clean.split('.');
+  if (v4.length === 4) {
+    return `${v4[0]}.${v4[1]}.*.*`;
+  }
+  if (clean.includes(':')) {
+    const parts = clean.split(':').filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0]}:${parts[1]}:****`;
+    }
+  }
+  return clean;
+}
+
 export function resetPrivacyStateForTest(): void {
   initialized = false;
   pendingResolvers.length = 0;

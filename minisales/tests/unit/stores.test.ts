@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { STORAGE_KEYS } from '../../miniprogram/config/api';
 import {
   addToPreorderBag,
   batchApplyToPreorderBag,
@@ -99,5 +100,28 @@ describe('Account-scoped stores (PreorderBag & Favorites)', () => {
     expect(failToggle.ok).toBe(false);
     expect(isProductFavorited('p-new')).toBe(false);
     expect(getFavoritesState().totalCount).toBe(1);
+  });
+
+  it('sanitizes dirty preorder bag storage entries and strips stale media access tokens', () => {
+    wx.setStorageSync(`${STORAGE_KEYS.BAG_PREFIX}sp-dirty`, [
+      null,
+      { productId: '', variantId: 'v-bad' },
+      {
+        productId: 'p-usd',
+        variantId: 'v-usd',
+        name: '海外限定茶器',
+        price: '1250',
+        currency: 'usd',
+        quantity: -5,
+        imageRaw: 'http://127.0.0.1:8080/file/img-usd?access=expired-old-token',
+      },
+    ]);
+
+    setPreorderBagScope('sp-dirty');
+    const state = getPreorderBagState();
+    expect(state.items).toHaveLength(1);
+    expect(state.items[0].quantity).toBe(1);
+    expect(state.items[0].priceText).toBe('$1,250');
+    expect(state.items[0].imageRaw).toBe('http://127.0.0.1:8080/file/img-usd');
   });
 });

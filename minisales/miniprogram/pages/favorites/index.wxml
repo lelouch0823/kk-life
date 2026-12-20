@@ -48,7 +48,7 @@
     title="{{search ? '未找到匹配的收藏款式' : '暂无收藏商品'}}"
     description="{{search ? '尝试清空搜索词查看全部收藏。' : '在选品图鉴或商品详情点亮心形图标，快速归集客户高频意向款。'}}"
     actionText="{{search ? '清空搜索' : '去逛选品图鉴'}}"
-    bind:action="{{search ? 'onClearSearch' : 'onGoCatalog'}}"
+    bind:action="onEmptyAction"
   />
 
   <view wx:else class="{{viewMode === 'grid' ? 'fav-grid' : 'fav-list'}}">
@@ -64,8 +64,9 @@
     />
   </view>
 
-  <view wx:if="{{items.length > 0 && page >= totalPages}}" class="fav-end">
-    <text>已展示全部 {{total}} 款收藏</text>
+  <view wx:if="{{items.length > 0 && (loadingMore || page >= totalPages)}}" class="fav-end">
+    <text wx:if="{{loadingMore}}">正在加载更多收藏…</text>
+    <text wx:else>已展示全部 {{total}} 款收藏</text>
   </view>
 
   <preorder-bag-drawer visible="{{bagDrawerVisible}}" bind:close="onCloseBag" />

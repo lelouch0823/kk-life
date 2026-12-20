@@ -1,11 +1,17 @@
 import { ROUTES } from '../../../../config/api';
 import { ensurePageSessionReady } from '../../../../services/auth/index';
 import {
+  createRequestCancelController,
+  type RequestCancelController,
+} from '../../../../services/http/client';
+import {
   fetchSalesSpaceDetail,
   type SalesSpaceDetail,
 } from '../../../../services/sales/spaces';
 import { openProtectedDocument, previewProtectedImages } from '../../../../services/media/index';
+import { getSessionState } from '../../../../stores/session';
 import { formatEditorialPrice } from '../../../../utils/editorial';
+import { copyTextWithPrivacy } from '../../../../utils/privacy';
 
 Page({
   data: {
@@ -17,27 +23,38 @@ Page({
     swiperIndex: 0,
   },
 
+  _loadSeq: 0,
+  _unloaded: false,
+  _canceller: null as RequestCancelController | null,
+
   onLoad(options: Record<string, string | undefined>) {
+    this._unloaded = false;
     const spaceId = decodeURIComponent(options.id || '');
     this.setData({ spaceId });
     void this.initPage(spaceId);
   },
 
-  onPullDownRefresh() {
-    void this.loadSpace().finally(() => wx.stopPullDownRefresh());
+  onUnload() {
+    this._unloaded = true;
+    this._canceller?.abort();
+    this._canceller = null;
   },
 
-  onShareAppMessage() {
-    const detail = this.data.detail;
-    return {
-      title: detail?.name || 'B1OCK Index 共享空间',
-      path: `${ROUTES.SPACE_DETAIL}?id=${encodeURIComponent(this.data.spaceId)}`,
-      imageUrl: detail?.coverUrl || detail?.imageFiles?.[0]?.resolvedUrl || undefined,
-    };
+  async onPullDownRefresh() {
+    try {
+      if (getSessionState().status !== 'ready') {
+        await this.initPage(this.data.spaceId);
+      } else {
+        await this.loadSpace();
+      }
+    } finally {
+      wx.stopPullDownRefresh();
+    }
   },
 
   async initPage(spaceId: string) {
     const ready = await ensurePageSessionReady();
+    if (this._unloaded) return;
     if (!ready) {
       this.setData({ loading: false });
       return;
@@ -50,8 +67,15 @@ Page({
   },
 
   async loadSpace() {
+    if (this._unloaded) return;
+    this._canceller?.abort();
+    const canceller = createRequestCancelController();
+    this._canceller = canceller;
+    const seq = ++this._loadSeq;
+
     this.setData({ loading: !this.data.detail, error: '' });
-    const res = await fetchSalesSpaceDetail(this.data.spaceId);
+    const res = await fetchSalesSpaceDetail(this.data.spaceId, canceller);
+    if (this._unloaded || seq !== this._loadSeq || res.aborted) return;
     if (!res.ok || !res.data) {
       this.setData({ loading: false, error: res.error || '共享空间不存在或已过期' });
       return;
@@ -71,10 +95,26 @@ Page({
     this.setData({ swiperIndex: Number(e.detail?.current || 0) });
   },
 
+  onCopyShareLink() {
+    const detail = this.data.detail;
+    if (!detail?.publicShareUrl) return;
+    const tip = detail.hasPassword
+      ? '已复制公开链接（访问需输入空间口令）'
+      : '已复制对客公开分享链接';
+    void copyTextWithPrivacy(detail.publicShareUrl, tip);
+  },
+
   onPreviewImage(e: WechatMiniprogram.TouchEvent) {
     const detail = this.data.detail;
     if (!detail || detail.imageFiles.length === 0) return;
-    const idx = Number(e.currentTarget.dataset.index ?? this.data.swiperIndex);
+    const targetUrl = String(e.currentTarget.dataset.url || '').trim();
+    let idx = -1;
+    if (targetUrl) {
+      idx = detail.imageFiles.findIndex((f) => f.url === targetUrl);
+    }
+    if (idx < 0) {
+      idx = Number(e.currentTarget.dataset.index ?? this.data.swiperIndex) || 0;
+    }
     void previewProtectedImages(
       detail.imageFiles.map((f) => f.url),
       idx

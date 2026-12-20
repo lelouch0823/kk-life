@@ -1,5 +1,5 @@
 import { API_ENDPOINTS } from '../../config/api';
-import { httpRequest, type PaginationMeta } from '../http/client';
+import { httpRequest, type PaginationMeta, type RequestCancelController } from '../http/client';
 import { normalizeProductCard, type SalesProductCard } from './products';
 
 export interface SalesFavoriteProduct extends SalesProductCard {
@@ -33,8 +33,10 @@ export async function fetchFavoriteList(params: {
   page?: number;
   limit?: number;
   search?: string;
+  cancelController?: RequestCancelController;
 }): Promise<{
   ok: boolean;
+  aborted?: boolean;
   items: SalesFavoriteProduct[];
   pagination: PaginationMeta;
   error: string | null;
@@ -42,6 +44,7 @@ export async function fetchFavoriteList(params: {
   const res = await httpRequest<Array<Record<string, unknown>>>({
     path: API_ENDPOINTS.salesFavorites,
     method: 'GET',
+    cancelController: params.cancelController,
     query: {
       page: params.page ?? 1,
       limit: params.limit ?? 20,
@@ -52,9 +55,10 @@ export async function fetchFavoriteList(params: {
   if (!res.ok) {
     return {
       ok: false,
+      aborted: res.aborted,
       items: [],
       pagination: { page: params.page ?? 1, limit: params.limit ?? 20, total: 0, totalPages: 1 },
-      error: res.error || '收藏列表加载失败',
+      error: res.aborted ? null : res.error || '收藏列表加载失败',
     };
   }
 
