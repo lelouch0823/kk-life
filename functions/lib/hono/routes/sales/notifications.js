@@ -1,10 +1,12 @@
 import { Hono } from 'hono';
 import { NotificationRepository } from '../../../../repositories/NotificationRepository.js';
+import { BadRequestError } from '../../errors.js';
 import { withCache } from '../../middleware/cache.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
+import { buildSalesAuditActor } from './_shared/audit-actor.js';
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -25,7 +27,8 @@ app.get('/', withCache(15), async (c) => {
   const salesperson = c.get('salesperson');
   const { env } = c;
   const { limit } = parsePagination(c);
-  const unreadOnly = c.req.query('unread_only') === 'true';
+  const rawUnreadOnly = String(c.req.query('unread_only') || '').trim().toLowerCase();
+  const unreadOnly = rawUnreadOnly === 'true' || rawUnreadOnly === '1';
 
   const notifyRepo = new NotificationRepository(env.DB);
   const result = await notifyRepo.listForSalesperson(salesperson.id, { unreadOnly, limit });
@@ -38,7 +41,10 @@ app.get('/', withCache(15), async (c) => {
  */
 app.post('/:id/read', async (c) => {
   const salesperson = c.get('salesperson');
-  const notificationId = c.req.param('id');
+  const notificationId = String(c.req.param('id') || '').trim();
+  if (!notificationId || notificationId.length > 128 || /[\r\n\0]/.test(notificationId)) {
+    throw new BadRequestError('通知 ID 无效');
+  }
   const { env } = c;
 
   const notifyRepo = new NotificationRepository(env.DB);
@@ -73,6 +79,7 @@ app.post('/:id/read', async (c) => {
       notificationId === 'all'
         ? 'Marked all sales notifications as read'
         : `Marked sales notification ${notificationId} as read`,
+    ...buildSalesAuditActor(c, salesperson),
   });
 
   return c.json({ success: true, message: '已读成功' });

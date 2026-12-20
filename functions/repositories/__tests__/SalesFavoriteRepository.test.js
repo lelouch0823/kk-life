@@ -2,7 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { SalesFavoriteRepository } from '../SalesFavoriteRepository.js';
+import {
+  MAX_FAVORITES_PER_SALESPERSON,
+  SalesFavoriteRepository,
+} from '../SalesFavoriteRepository.js';
 
 function createSqliteD1Adapter() {
   const sqlite = new DatabaseSync(':memory:');
@@ -263,5 +266,59 @@ describe('SalesFavoriteRepository', () => {
         /INSERT INTO sales_favorites[\s\S]*SELECT[\s\S]*WHERE\s*\(\s*SELECT COUNT\(\*\)/i.test(sql)
       )
     ).toBe(true);
+  });
+
+  it('prunes stale archived favorites when physical rows hit MAX_FAVORITES_PER_SALESPERSON and searches active upstream codes', async () => {
+    const adapter = createSqliteD1Adapter();
+    adapter.sqlite.exec(`
+      CREATE TABLE variant_upstream_codes (
+        id TEXT PRIMARY KEY,
+        product_id TEXT NOT NULL,
+        variant_id TEXT,
+        system_code TEXT,
+        supplier_code TEXT,
+        system_code_norm TEXT,
+        supplier_code_norm TEXT,
+        status TEXT NOT NULL DEFAULT 'active'
+      );
+    `);
+    seedBaseData(adapter.sqlite);
+    const ts = Date.now();
+
+    // 插入活跃款号与已归档规格款号
+    adapter.sqlite.exec(`
+      INSERT INTO variant_upstream_codes (id, product_id, variant_id, system_code, supplier_code, system_code_norm, supplier_code_norm, status)
+      VALUES
+        ('uc-active', 'prod-1', 'var-prod-1', 'OQ6NU2620', 'TSCALX2-DL', 'oq6nu2620', 'tscalx2dl', 'active'),
+        ('uc-archived-pv', 'prod-archived', 'var-prod-archived', 'DEAD999', 'DEAD-SUP', 'dead999', 'deadsup', 'active');
+    `);
+
+    // 预塞 MAX_FAVORITES_PER_SALESPERSON 条已下架商品的僵尸收藏记录，验证不会锁死新收藏
+    const insertDeadProd = adapter.sqlite.prepare(
+      `INSERT INTO products (id, name, spu, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`
+    );
+    const insertDeadProj = adapter.sqlite.prepare(
+      `INSERT INTO product_projection (product_id, active_variant_count, updated_at) VALUES (?, 0, ?)`
+    );
+    const insertFav = adapter.sqlite.prepare(
+      `INSERT INTO sales_favorites (id, salesperson_id, product_id, created_at, updated_at) VALUES (?, 'sp-1', ?, ?, ?)`
+    );
+    adapter.sqlite.exec('BEGIN');
+    for (let i = 0; i < MAX_FAVORITES_PER_SALESPERSON; i++) {
+      const pid = `dead-p-${i}`;
+      insertDeadProd.run(pid, `下架款-${i}`, `DEAD-SPU-${i}`, ts, ts);
+      insertDeadProj.run(pid, ts);
+      insertFav.run(`dead-fav-${i}`, pid, ts, ts);
+    }
+    adapter.sqlite.exec('COMMIT');
+
+    const fullRepo = new SalesFavoriteRepository(adapter.db);
+    const added = await fullRepo.addFavorite('sp-1', { productId: 'prod-1' });
+    expect(added.created).toBe(true);
+
+    // 按上游款号搜索命中在售收藏商品
+    const codeHit = await fullRepo.listFavorites('sp-1', { search: 'tscalx2-dl' });
+    expect(codeHit.total).toBe(1);
+    expect(codeHit.items[0].id).toBe('prod-1');
   });
 });

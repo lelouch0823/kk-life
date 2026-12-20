@@ -35,7 +35,13 @@ export async function loadSalesProductSummaries(db, productIds = []) {
                pv.sku,
                pv.price,
                pv.options_values,
-               COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
+               CASE
+                 WHEN ib.variant_id IS NOT NULL THEN COALESCE(
+                   ib.available,
+                   MAX(COALESCE(ib.on_hand, 0) - COALESCE(ib.reserved, 0), 0)
+                 )
+                 ELSE COALESCE(pv.stock_quantity, 0)
+               END AS available_quantity
              FROM product_variants pv
              LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
              WHERE pv.product_id IN (${placeholders})
@@ -98,6 +104,7 @@ export async function loadSalesProductSummaries(db, productIds = []) {
         sampleSku: '',
         fallbackSku: '',
         colorSwatches: [],
+        activeVariantIds: new Set(),
         _colorSet: new Set(),
         _firstVariant: {
           id: variant.id,
@@ -110,8 +117,13 @@ export async function loadSalesProductSummaries(db, productIds = []) {
     }
 
     const entry = summaryMap.get(variant.product_id);
+    entry.activeVariantIds.add(variant.id);
     const variantPrice = Number(variant.price);
-    if (entry.price === null && Number.isFinite(variantPrice) && variantPrice > 0) {
+    if (
+      Number.isFinite(variantPrice) &&
+      variantPrice > 0 &&
+      (entry.price === null || variantPrice < entry.price)
+    ) {
       entry.price = variantPrice;
     }
     entry.variantCount += 1;
@@ -175,7 +187,13 @@ export async function buildSalesProductCards(db, rawItems = [], { search = '' } 
     const images = parseJsonArray(item.images, []);
     const summary = summaryMap.get(item.id);
     const fallbackAvailable = Number(item.available_quantity ?? item.stock_quantity ?? 0);
-    const upstreamRows = upstreamCodesByProduct.get(item.id) || [];
+    const rawUpstreamRows = upstreamCodesByProduct.get(item.id) || [];
+    const upstreamRows =
+      summary?.activeVariantIds?.size > 0
+        ? rawUpstreamRows.filter(
+            (row) => !row?.variant_id || summary.activeVariantIds.has(row.variant_id)
+          )
+        : rawUpstreamRows;
     const primaryUpstreamCode =
       upstreamRows.length > 0 ? toSalesUpstreamCodeDto(upstreamRows[0]) : null;
     const matchedHit = search ? findMatchedUpstreamCode(upstreamRows, search) : null;

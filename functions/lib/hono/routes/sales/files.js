@@ -11,6 +11,7 @@ import {
 import { executeAtomicBatch } from '../../../../lib/db/batch.js';
 import { isPreviousWriteAssertionError } from '../../../../lib/db/errors.js';
 import { OrderTimelineRepository } from '../../../../repositories/OrderTimelineRepository.js';
+import { buildSalesAuditActor } from './_shared/audit-actor.js';
 
 const MAX_ORDER_FILES = 50;
 const SALES_UPLOAD_ALLOWED_STATUSES_SQL = "('pending', 'rejected', 'void')";
@@ -34,12 +35,18 @@ export const auditRouteDeclarations = declareAuditRoutes([
 app.post('/upload', async (c) => {
   const salesperson = c.get('salesperson');
   const { env } = c;
-  const formData = await c.req.formData();
+  let formData;
+  try {
+    formData = await c.req.formData();
+  } catch {
+    throw new BadRequestError(MSG.COMMON?.UPLOAD_NO_FILE || '请使用 multipart/form-data 上传文件');
+  }
   const file = formData.get('file');
   if (!file || !(file instanceof File)) {
     throw new BadRequestError(MSG.COMMON?.UPLOAD_NO_FILE || 'No file uploaded');
   }
-  const orderId = c.req.query('orderId');
+  const rawOrderId = c.req.query('orderId');
+  const orderId = typeof rawOrderId === 'string' ? rawOrderId.trim() : '';
   const contentHash = c.req.query('contentHash');
   const originalHash = c.req.query('originalHash'); // 原始文件 hash (用于跨设备秒传)
 
@@ -54,6 +61,15 @@ app.post('/upload', async (c) => {
       .bind(orderId, salesperson.id)
       .first();
     if (order?.order_no) {
+      // 在写入 R2 / files 表前前置校验附件数量上限，防止超限请求产生孤儿文件对象
+      const preCountRow = await env.DB.prepare(
+        'SELECT COUNT(*) AS file_count FROM order_files WHERE order_id = ?'
+      )
+        .bind(orderId)
+        .first();
+      if (Number(preCountRow?.file_count || 0) >= MAX_ORDER_FILES) {
+        throw new BadRequestError(`单个订单最多上传 ${MAX_ORDER_FILES} 个附件`);
+      }
       const { ensureOrderFolder } = await import('../../../../api/utils/folder-utils.js');
       folderId = await ensureOrderFolder(env, order.order_no);
     } else {
@@ -164,6 +180,7 @@ app.post('/upload', async (c) => {
     target_label: file?.name || result?.name || null,
     summary: `${salesperson.name} uploaded ${file?.name || 'a file'}`,
     metadata: { orderId: orderId || null, instantUpload: Boolean(result?.instantUpload) },
+    ...buildSalesAuditActor(c, salesperson),
   });
 
   await publishSingleDomainEventAndPoll(

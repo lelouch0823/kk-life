@@ -2,7 +2,11 @@ import { generateId, now } from '../api/utils/id.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { BadRequestError, NotFoundError } from '../lib/hono/errors.js';
 import { isUniqueConstraintError } from '../lib/db/errors.js';
-import { buildActiveSellableProductClause } from '../services/SalesCatalogPolicy.js';
+import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
+import {
+  buildActiveSellableProductClause,
+  hasOptionalTable,
+} from '../services/SalesCatalogPolicy.js';
 
 export const MAX_FAVORITES_PER_SALESPERSON = 1000;
 
@@ -87,9 +91,35 @@ export class SalesFavoriteRepository {
 
     const favoriteId = generateId();
     const ts = now();
+    const sellable = await buildActiveSellableProductClause(this.db, 'p', 'pp');
+
+    // 当物理收藏总行数逼近上限时，顺手清理当前销售员名下已下架/不可售的历史孤儿收藏记录，防止表膨胀与僵尸配额锁死
+    try {
+      const rawTotalRow = await this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM sales_favorites WHERE salesperson_id = ?')
+        .bind(salespersonId)
+        .first();
+      if (Number(rawTotalRow?.cnt || 0) >= MAX_FAVORITES_PER_SALESPERSON) {
+        await this.db
+          .prepare(
+            `DELETE FROM sales_favorites
+             WHERE salesperson_id = ?
+               AND product_id NOT IN (
+                 SELECT p.id
+                 FROM products p
+                 LEFT JOIN product_projection pp ON pp.product_id = p.id
+                 WHERE ${sellable.clause}
+               )`
+          )
+          .bind(salespersonId, ...sellable.params)
+          .run();
+      }
+    } catch {
+      // 极简 mock DB 跳过僵尸收藏清理，由下方原子条件写入兜底
+    }
 
     try {
-      // 原子条件写入：在单条 SQL 内校验当前销售员收藏数未超上限，消除高并发 check-then-act 超发
+      // 原子条件写入：在单条 SQL 内按活跃可售收藏数校验未超上限，消除高并发 check-then-act 超发与已下架僵尸行锁死
       const insertResult = await this.db
         .prepare(
           `INSERT INTO sales_favorites
@@ -97,8 +127,10 @@ export class SalesFavoriteRepository {
            SELECT ?, ?, ?, ?, ?
            WHERE (
              SELECT COUNT(*)
-             FROM sales_favorites
-             WHERE salesperson_id = ?
+             FROM sales_favorites sf
+             JOIN products p ON p.id = sf.product_id
+             LEFT JOIN product_projection pp ON pp.product_id = p.id
+             WHERE sf.salesperson_id = ? AND ${sellable.clause}
            ) < ?`
         )
         .bind(
@@ -108,6 +140,7 @@ export class SalesFavoriteRepository {
           ts,
           ts,
           salespersonId,
+          ...sellable.params,
           MAX_FAVORITES_PER_SALESPERSON
         )
         .run();
@@ -197,22 +230,66 @@ export class SalesFavoriteRepository {
     const trimmedSearch = String(search || '').trim();
     if (trimmedSearch) {
       const pattern = buildContainsPattern(trimmedSearch);
-      whereClauses.push(
-        `(
-          p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
-          OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
-          OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
-          OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
-          OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE}
-          OR EXISTS (
-            SELECT 1 FROM product_variants pv_s
-            WHERE pv_s.product_id = p.id
-              AND pv_s.status = 'active'
-              AND pv_s.sku LIKE ? ${LIKE_ESCAPE_CLAUSE}
-          )
-        )`
-      );
-      params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+      const normCode = normalizeLookupToken(trimmedSearch);
+      const hasUpstreamTable =
+        Boolean(normCode) && (await hasOptionalTable(this.db, 'variant_upstream_codes'));
+
+      if (hasUpstreamTable) {
+        const normPattern = buildContainsPattern(normCode);
+        whereClauses.push(
+          `(
+            p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR EXISTS (
+              SELECT 1 FROM product_variants pv_s
+              WHERE pv_s.product_id = p.id
+                AND pv_s.status = 'active'
+                AND pv_s.sku LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            )
+            OR EXISTS (
+              SELECT 1 FROM variant_upstream_codes vuc_s
+              LEFT JOIN product_variants pv_u ON pv_u.id = vuc_s.variant_id
+              WHERE vuc_s.product_id = p.id
+                AND vuc_s.status = 'active'
+                AND (vuc_s.variant_id IS NULL OR pv_u.status = 'active')
+                AND (
+                  vuc_s.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                  OR vuc_s.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE}
+                )
+            )
+          )`
+        );
+        params.push(
+          pattern,
+          pattern,
+          pattern,
+          pattern,
+          pattern,
+          pattern,
+          normPattern,
+          normPattern
+        );
+      } else {
+        whereClauses.push(
+          `(
+            p.name LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.brand LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.series LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.spu LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR p.category LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            OR EXISTS (
+              SELECT 1 FROM product_variants pv_s
+              WHERE pv_s.product_id = p.id
+                AND pv_s.status = 'active'
+                AND pv_s.sku LIKE ? ${LIKE_ESCAPE_CLAUSE}
+            )
+          )`
+        );
+        params.push(pattern, pattern, pattern, pattern, pattern, pattern);
+      }
     }
 
     const whereSql = whereClauses.join(' AND ');

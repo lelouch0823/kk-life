@@ -130,4 +130,70 @@ describe('authenticateSalesperson stateful session validation', () => {
 
     await expect(authenticateSalesperson(req, env)).rejects.toThrow(MSG.SALESPERSON.DISABLED);
   });
+
+  it('never falls back to sales_token cookie when explicit empty-quoted Bearer or X-API-Key header is present', async () => {
+    const env = createEnv();
+    authMocks.verifyJWT.mockResolvedValue({ id: 'sp-1', type: 'salesperson', sid: 'sess-1', ver: 2 });
+
+    const emptyBearerReq = new Request('https://example.com/api/sales/orders', {
+      headers: {
+        Authorization: 'Bearer ""',
+        Cookie: 'sales_token=jwt.sales.cookie',
+      },
+    });
+    await expect(authenticateSalesperson(emptyBearerReq, env)).rejects.toThrow(MSG.AUTH.JWT_INVALID);
+    expect(authMocks.verifyJWT).not.toHaveBeenCalled();
+
+    const apiKeyReq = new Request('https://example.com/api/sales/orders', {
+      headers: {
+        'X-API-Key': 'forged-key',
+        Cookie: 'sales_token=jwt.sales.cookie',
+      },
+    });
+    await expect(authenticateSalesperson(apiKeyReq, env)).rejects.toThrow();
+    expect(authMocks.verifyJWT).not.toHaveBeenCalled();
+  });
+
+  it('rejects legacy salesperson JWT when linked unified user is disabled or forced to change password', async () => {
+    authMocks.verifyJWT.mockResolvedValue({ id: 'sp-1', type: 'salesperson', sid: 'sess-1', ver: 2 });
+
+    const createLinkedEnv = (linkedUserRow) => ({
+      JWT_SECRET: 'test-secret',
+      DB: {
+        prepare: vi.fn((sql) => ({
+          bind: vi.fn(() => ({
+            first: vi.fn(async () => {
+              if (sql.includes('FROM users')) return linkedUserRow;
+              return {
+                id: 'sp-1',
+                user_id: 'usr-1',
+                name: 'Alice',
+                store: 'S1',
+                phone: '13800000000',
+                is_active: 1,
+                token_version: 2,
+                session_id: 'sess-1',
+                session_family_id: 'fam-1',
+                session_revoked_at: null,
+                session_rotated_at: null,
+                session_expires_at: Date.now() + 60_000,
+              };
+            }),
+          })),
+        })),
+      },
+    });
+
+    const req = new Request('https://example.com/api/sales/orders', {
+      headers: { Cookie: 'sales_token=valid-jwt' },
+    });
+
+    await expect(
+      authenticateSalesperson(req, createLinkedEnv({ is_active: 0, must_change_password: 0 }))
+    ).rejects.toThrow(MSG.SALESPERSON.DISABLED);
+
+    await expect(
+      authenticateSalesperson(req, createLinkedEnv({ is_active: 1, must_change_password: 1 }))
+    ).rejects.toThrow(MSG.AUTH.FORBIDDEN);
+  });
 });

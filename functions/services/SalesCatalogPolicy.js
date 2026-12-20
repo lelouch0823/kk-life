@@ -193,7 +193,10 @@ export async function isProductInNonSellableCategory(db, productId, productCateg
     }
 
     return false;
-  } catch {
+  } catch (error) {
+    if (!/no such (table|column|function)/i.test(String(error?.message || ''))) {
+      throw error;
+    }
     return false;
   }
 }

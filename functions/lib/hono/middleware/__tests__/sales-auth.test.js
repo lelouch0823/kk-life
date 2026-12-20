@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 
@@ -9,7 +10,11 @@ vi.mock('../../../../api/utils/salesperson-auth.js', () => ({
   authenticateSalesperson: mocks.authenticateSalesperson,
 }));
 
-import { salesAuthMiddleware, salesOriginGuardMiddleware } from '../sales-auth.js';
+import {
+  ensureSalespersonAnchorForUnifiedUser,
+  salesAuthMiddleware,
+  salesOriginGuardMiddleware,
+} from '../sales-auth.js';
 import { MSG } from '../../../../_shared/utils.js';
 
 const createApp = () => {
@@ -283,5 +288,115 @@ describe('salesAuthMiddleware & salesOriginGuardMiddleware', () => {
       expect.objectContaining({ success: false, error: MSG.COMMON.OP_FAILED })
     );
     expect(payload.error).not.toContain('secret-internal-detail');
+  });
+
+  it('never falls back to sales_token cookie when X-API-Key is present or authSource is api_key (CORE-05 CSRF bypass prevention)', async () => {
+    const app = createApp();
+
+    // 1. 独立挂载场景：伪造 X-API-Key 绕过 CSRF 中间件时，严禁回退消费受害者 sales_token Cookie
+    const forgedKeyRes = await app.request(
+      'http://localhost/api/sales/mutate',
+      {
+        method: 'POST',
+        headers: {
+          'X-API-Key': 'forged-api-key',
+          Cookie: 'sales_token=victim-jwt-cookie',
+          Origin: 'https://evil.example',
+          'Sec-Fetch-Site': 'cross-site',
+        },
+      },
+      { DB: { prepare: vi.fn() } }
+    );
+    expect(forgedKeyRes.status).toBe(401);
+    expect(mocks.authenticateSalesperson).not.toHaveBeenCalled();
+
+    // 2. 前置 authMiddleware 已解析为 api_key 主体时，拒绝落入 Cookie 认证并返回 403
+    const upstreamApp = new Hono();
+    upstreamApp.use('/api/sales/*', async (c, next) => {
+      c.set('user', { id: 'ak-1', name: 'Integration Key', type: 'api_key', permissions: ['portal:sales'] });
+      c.set('authSource', 'api_key');
+      await next();
+    });
+    upstreamApp.use('/api/sales/*', salesAuthMiddleware);
+    upstreamApp.post('/api/sales/mutate', (c) =>
+      c.json({ success: true, salespersonId: c.get('salesperson')?.id })
+    );
+
+    const apiKeyRes = await upstreamApp.request(
+      'http://localhost/api/sales/mutate',
+      {
+        method: 'POST',
+        headers: {
+          'X-API-Key': 'valid-sales-api-key',
+          Cookie: 'sales_token=victim-jwt-cookie',
+        },
+      },
+      { DB: { prepare: vi.fn() } }
+    );
+    expect(apiKeyRes.status).toBe(403);
+    expect(mocks.authenticateSalesperson).not.toHaveBeenCalled();
+  });
+
+  it('prevents cross-account salesperson anchor collision when id matches another user_id', async () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec(`
+      CREATE TABLE users (id TEXT PRIMARY KEY);
+      CREATE TABLE salespersons (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        store TEXT,
+        phone TEXT,
+        access_token TEXT NOT NULL UNIQUE,
+        password_hash TEXT,
+        plain_password TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        token_version INTEGER DEFAULT 1,
+        user_id TEXT UNIQUE,
+        store_id TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO users (id) VALUES ('user-victim'), ('user-overlap'), ('user-migrated');
+      -- 历史记录：id 为 'user-overlap'，但已显式归属给 'user-victim'
+      INSERT INTO salespersons (id, name, store, phone, access_token, password_hash, is_active, token_version, user_id, store_id, created_at, updated_at)
+        VALUES ('user-overlap', 'Victim Sales', 'Store A', '13800000001', 'tok-v', 'hash', 1, 2, 'user-victim', 'st-a', 1, 1);
+      -- user-migrated 拥有不同主键的历史锚点 sp-legacy-99
+      INSERT INTO salespersons (id, name, store, phone, access_token, password_hash, is_active, token_version, user_id, store_id, created_at, updated_at)
+        VALUES ('sp-legacy-99', 'Migrated Sales', 'Store B', '13800000002', 'tok-m', 'hash', 1, 3, 'user-migrated', 'st-b', 1, 1);
+    `);
+
+    const makeStmt = (sql, args = []) => ({
+      bind: (...nextArgs) => makeStmt(sql, nextArgs),
+      first: async () => sqlite.prepare(sql).get(...args) ?? null,
+      run: async () => {
+        const info = sqlite.prepare(sql).run(...args);
+        return { success: true, meta: { changes: Number(info.changes || 0) } };
+      },
+    });
+    const db = { prepare: (sql) => makeStmt(sql) };
+
+    // user-migrated 精确命中显式绑定的 sp-legacy-99
+    const migratedAnchor = await ensureSalespersonAnchorForUnifiedUser(db, {
+      id: 'user-migrated',
+      name: 'Migrated Sales',
+    });
+    expect(migratedAnchor.id).toBe('sp-legacy-99');
+
+    // user-overlap 绝不能误中归属给 user-victim 的行（即便该行 id === 'user-overlap'）
+    const overlapAnchor = await ensureSalespersonAnchorForUnifiedUser(db, {
+      id: 'user-overlap',
+      name: 'Overlap User',
+      store: 'Store New',
+      phone: '13900000099',
+    });
+    expect(overlapAnchor.name).toBe('Overlap User');
+    expect(overlapAnchor.store).toBe('Store New');
+    // 原属于 user-victim 的锚点保持原样未被篡改
+    const victimRow = sqlite
+      .prepare('SELECT user_id, name FROM salespersons WHERE id = ?')
+      .get('user-overlap');
+    expect(victimRow).toEqual({ user_id: 'user-victim', name: 'Victim Sales' });
+
+    sqlite.close();
   });
 });

@@ -287,4 +287,45 @@ describe('sales spaces routes', () => {
     expect(detailBody.data.subspaces[0]).not.toHaveProperty('password');
     expect(detailBody.data.subspaces[0].hasPassword).toBe(true);
   });
+
+  it('masks archived variant/product prices and strips internal cost/supplier keys from template_data', async () => {
+    mocks.findByIdForSalesperson.mockResolvedValue({
+      id: 'space-archived-pv',
+      name: '归档规格空间',
+      template: 'product',
+      product_id: 'prod-1',
+      variant_id: 'var-archived',
+      p_bound_id: 'prod-1',
+      p_status: 'active',
+      p_price: 1200,
+      pv_bound_id: 'var-archived',
+      pv_status: 'archived',
+      pv_price: 299, // 已归档规格清仓底价严禁暴露
+      template_data: JSON.stringify({
+        brand: 'Astier',
+        cost_price: 180,
+        purchasePrice: 175,
+        supplier_name: '机密供应商',
+        secret: 'internal-secret',
+      }),
+      files: [],
+    });
+
+    const app = createApp();
+    const res = await app.request(
+      'http://localhost/api/sales/token-1/spaces/space-archived-pv',
+      {},
+      { DB: {} }
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.p_price).toBe(1200);
+    expect(body.data.pv_price).toBeNull();
+    const tpl = JSON.parse(body.data.template_data);
+    expect(tpl.brand).toBe('Astier');
+    expect(tpl).not.toHaveProperty('cost_price');
+    expect(tpl).not.toHaveProperty('purchasePrice');
+    expect(tpl).not.toHaveProperty('supplier_name');
+    expect(tpl).not.toHaveProperty('secret');
+  });
 });

@@ -12,13 +12,16 @@ import {
 import { ADMIN_AUTH_COOKIE } from '../../../../_shared/utils.js';
 import { generateScopedAccessToken } from '../../../../api/utils/auth.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
+import { buildRevokeAllUserCredentialsStatements } from '../../../../services/CredentialRevocationService.js';
 import { withCache } from '../../middleware/cache.js';
 import { noStoreMiddleware } from '../../middleware/no-store.js';
 import { clearSalesSessionCookies } from '../../_shared/auth-helpers.js';
 import { NotFoundError, ConflictError } from '../../errors.js';
+import { executeAtomicBatch } from '../../../../lib/db/batch.js';
 import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
+import { buildSalesAuditActor } from './_shared/audit-actor.js';
 
 const app = new Hono();
 
@@ -153,10 +156,10 @@ const renderMe = async (c) => {
 const SALES_MEDIA_TOKEN_TTL_SECONDS = 10 * 60;
 
 /**
- * GET /auth/me 与 GET /auth - 获取当前已认证销售顾问档案
+ * GET /auth/me 与 GET /auth - 获取当前已认证销售顾问档案（禁止浏览器与代理缓存个人会话档案）
  */
-app.get('/auth/me', renderMe);
-app.get('/auth', renderMe);
+app.get('/auth/me', noStoreMiddleware(), renderMe);
+app.get('/auth', noStoreMiddleware(), renderMe);
 
 /**
  * GET /auth/media-token - 签发短效销售媒体访问票据（供小程序 <image src="/file/:id?access=..."> 鉴权）
@@ -196,7 +199,7 @@ app.get('/auth/media-token', noStoreMiddleware(), async (c) => {
 /**
  * GET /auth/sessions - 查询当前销售顾问的所有活跃登录设备
  */
-app.get('/auth/sessions', async (c) => {
+app.get('/auth/sessions', noStoreMiddleware(), async (c) => {
   const salesperson = c.get('salesperson');
   if (salesperson?.isUnifiedUser && salesperson.userId) {
     const userSessionRepo = new UserSessionRepository(c.env.DB);
@@ -225,7 +228,10 @@ app.get('/auth/sessions', async (c) => {
  */
 app.delete('/auth/sessions/:sid', async (c) => {
     const salesperson = c.get('salesperson');
-    const targetSid = c.req.param('sid');
+    const targetSid = String(c.req.param('sid') || '').trim();
+    if (!targetSid || targetSid.length > 128) {
+      throw new NotFoundError('会话不存在或已下线');
+    }
     let revoked = false;
     if (salesperson?.isUnifiedUser && salesperson.userId) {
       revoked = await new UserSessionRepository(c.env.DB).revokeById(
@@ -257,6 +263,7 @@ app.delete('/auth/sessions/:sid', async (c) => {
       target_label: salesperson.name,
       summary: `${salesperson.name} revoked sales session ${targetSid}`,
       metadata: { salespersonId: salesperson.id, revokedSelf },
+      ...buildSalesAuditActor(c, salesperson),
     });
 
     return c.json({
@@ -268,46 +275,63 @@ app.delete('/auth/sessions/:sid', async (c) => {
 );
 
 /**
- * POST /auth/logout-all - 一键下线当前账号全部登录设备（递增 token_version + 吊销全量会话）
+ * POST /auth/logout-all - 一键下线当前账号全部登录设备（CORE-04 单批原子递增 token_version + 吊销全渠道凭证）
  */
 app.post('/auth/logout-all', async (c) => {
     const salesperson = c.get('salesperson');
     const { env } = c;
-    const salespersonRepo = new SalespersonRepository(env.DB, {
-      passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
-      legacyPasswordPepper: env.JWT_SECRET,
-    });
-    const sessionRepo = new SalesSessionRepository(env.DB);
+    const nowMs = Date.now();
+    const isSchemaMissing = (err) => /no such (table|column)/i.test(String(err?.message || ''));
 
-    const ops = [
-      salespersonRepo.bumpTokenVersion(salesperson.id).catch(() => {}),
-      sessionRepo.revokeAllForSalesperson(salesperson.id, 'logout_all').catch(() => {}),
-    ];
-    if (salesperson?.isUnifiedUser && salesperson.userId) {
-      const nowMs = Date.now();
-      const userSessionRepo = new UserSessionRepository(env.DB);
-      ops.push(
-        env.DB.batch([
+    let revokedAtomically = false;
+    if (env?.DB && typeof env.DB.prepare === 'function' && typeof env.DB.batch === 'function') {
+      try {
+        const statements = buildRevokeAllUserCredentialsStatements(env.DB, {
+          userId: salesperson?.isUnifiedUser && salesperson.userId ? salesperson.userId : null,
+          salespersonId: salesperson.id,
+          reason:
+            salesperson?.isUnifiedUser && salesperson.userId ? 'sales_logout_all' : 'logout_all',
+          nowMs,
+        });
+        await executeAtomicBatch(env.DB, statements);
+        revokedAtomically = true;
+      } catch (err) {
+        if (!isSchemaMissing(err)) {
+          throw err;
+        }
+      }
+    }
+
+    if (!revokedAtomically) {
+      const salespersonRepo = new SalespersonRepository(env.DB, {
+        passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
+        legacyPasswordPepper: env.JWT_SECRET,
+      });
+      const sessionRepo = new SalesSessionRepository(env.DB);
+      const fallbackOps = [
+        salespersonRepo.bumpTokenVersion(salesperson.id),
+        sessionRepo.revokeAllForSalesperson(salesperson.id, 'logout_all', nowMs),
+      ];
+      if (
+        salesperson?.isUnifiedUser &&
+        salesperson.userId &&
+        env?.DB &&
+        typeof env.DB.prepare === 'function'
+      ) {
+        const userSessionRepo = new UserSessionRepository(env.DB);
+        fallbackOps.push(
           env.DB.prepare(
             'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
-          ).bind(nowMs, salesperson.userId),
-          userSessionRepo.buildRevokeAllForUserStatement(salesperson.userId, 'sales_logout_all', nowMs),
-        ]),
-        env.DB.prepare(
-          'UPDATE oauth_tokens SET revoked = 1, revoked_at = ? WHERE user_id = ? AND revoked = 0'
-        )
-          .bind(nowMs, salesperson.userId)
-          .run()
-          .catch(() => {}),
-        env.DB.prepare(
-          'UPDATE oauth_authorization_codes SET used = 1 WHERE user_id = ? AND used = 0'
-        )
-          .bind(salesperson.userId)
-          .run()
-          .catch(() => {})
-      );
+          )
+            .bind(nowMs, salesperson.userId)
+            .run(),
+          userSessionRepo
+            .buildRevokeAllForUserStatement(salesperson.userId, 'sales_logout_all', nowMs)
+            .run()
+        );
+      }
+      await Promise.all(fallbackOps);
     }
-    await Promise.all(ops);
 
     clearUnifiedAndSalesCookies(c);
 
@@ -320,6 +344,7 @@ app.post('/auth/logout-all', async (c) => {
       targetId: salesperson.id,
       target_label: salesperson.name,
       summary: `${salesperson.name} logged out all sales sessions`,
+      ...buildSalesAuditActor(c, salesperson),
     });
 
     return c.json({ success: true, message: '已下线全部设备' });
@@ -394,7 +419,14 @@ app.post('/bind-wechat', zValidator('json', BindWechatSchema), async (c) => {
         }
       }
     }
-    await repo.updateWechatOpenid(salesperson.id, openid);
+    try {
+      await repo.updateWechatOpenid(salesperson.id, openid);
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        throw new ConflictError('该微信已绑定其他销售账号');
+      }
+      throw err;
+    }
     scheduleAuditEvent(c, {
       domain: 'sales-profile',
       action: 'sales.profile.bind_wechat',
@@ -404,6 +436,7 @@ app.post('/bind-wechat', zValidator('json', BindWechatSchema), async (c) => {
       targetId: salesperson.id,
       target_label: salesperson.name,
       summary: `${salesperson.name} bound WeChat`,
+      ...buildSalesAuditActor(c, salesperson),
     });
 
     return c.json({ success: true, message: '绑定成功' });
@@ -411,7 +444,7 @@ app.post('/bind-wechat', zValidator('json', BindWechatSchema), async (c) => {
 );
 
 /**
- * GET /stats - 获取个人业绩统计
+ * GET /stats - 获取个人业绩统计（增量补返 pendingOrders 对齐 Web/小程序待审核角标真源）
  */
 app.get('/stats', withCache(20), async (c) => {
   const salesperson = c.get('salesperson');
@@ -424,7 +457,17 @@ app.get('/stats', withCache(20), async (c) => {
   const todayStart = getChinaDayStart();
   const monthStart = todayStart - 29 * 24 * 60 * 60 * 1000;
 
-  const stats = await statsRepo.getSalesFullStats(salesperson.id, monthStart);
+  const [stats, pendingRow] = await Promise.all([
+    statsRepo.getSalesFullStats(salesperson.id, monthStart),
+    env?.DB && typeof env.DB.prepare === 'function'
+      ? env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM orders WHERE archived_at IS NULL AND salesperson_id = ? AND status = 'pending'"
+        )
+          .bind(salesperson.id)
+          .first()
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
 
   const trendMap = new Map();
   stats.trend.forEach((row) => {
@@ -437,11 +480,17 @@ app.get('/stats', withCache(20), async (c) => {
     monthlyTrend.push({ date: dateStr, count: trendMap.get(dateStr) || 0 });
   }
 
+  const pendingOrders =
+    pendingRow?.count !== undefined && pendingRow?.count !== null
+      ? Number(pendingRow.count) || 0
+      : Number(stats.pending || 0);
+
   return c.json({
     success: true,
     data: {
       totalOrders: stats.total,
       completedOrders: stats.completed,
+      pendingOrders,
       monthOrders: stats.month,
       monthlyTrend,
     },

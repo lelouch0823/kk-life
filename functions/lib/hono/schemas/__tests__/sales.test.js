@@ -1,7 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { CreateOrderSchema } from '../sales.js';
+import {
+  AddCommentSchema,
+  CreateOrderSchema,
+  SalesLoginSchema,
+  UpdateSalesOrderSchema,
+} from '../sales.js';
 
-describe('CreateOrderSchema', () => {
+describe('Sales Schemas', () => {
   it('accepts variantId for variant-bound orders', () => {
     const payload = CreateOrderSchema.parse({
       name: 'Product A',
@@ -33,6 +38,45 @@ describe('CreateOrderSchema', () => {
         quantity: 1,
         fileIds: [],
         lines: [],
+      })
+    ).toThrow();
+  });
+
+  it('accepts expectedUpdatedAt optimistic lock in UpdateSalesOrderSchema while remaining strict against unknown keys', () => {
+    const parsed = UpdateSalesOrderSchema.parse({
+      reason: '  客户修改尺码  ',
+      expectedUpdatedAt: 1710000000000,
+      updates: { size: 'M', remark: '加急' },
+    });
+    expect(parsed.reason).toBe('客户修改尺码');
+    expect(parsed.expectedUpdatedAt).toBe(1710000000000);
+
+    expect(() =>
+      UpdateSalesOrderSchema.parse({
+        reason: '   ',
+        updates: { size: 'M' },
+      })
+    ).toThrow();
+
+    expect(() =>
+      UpdateSalesOrderSchema.parse({
+        reason: 'valid',
+        unexpectedField: true,
+      })
+    ).toThrow();
+  });
+
+  it('trims AddCommentSchema and rejects whitespace-only comments or oversized login passwords', () => {
+    expect(AddCommentSchema.parse({ comment: '  需要尽快确认  ' })).toEqual({
+      comment: '需要尽快确认',
+    });
+    expect(() => AddCommentSchema.parse({ comment: '    ' })).toThrow();
+    expect(() => AddCommentSchema.parse({ comment: 'x'.repeat(2001) })).toThrow();
+
+    expect(() =>
+      SalesLoginSchema.parse({
+        username: '13800138000',
+        password: 'p'.repeat(257),
       })
     ).toThrow();
   });

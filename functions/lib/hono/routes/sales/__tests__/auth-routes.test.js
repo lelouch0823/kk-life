@@ -400,4 +400,134 @@ describe('sales auth routes (stateful dual-token, tokenless)', () => {
     );
     expect(res.status).toBe(404);
   });
+
+  it('returns 409 CONCURRENT_REFRESH within grace window and blocks legacy refresh for migrated unified accounts', async () => {
+    const app = createApp();
+
+    // 1. 5 秒并发宽限窗返回 409 CONCURRENT_REFRESH，不清除 Cookie
+    mocks.rotateSalesSession.mockResolvedValueOnce({
+      ok: false,
+      reason: 'concurrent_refresh',
+      retryable: true,
+      salespersonId: 'sales-1',
+      familyId: 'fam-1',
+      sessionId: 'sess-1',
+    });
+    const concurrentRes = await app.request(
+      'http://localhost/api/sales/auth/refresh',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: 'sales_refresh=raw-refresh-1',
+          Origin: 'http://localhost',
+        },
+      },
+      { DB: {}, JWT_SECRET: 'secret' }
+    );
+    expect(concurrentRes.status).toBe(409);
+    expect(await concurrentRes.json()).toEqual(
+      expect.objectContaining({
+        success: false,
+        code: 'CONCURRENT_REFRESH',
+        retryable: true,
+      })
+    );
+    expect(mocks.clearSalesSessionCookies).not.toHaveBeenCalled();
+
+    // 2. 已迁入统一 users 表的账号拒绝继续续签历史独立 sales_sessions
+    const revokeFamily = vi.fn(async () => true);
+    const migratedDb = {
+      prepare: vi.fn((sql) => ({
+        bind: vi.fn(() => ({
+          first: vi.fn(async () =>
+            sql.includes('SELECT user_id FROM salespersons') ? { user_id: 'usr-unified-1' } : null
+          ),
+          run: revokeFamily,
+        })),
+      })),
+    };
+    const migratedRes = await app.request(
+      'http://localhost/api/sales/auth/refresh',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: 'sales_refresh=raw-refresh-migrated',
+          Origin: 'http://localhost',
+        },
+      },
+      { DB: migratedDb, JWT_SECRET: 'secret' }
+    );
+    expect(migratedRes.status).toBe(401);
+    expect(mocks.clearSalesSessionCookies).toHaveBeenCalled();
+  });
+
+  it('blocks cross-site cookie refresh/logout forged with Authorization header and revokes unified Bearer on miniprogram logout', async () => {
+    const app = createApp();
+
+    // 1. 跨站伪造 Authorization 头企图绕过 CSRF 消费 sales_refresh Cookie -> 拦截 403
+    const forgedRefresh = await app.request(
+      'http://localhost/api/sales/auth/refresh',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer forged-token',
+          Cookie: 'sales_refresh=victim-refresh',
+          Origin: 'https://evil.example',
+          'Sec-Fetch-Site': 'cross-site',
+        },
+      },
+      { DB: {}, JWT_SECRET: 'secret' }
+    );
+    expect(forgedRefresh.status).toBe(403);
+    expect(mocks.rotateSalesSession).not.toHaveBeenCalled();
+
+    // 2. 跨站伪造无效 Authorization 头企图强踢受害者 Cookie 会话 -> 拦截 403，不碰 Cookie
+    mocks.verifyJWT.mockRejectedValueOnce(new Error('invalid jwt'));
+    const forgedLogout = await app.request(
+      'http://localhost/api/sales/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer forged-token',
+          Cookie: 'sales_refresh=victim-refresh',
+          Origin: 'https://evil.example',
+          'Sec-Fetch-Site': 'cross-site',
+        },
+      },
+      { DB: {}, JWT_SECRET: 'secret' }
+    );
+    expect(forgedLogout.status).toBe(403);
+    expect(mocks.clearSalesSessionCookies).not.toHaveBeenCalled();
+
+    // 3. 小程序携带有效统一身份 Bearer JWT 调用 /auth/logout -> 精准吊销 user_sessions
+    mocks.verifyJWT.mockResolvedValueOnce({
+      id: 'usr-mp-1',
+      type: 'user',
+      sid: 'usess-mp-1',
+      name: 'MiniSales User',
+    });
+    const executedSql = [];
+    const mpDb = {
+      prepare: vi.fn((sql) => {
+        executedSql.push(sql);
+        return {
+          bind: vi.fn(() => ({
+            run: vi.fn(async () => ({ success: true, meta: { changes: 1 } })),
+          })),
+        };
+      }),
+    };
+    const mpLogout = await app.request(
+      'http://localhost/api/sales/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-mp-unified-jwt',
+        },
+      },
+      { DB: mpDb, JWT_SECRET: 'secret' }
+    );
+    expect(mpLogout.status).toBe(200);
+    expect(executedSql.some((sql) => sql.includes('UPDATE user_sessions'))).toBe(true);
+  });
 });

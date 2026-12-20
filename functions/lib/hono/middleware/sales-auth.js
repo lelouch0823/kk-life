@@ -12,6 +12,7 @@ const resolveAuthStatus = (message) => {
   if (
     message === MSG.AUTH.REQUIRED ||
     message === MSG.AUTH.EXPIRED ||
+    message === MSG.AUTH.INVALID_TOKEN ||
     message === MSG.AUTH.JWT_REQUIRED ||
     message === MSG.AUTH.JWT_SECRET_MISSING ||
     message === MSG.AUTH.JWT_INVALID ||
@@ -23,16 +24,46 @@ const resolveAuthStatus = (message) => {
   return null;
 };
 
-async function ensureSalespersonAnchorForUnifiedUser(db, user) {
-  const existing = await db
-    .prepare(
-      `SELECT id, name, store, phone, is_active, COALESCE(token_version, 1) AS token_version, store_id
-       FROM salespersons
-       WHERE user_id = ? OR id = ?
-       LIMIT 1`
-    )
-    .bind(user.id, user.id)
-    .first();
+function hasExplicitBearerHeader(c) {
+  const authHeader = String(c.req.header('Authorization') || '').trim();
+  return authHeader.startsWith('Bearer ') && authHeader.slice(7).trim().length > 0;
+}
+
+export async function ensureSalespersonAnchorForUnifiedUser(db, user) {
+  let existing = null;
+  try {
+    // 严格防止跨账号串绑：仅匹配显式 user_id = ? 或尚未绑定他人的同主键历史行 (id = ? AND user_id IS NULL)，
+    // 并优先命中显式 user_id 关联行
+    existing = await db
+      .prepare(
+        `SELECT id, name, store, phone, is_active, COALESCE(token_version, 1) AS token_version, store_id
+         FROM salespersons
+         WHERE user_id = ? OR (id = ? AND user_id IS NULL)
+         ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END ASC
+         LIMIT 1`
+      )
+      .bind(user.id, user.id, user.id)
+      .first();
+  } catch (err) {
+    if (!/no such (table|column)/i.test(String(err?.message || ''))) {
+      throw err;
+    }
+    try {
+      existing = await db
+        .prepare(
+          `SELECT id, name, store, phone, is_active, COALESCE(token_version, 1) AS token_version
+           FROM salespersons
+           WHERE id = ?
+           LIMIT 1`
+        )
+        .bind(user.id)
+        .first();
+    } catch (fallbackErr) {
+      if (!/no such (table|column)/i.test(String(fallbackErr?.message || ''))) {
+        throw fallbackErr;
+      }
+    }
+  }
 
   if (existing) {
     return {
@@ -116,6 +147,21 @@ async function ensureSalespersonAnchorForUnifiedUser(db, user) {
  */
 export const salesAuthMiddleware = async (c, next) => {
   const unifiedUser = c.get('user');
+  const explicitApiKey = String(c.req.header('X-API-Key') || '').trim();
+
+  // CORE-05 防凭据混淆与 CSRF 穿透：携带 X-API-Key（且无 Bearer）或已认证为 api_key 主体时，
+  // 严禁回退消费浏览器 sales_token Cookie；销售端接口要求明确的个人销售会话锚点。
+  if (
+    c.get('authSource') === 'api_key' ||
+    unifiedUser?.type === 'api_key' ||
+    (!hasExplicitBearerHeader(c) && explicitApiKey)
+  ) {
+    if (unifiedUser?.type === 'api_key') {
+      return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+    }
+    return c.json({ success: false, error: MSG.AUTH.INVALID_TOKEN || MSG.AUTH.REQUIRED }, 401);
+  }
+
   if (unifiedUser && (unifiedUser.type === 'user' || unifiedUser.type === 'admin')) {
     const allowed = await checkPermission(c, unifiedUser, 'portal:sales');
     if (!allowed) {

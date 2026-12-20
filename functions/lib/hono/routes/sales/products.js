@@ -24,6 +24,7 @@ import { parseJsonArray } from '../../../../api/utils/json.js';
 import { chunkArray } from '../../../../lib/db/batch.js';
 import { NotFoundError } from '../../errors.js';
 import { withCache } from '../../middleware/cache.js';
+import { resolveRequestIp } from '../../middleware/rateLimit.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { loadVariantReplenishmentMap } from '../_shared/variant-replenishment.js';
 import { VisualSearchService } from '../../../../services/visual-search/VisualSearchService.js';
@@ -37,8 +38,28 @@ const app = new Hono();
 const VISUAL_RATE_MAX_ENTRIES = 2000;
 const visualRateMemory = new Map();
 
+function pruneVisualRateMemory(minBucket, hourBucket) {
+  const activeMinSuffix = `:${minBucket}`;
+  const activeHourSuffix = `:${hourBucket}`;
+  for (const key of visualRateMemory.keys()) {
+    const isCurrentMin = key.startsWith('vsearch:rl:m:') && key.endsWith(activeMinSuffix);
+    const isCurrentHour = key.startsWith('vsearch:rl:h:') && key.endsWith(activeHourSuffix);
+    if (!isCurrentMin && !isCurrentHour) {
+      visualRateMemory.delete(key);
+    }
+  }
+  while (visualRateMemory.size >= VISUAL_RATE_MAX_ENTRIES) {
+    const oldestKey = visualRateMemory.keys().next().value;
+    if (oldestKey === undefined) break;
+    visualRateMemory.delete(oldestKey);
+  }
+}
+
 async function enforceVisualSearchPerUserRateLimit(c) {
-  const salespersonId = String(c.get('salesperson')?.id || 'anonymous');
+  const rawSpId = c.get('salesperson')?.id;
+  const salespersonId = rawSpId
+    ? String(rawSpId)
+    : `anon:${resolveRequestIp(c.req) || 'unknown'}`;
   const kv = c.env?.AI_KV || c.env?.KV || null;
   const now = Date.now();
   const minBucket = Math.floor(now / 60_000);
@@ -66,8 +87,8 @@ async function enforceVisualSearchPerUserRateLimit(c) {
     }
 
     const nextCount = count + 1;
-    if (visualRateMemory.size >= VISUAL_RATE_MAX_ENTRIES) {
-      visualRateMemory.clear();
+    if (!visualRateMemory.has(check.key) && visualRateMemory.size >= VISUAL_RATE_MAX_ENTRIES) {
+      pruneVisualRateMemory(minBucket, hourBucket);
     }
     visualRateMemory.set(check.key, nextCount);
     if (kv) {
@@ -688,6 +709,43 @@ app.get('/catalog-index', async (c) => {
   });
 });
 
+function withCrossClientSuggestAliases(data = {}) {
+  if (!data || typeof data !== 'object') return data;
+  const normalized = { ...data };
+  if (Array.isArray(data.suggestions)) {
+    normalized.suggestions = data.suggestions.map((item) => {
+      if (!item || typeof item !== 'object') return item;
+      const text = item.text ?? item.label ?? item.name ?? '';
+      return {
+        ...item,
+        text,
+        label: item.label ?? text,
+        ...(item.type === 'product' && item.name === undefined ? { name: text } : {}),
+      };
+    });
+  }
+  if (data.discovery && typeof data.discovery === 'object') {
+    normalized.discovery = {
+      ...data.discovery,
+      ...(Array.isArray(data.discovery.hotKeywords)
+        ? {
+            hotKeywords: data.discovery.hotKeywords.map((kw) => {
+              if (!kw || typeof kw !== 'object') return kw;
+              const text = kw.text ?? kw.keyword ?? kw.label ?? '';
+              return {
+                ...kw,
+                text,
+                label: kw.label ?? text,
+                keyword: kw.keyword ?? text,
+              };
+            }),
+          }
+        : {}),
+    };
+  }
+  return normalized;
+}
+
 /**
  * GET /suggest - 销售端实时搜索联想、拼音候选与搜索页发现态（必须注册在 /:id 之前）
  * - 空 q：返回实时在售热门词、在售大类与精选推荐商品（驱动搜索发现态「猜你想搜 / 精选热选」）
@@ -711,15 +769,18 @@ app.get(
     const snapshotService = new SalesCatalogSnapshotService();
     const snapshot = await snapshotService.getSnapshot(c);
 
-    // 快照命中时：发现态零 D1 查询，实时联想仅在 >=3 位或含数字时查一次 variant_upstream_codes (LIMIT 30)
+    // 快照命中时：发现态零 D1 查询，实时联想仅在 >=3 位或含数字时查一次活跃可售 variant_upstream_codes
     if (snapshot) {
       if (!cleanedQuery) {
         return c.json({
           success: true,
-          data: snapshotService.buildDiscoveryFromSnapshot(snapshot),
+          data: withCrossClientSuggestAliases(snapshotService.buildDiscoveryFromSnapshot(snapshot)),
         });
       }
 
+      const snapshotProductIds = new Set(
+        (snapshot.items || []).map((item) => item?.id).filter(Boolean)
+      );
       const normCodeToken = normalizeLookupToken(rawQuery);
       const hasCodeDigit = /\d/.test(normCodeToken);
       const shouldQueryUpstreamCodes =
@@ -728,20 +789,40 @@ app.get(
         shouldQueryUpstreamCodes && env.DB && typeof env.DB.prepare === 'function'
           ? await env.DB
               .prepare(
-                `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
-                 FROM variant_upstream_codes
-                 WHERE status = 'active'
-                   AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
-                 LIMIT 30`
+                `SELECT vuc.product_id, vuc.system_code, vuc.supplier_code, vuc.system_code_norm, vuc.supplier_code_norm
+                 FROM variant_upstream_codes vuc
+                 LEFT JOIN product_variants pv ON pv.id = vuc.variant_id
+                 WHERE vuc.status = 'active'
+                   AND (vuc.variant_id IS NULL OR pv.status = 'active')
+                   AND (vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                 LIMIT 100`
               )
               .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
               .all()
-              .catch(() => ({ results: [] }))
+              .catch(() =>
+                env.DB
+                  .prepare(
+                    `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                     FROM variant_upstream_codes
+                     WHERE status = 'active'
+                       AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                     LIMIT 60`
+                  )
+                  .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
+                  .all()
+                  .catch(() => ({ results: [] }))
+              )
           : { results: [] };
 
       const upstreamMatchByProduct = new Map();
       for (const row of upstreamCodeHits?.results || []) {
-        if (!row?.product_id || upstreamMatchByProduct.has(row.product_id)) continue;
+        if (
+          !row?.product_id ||
+          !snapshotProductIds.has(row.product_id) ||
+          upstreamMatchByProduct.has(row.product_id)
+        ) {
+          continue;
+        }
         const sysNorm = String(row.system_code_norm || '');
         const supNorm = String(row.supplier_code_norm || '');
         const sysHit = sysNorm.includes(normCodeToken);
@@ -755,11 +836,13 @@ app.get(
 
       return c.json({
         success: true,
-        data: snapshotService.buildSuggestionsFromSnapshot(
-          snapshot,
-          rawQuery,
-          limit,
-          upstreamMatchByProduct
+        data: withCrossClientSuggestAliases(
+          snapshotService.buildSuggestionsFromSnapshot(
+            snapshot,
+            rawQuery,
+            limit,
+            upstreamMatchByProduct
+          )
         ),
       });
     }
@@ -858,7 +941,7 @@ app.get(
 
       return c.json({
         success: true,
-        data: {
+        data: withCrossClientSuggestAliases({
           mode: 'discovery',
           query: '',
           suggestions: [],
@@ -873,7 +956,7 @@ app.get(
             })),
             featuredProducts,
           },
-        },
+        }),
       });
     }
 
@@ -914,15 +997,32 @@ app.get(
       shouldQueryUpstreamCodes && env.DB && typeof env.DB.prepare === 'function'
         ? env.DB
             .prepare(
-              `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
-               FROM variant_upstream_codes
-               WHERE status = 'active'
-                 AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+              `SELECT vuc.product_id, vuc.system_code, vuc.supplier_code, vuc.system_code_norm, vuc.supplier_code_norm
+               FROM variant_upstream_codes vuc
+               JOIN products p ON p.id = vuc.product_id
+               LEFT JOIN product_projection pp ON pp.product_id = p.id
+               LEFT JOIN product_variants pv ON pv.id = vuc.variant_id
+               WHERE vuc.status = 'active'
+                 AND (vuc.variant_id IS NULL OR pv.status = 'active')
+                 AND ${clause}
+                 AND (vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
                LIMIT 30`
             )
-            .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
+            .bind(...params, buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
             .all()
-            .catch(() => ({ results: [] }))
+            .catch(() =>
+              env.DB
+                .prepare(
+                  `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                   FROM variant_upstream_codes
+                   WHERE status = 'active'
+                     AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                   LIMIT 30`
+                )
+                .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
+                .all()
+                .catch(() => ({ results: [] }))
+            )
         : Promise.resolve({ results: [] }),
     ]);
 
@@ -1110,13 +1210,13 @@ app.get(
 
     return c.json({
       success: true,
-      data: {
+      data: withCrossClientSuggestAliases({
         mode: 'suggest',
         query: rawQuery,
         normalizedQuery: cleanedQuery,
         totalMatched: productMatches.length,
         suggestions: [...topCategories, ...brandSuggestions, ...topProducts],
-      },
+      }),
     });
   }
 );
@@ -1288,6 +1388,9 @@ app.get('/:id', withCache(30), async (c) => {
   const upstreamCodeRepo = new VariantUpstreamCodeRepository(env.DB);
 
   const rawVariants = await variantRepo.findByProductId(id);
+  const activeVariantIdSet = new Set(
+    rawVariants.filter((variant) => variant?.status === 'active').map((variant) => variant.id)
+  );
   const variants = includeOutOfStock
     ? rawVariants.filter((variant) => variant?.status === 'active')
     : rawVariants.filter((variant) => isSellableSalesVariant(variant));
@@ -1297,9 +1400,46 @@ app.get('/:id', withCache(30), async (c) => {
   const dataScope = c.get('dataScope') || null;
   const activeStoreId = c.req.query('storeId') || salesperson?.storeId || null;
 
+  const fallbackVariantImageIds = [
+    ...new Set(variants.map((v) => v?.image_id).filter(Boolean)),
+  ];
+  const loadDeletedFallbackImageIds = async () => {
+    const deletedSet = new Set();
+    if (!env.DB || typeof env.DB.prepare !== 'function' || fallbackVariantImageIds.length === 0) {
+      return deletedSet;
+    }
+    try {
+      for (const idChunk of chunkArray(fallbackVariantImageIds, 45)) {
+        const placeholders = idChunk.map(() => '?').join(',');
+        const { results } = await env.DB
+          .prepare(
+            `SELECT f.id, f.storage_key
+             FROM files f
+             WHERE (f.id IN (${placeholders}) OR f.storage_key IN (${placeholders}))
+               AND f.is_deleted = 1
+               AND NOT EXISTS (
+                 SELECT 1 FROM files active_f
+                 WHERE active_f.is_deleted = 0
+                   AND (active_f.id = f.id OR active_f.storage_key = f.storage_key)
+               )`
+          )
+          .bind(...idChunk, ...idChunk)
+          .all();
+        for (const row of results || []) {
+          if (row?.id) deletedSet.add(row.id);
+          if (row?.storage_key) deletedSet.add(row.storage_key);
+        }
+      }
+    } catch {
+      // 极简测试库缺 files 表时安全回退
+    }
+    return deletedSet;
+  };
+
   const [
     replenishmentMap,
     variantImagesMap,
+    deletedFallbackImageSet,
     rawDimensions,
     upstreamCodesByVariant,
     productUpstreamMap,
@@ -1307,6 +1447,7 @@ app.get('/:id', withCache(30), async (c) => {
   ] = await Promise.all([
     loadVariantReplenishmentMap(env.DB, variantIds),
     loadVariantImagesMap(env.DB, variantIds),
+    loadDeletedFallbackImageIds(),
     dimensionRepo.listByProduct(id),
     upstreamCodeRepo.listByVariantIds(variantIds).catch(() => new Map()),
     upstreamCodeRepo.listByProductIds([id]).catch(() => new Map()),
@@ -1336,6 +1477,10 @@ app.get('/:id', withCache(30), async (c) => {
   safeProduct.variants = variants.map((variant) => {
     const images = variantImagesMap.get(variant.id) || [];
     const primary = images.find((img) => Number(img.is_primary) === 1) || images[0] || null;
+    const safeVariantImageId =
+      variant.image_id && !deletedFallbackImageSet.has(variant.image_id)
+        ? variant.image_id
+        : null;
     const replenishment = replenishmentMap.get(variant.id) || {
       replenishment_quantity: 0,
       replenishment_po_count: 0,
@@ -1346,8 +1491,9 @@ app.get('/:id', withCache(30), async (c) => {
     );
     return {
       ...pickSalesFields(variant, SALES_VARIANT_FIELDS),
+      image_id: safeVariantImageId,
       images,
-      primaryImage: primary?.image_id || variant.image_id || null,
+      primaryImage: primary?.image_id || safeVariantImageId || null,
       replenishment_quantity: replenishment.replenishment_quantity,
       replenishment_po_count: replenishment.replenishment_po_count,
       available_quantity: availableQuantity,
@@ -1360,7 +1506,9 @@ app.get('/:id', withCache(30), async (c) => {
       },
     };
   });
-  safeProduct.upstream_codes = (productUpstreamMap.get(id) || []).map(toSalesUpstreamCodeDto);
+  safeProduct.upstream_codes = (productUpstreamMap.get(id) || [])
+    .filter((code) => !code?.variant_id || activeVariantIdSet.has(code.variant_id))
+    .map(toSalesUpstreamCodeDto);
   safeProduct.dimensions = dimensions;
   safeProduct.dimension_map = dimensionMap;
 

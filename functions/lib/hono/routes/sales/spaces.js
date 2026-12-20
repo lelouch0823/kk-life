@@ -78,8 +78,44 @@ export function toSalesFileDto(file = {}) {
   return projected;
 }
 
+const SPACE_FORBIDDEN_TEMPLATE_KEYS = new Set([
+  'password',
+  'secret',
+  'webhook_secret',
+  'webhookSecret',
+  'cost_price',
+  'costPrice',
+  'min_cost_price',
+  'minCostPrice',
+  'purchase_price',
+  'purchasePrice',
+  'suggested_purchase_price',
+  'suggestedPurchasePrice',
+  'supplier_name',
+  'supplierName',
+  'supplier_sku',
+  'supplierSku',
+]);
+
+function sanitizeSalesSpaceTemplateData(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeSalesSpaceTemplateData(item));
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const clean = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (SPACE_FORBIDDEN_TEMPLATE_KEYS.has(k)) {
+      continue;
+    }
+    clean[k] = sanitizeSalesSpaceTemplateData(v);
+  }
+  return clean;
+}
+
 /**
- * 销售端空间响应白名单投影：严禁透传 password 列，仅返 hasPassword，且文件列表经白名单投影
+ * 销售端空间响应白名单投影：严禁透传 password 列与已归档变体/下架商品价格，仅返 hasPassword，且文件与 template_data 经白名单/脱敏投影
  */
 function projectSalesSpaceDto(space = {}) {
   const projected = {};
@@ -88,11 +124,22 @@ function projectSalesSpaceDto(space = {}) {
       projected[field] = space[field];
     }
   }
+  const productStatus = String(space.p_status || '').trim().toLowerCase();
+  const variantStatus = String(space.pv_status || '').trim().toLowerCase();
+  // 防泄露归档变体清仓价或已下架绑定商品标价（小程序优先读取 pv_price）
+  if (productStatus && productStatus !== 'active') {
+    if (projected.p_price !== undefined) projected.p_price = null;
+    if (projected.pv_price !== undefined) projected.pv_price = null;
+  } else if (variantStatus && variantStatus !== 'active') {
+    if (projected.pv_price !== undefined) projected.pv_price = null;
+  }
   if (Array.isArray(space.files)) {
     projected.files = space.files.map(toSalesFileDto).filter(Boolean);
   }
   projected.hasPassword = Boolean(space.has_password ?? space.hasPassword ?? space.password);
-  projected.template_data = JSON.stringify(projectSpaceTemplateData(space));
+  projected.template_data = JSON.stringify(
+    sanitizeSalesSpaceTemplateData(projectSpaceTemplateData(space))
+  );
   return projected;
 }
 

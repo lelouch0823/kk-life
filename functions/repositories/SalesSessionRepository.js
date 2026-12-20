@@ -2,6 +2,7 @@ import { generateId, now } from '../api/utils/id.js';
 import { bytesToBase64Url, bytesToHex } from '../api/utils/crypto.js';
 import { hasChanges } from '../api/utils/result.js';
 import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
+import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
 
 const REFRESH_TOKEN_BYTES = 32;
 const REFRESH_HASH_DOMAIN = 'sales-refresh:v1:';
@@ -240,8 +241,7 @@ export class SalesSessionRepository {
         },
       };
     } catch (error) {
-      const msg = String(error?.message || error || '');
-      if (msg.includes('malformed JSON') || msg.includes('malformed json')) {
+      if (isPreviousWriteAssertionError(error)) {
         return { rotated: false, conflict: true };
       }
       throw error;

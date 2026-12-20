@@ -21,8 +21,12 @@ import {
 } from '../../../../services/AuthSessionService.js';
 import { evaluateActionPermission } from '../../../../lib/authz/index.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
+import { maskPartialValue } from '../../../../api/utils/sanitize.js';
 import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
-import { salesOriginGuardMiddleware } from '../../middleware/sales-auth.js';
+import {
+  ensureSalespersonAnchorForUnifiedUser,
+  salesOriginGuardMiddleware,
+} from '../../middleware/sales-auth.js';
 import { ForbiddenError, UnauthorizedError } from '../../errors.js';
 import {
   SALES_REFRESH_COOKIE,
@@ -36,9 +40,13 @@ import {
   getClientIp,
   getUserAgent,
 } from '../../_shared/auth-helpers.js';
-import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
+import { scheduleAuditEvent, setAuditFailureRecorded } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { runBestEffortSideEffect } from '../../_shared/route-helpers.js';
+import {
+  buildSalesAuditActor,
+  isTrustedCookieMutationRequest,
+} from './_shared/audit-actor.js';
 
 const app = new Hono();
 
@@ -190,9 +198,28 @@ const handlePasswordLogin = async (c) => {
           permission: 'portal:sales',
         });
         if (!canSales) {
+          scheduleAuditEvent(c, {
+            domain: 'sales-auth',
+            action: 'sales.auth.login',
+            result: 'denied',
+            severity: 'high',
+            targetType: 'salesperson',
+            targetId: unifiedUser.id,
+            target_label: unifiedUser.name,
+            summary: `${unifiedUser.name} denied sales portal login`,
+            metadata: { reason: 'forbidden_portal_sales' },
+            ...buildSalesAuditActor(c, {
+              id: unifiedUser.id,
+              userId: unifiedUser.id,
+              name: unifiedUser.name,
+              isUnifiedUser: true,
+            }),
+          });
+          setAuditFailureRecorded(c);
           return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
         }
         await clearFailures(c, normalizedIdentifier);
+        const anchor = await ensureSalespersonAnchorForUnifiedUser(env.DB, unifiedUser);
         const issuedUnified = await authService.issueSession(unifiedUser, {
           clientSurface: 'sales_web',
           userAgent: getUserAgent(c),
@@ -208,22 +235,29 @@ const handlePasswordLogin = async (c) => {
           result: 'success',
           severity: 'high',
           targetType: 'salesperson',
-          targetId: unifiedUser.id,
+          targetId: anchor.id,
           target_label: unifiedUser.name,
           summary: `${unifiedUser.name} logged in (unified)`,
           metadata: {
             loginType: 'password_unified',
+            userId: unifiedUser.id,
             sessionId: issuedUnified.session.id,
           },
+          ...buildSalesAuditActor(c, {
+            id: anchor.id,
+            userId: unifiedUser.id,
+            name: unifiedUser.name,
+            isUnifiedUser: true,
+          }),
         });
         return c.json({
           success: true,
           data: {
-            id: unifiedUser.id,
+            id: anchor.id,
             name: unifiedUser.name,
-            store: unifiedUser.store || null,
-            storeId: unifiedUser.primaryStoreId || null,
-            phone: unifiedUser.phone || null,
+            store: anchor.store || unifiedUser.store || null,
+            storeId: anchor.storeId || unifiedUser.primaryStoreId || null,
+            phone: anchor.phone || unifiedUser.phone || null,
             canAccessAdmin: Boolean(unifiedUser.capabilities?.canAccessAdmin ?? unifiedUser.canAccessAdmin),
             mustChangePassword: Boolean(unifiedUser.mustChangePassword),
             salesStores: unifiedUser.salesStores || [],
@@ -237,6 +271,19 @@ const handlePasswordLogin = async (c) => {
       if (err instanceof UnauthorizedError || err?.statusCode === 401) {
         unifiedAccountExists = await authService.hasUnifiedUserForIdentifier(normalizedIdentifier);
       } else if (err instanceof ForbiddenError || err?.statusCode === 403) {
+        const maskedTarget = maskPartialValue(normalizedIdentifier);
+        scheduleAuditEvent(c, {
+          domain: 'sales-auth',
+          action: 'sales.auth.login',
+          result: 'denied',
+          severity: 'high',
+          targetType: 'salesperson',
+          targetId: maskedTarget,
+          target_label: maskedTarget,
+          summary: `Disabled unified account login attempt for ${maskedTarget}`,
+          metadata: { reason: 'account_disabled' },
+        });
+        setAuditFailureRecorded(c);
         return c.json({ success: false, error: err.message || MSG.SALESPERSON.DISABLED }, 403);
       } else if (!isUnifiedSchemaMissingError(err)) {
         throw err;
@@ -318,6 +365,7 @@ const handlePasswordLogin = async (c) => {
       sessionId: issued.session.id,
       deviceLabel: issued.session.deviceLabel,
     },
+    ...buildSalesAuditActor(c, salesperson),
   });
 
   // Web 响应体不再明文回传 JWT 或静态 accessToken，杜绝 XSS 窃取面
@@ -337,10 +385,26 @@ const handlePasswordLogin = async (c) => {
 app.post('/auth/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema), handlePasswordLogin);
 app.post('/login', loginRateLimitMiddleware, zValidator('json', SalesLoginSchema), handlePasswordLogin);
 
+function readExplicitBearerHeaderToken(request) {
+  const authHeader = String(request?.headers?.get?.('Authorization') || '').trim();
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const raw = authHeader
+    .slice(7)
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .trim();
+  return raw || null;
+}
+
 /**
  * POST /auth/refresh - 轮换 Refresh Token 并签发新短效 Access Cookie（含盗用重放家族熔断）
  */
 app.post('/auth/refresh', salesOriginGuardMiddleware, async (c) => {
+  // 严格防御伪造 Authorization / X-API-Key 绕过前置 CSRF 后消费浏览器 sales_refresh Cookie
+  if (!isTrustedCookieMutationRequest(c)) {
+    return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+  }
+
   const rawRefreshToken = extractRequestToken(c.req.raw, {
     cookieName: SALES_REFRESH_COOKIE,
     includeBearer: false,
@@ -353,6 +417,19 @@ app.post('/auth/refresh', salesOriginGuardMiddleware, async (c) => {
 
   const rotated = await rotateSalesSession(c, rawRefreshToken);
   if (!rotated.ok) {
+    // 5 秒同源并发刷新宽限窗命中：不熔断家族、不清理浏览器 Cookie，返回 409 供客户端退避重试
+    if (rotated.reason === 'concurrent_refresh') {
+      return c.json(
+        {
+          success: false,
+          code: 'CONCURRENT_REFRESH',
+          retryable: true,
+          error: '会话正在并发刷新，请稍后重试',
+        },
+        409
+      );
+    }
+
     const isReuse = rotated.reason === 'reuse_detected';
     scheduleAuditEvent(c, {
       domain: 'sales-auth',
@@ -370,8 +447,53 @@ app.post('/auth/refresh', salesOriginGuardMiddleware, async (c) => {
         familyId: rotated.familyId || null,
         salespersonId: rotated.salespersonId || null,
       },
+      ...(rotated.salespersonId
+        ? buildSalesAuditActor(c, { id: rotated.salespersonId, name: rotated.salespersonId })
+        : {}),
     });
+    setAuditFailureRecorded(c);
     return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+  }
+
+  // 已迁入统一 users 表的销售员严禁继续续签历史独立 sales_sessions（防止绕过统一账户停用/改密/强制改密）
+  if (c.env?.DB && typeof c.env.DB.prepare === 'function' && rotated.salesperson?.id) {
+    let linkRow = null;
+    try {
+      linkRow = await c.env.DB.prepare('SELECT user_id FROM salespersons WHERE id = ? LIMIT 1')
+        .bind(rotated.salesperson.id)
+        .first();
+    } catch (err) {
+      if (!isUnifiedSchemaMissingError(err)) throw err;
+    }
+    if (linkRow?.user_id) {
+      try {
+        await new SalesSessionRepository(c.env.DB).revokeFamily(
+          rotated.session.familyId,
+          'migrated_to_unified'
+        );
+      } catch {
+        // best-effort 清理旧会话家族
+      }
+      clearSalesSessionCookies(c);
+      scheduleAuditEvent(c, {
+        domain: 'sales-auth',
+        action: 'sales.auth.refresh',
+        result: 'denied',
+        severity: 'normal',
+        targetType: 'sales_session',
+        targetId: rotated.session.id,
+        target_label: rotated.salesperson.name,
+        summary: `Rejected legacy sales refresh for migrated unified user ${linkRow.user_id}`,
+        metadata: {
+          reason: 'migrated_to_unified',
+          salespersonId: rotated.salesperson.id,
+          userId: linkRow.user_id,
+        },
+        ...buildSalesAuditActor(c, rotated.salesperson),
+      });
+      setAuditFailureRecorded(c);
+      return c.json({ success: false, error: MSG.AUTH.EXPIRED }, 401);
+    }
   }
 
   scheduleAuditEvent(c, {
@@ -387,6 +509,7 @@ app.post('/auth/refresh', salesOriginGuardMiddleware, async (c) => {
       salespersonId: rotated.salesperson.id,
       familyId: rotated.session.familyId,
     },
+    ...buildSalesAuditActor(c, rotated.salesperson),
   });
 
   return c.json({
@@ -408,93 +531,137 @@ app.post('/auth/logout', salesOriginGuardMiddleware, async (c) => {
   let targetSalespersonId = null;
   let targetSessionId = null;
   let targetLabel = 'salesperson';
+  let targetIsUnified = false;
 
-  // 优先解析 Access JWT 的 sid；若已过期则回退解析 Refresh Cookie 定位会话
-  const accessJwt = extractRequestToken(c.req.raw, {
-    cookieName: 'sales_token',
-    preferBearer: true,
-  });
-  if (accessJwt && env?.JWT_SECRET) {
+  const canUseCookies = isTrustedCookieMutationRequest(c);
+  const explicitBearer = readExplicitBearerHeaderToken(c.req.raw);
+
+  // 1. 若携带显式 Bearer Token（如小程序 unified JWT 或独立 salesperson JWT），优先精准吊销该令牌所属会话
+  if (explicitBearer && env?.JWT_SECRET) {
     try {
-      const payload = await verifyJWT(accessJwt, env);
-      if (payload?.type === 'salesperson' && payload.sid && payload.id) {
-        targetSalespersonId = payload.id;
-        targetSessionId = payload.sid;
-        targetLabel = payload.name || payload.id;
-        await sessionRepo.revokeById(payload.sid, payload.id, 'logout');
+      const bPayload = await verifyJWT(explicitBearer, env, { ignoreExpiration: true });
+      if (bPayload?.type === 'salesperson' && bPayload.sid && bPayload.id) {
+        targetSalespersonId = bPayload.id;
+        targetSessionId = bPayload.sid;
+        targetLabel = bPayload.name || bPayload.id;
+        await sessionRepo.revokeById(bPayload.sid, bPayload.id, 'logout');
+      } else if (
+        (bPayload?.type === 'user' || bPayload?.type === 'admin') &&
+        bPayload.sid &&
+        (bPayload.id || bPayload.sub) &&
+        env?.DB &&
+        typeof env.DB.prepare === 'function'
+      ) {
+        const uId = bPayload.id || bPayload.sub;
+        await new UserSessionRepository(env.DB).revokeById(bPayload.sid, uId, 'sales_logout');
+        targetSalespersonId = uId;
+        targetSessionId = bPayload.sid;
+        targetLabel = bPayload.name || uId;
+        targetIsUnified = true;
       }
     } catch {
-      // Access 过期时回退使用 Refresh Cookie 吊销
+      // Bearer 无效时仅在可信同源请求下才允许回退处理 Cookie
     }
   }
 
-  if (!targetSessionId) {
-    const rawRefreshToken = extractRequestToken(c.req.raw, {
-      cookieName: SALES_REFRESH_COOKIE,
-      includeBearer: false,
-    });
-    if (rawRefreshToken) {
-      try {
-        const hash = await hashSalesRefreshToken(
-          rawRefreshToken,
-          env?.PASSWORD_PEPPER || env?.JWT_SECRET || ''
-        );
-        const session = await sessionRepo.findByRefreshHash(hash);
-        if (session) {
-          targetSalespersonId = session.salesperson_id;
-          targetSessionId = session.id;
-          targetLabel = session.salesperson_id;
-          await sessionRepo.revokeById(session.id, session.salesperson_id, 'logout');
+  // 若请求属于不可信跨站来源（借助伪造 Authorization / X-API-Key 绕过前置 CSRF），
+  // 且未提供有效 Bearer 会话，严禁消费或清除受害者浏览器 Cookie
+  if (!canUseCookies && !targetSessionId) {
+    return c.json({ success: false, error: MSG.AUTH.FORBIDDEN }, 403);
+  }
+
+  if (canUseCookies) {
+    // 2. 同源请求：解析 sales_token / sales_refresh Cookie 吊销独立销售会话
+    if (!targetSessionId) {
+      const cookieAccessJwt = extractRequestToken(c.req.raw, {
+        cookieName: 'sales_token',
+        preferBearer: false,
+        includeBearer: false,
+      });
+      if (cookieAccessJwt && env?.JWT_SECRET) {
+        try {
+          const payload = await verifyJWT(cookieAccessJwt, env, { ignoreExpiration: true });
+          if (payload?.type === 'salesperson' && payload.sid && payload.id) {
+            targetSalespersonId = payload.id;
+            targetSessionId = payload.sid;
+            targetLabel = payload.name || payload.id;
+            await sessionRepo.revokeById(payload.sid, payload.id, 'logout');
+          }
+        } catch {
+          // 签名非法时回退使用 Refresh Cookie 吊销
         }
-      } catch {
-        // 清理 Cookie 始终放行
       }
     }
-  }
 
-  // 同步吊销统一身份会话（kk_access / kk_refresh）并清理全部 Cookie，防止退出后刷新复活
-  if (env?.DB && typeof env.DB.prepare === 'function') {
-    const unifiedAccess = getCookie(c, UNIFIED_ACCESS_COOKIE);
-    const unifiedRefresh = getCookie(c, UNIFIED_REFRESH_COOKIE);
-    let revokedUnified = false;
-    if (unifiedAccess && env?.JWT_SECRET) {
-      try {
-        // 登出吊销允许已过期的签名合法 Access JWT 提取 sid，解决 kk_refresh Path=/api/v1/auth 未携带的问题
-        const uPayload = await verifyJWT(unifiedAccess, env, { ignoreExpiration: true });
-        if (uPayload?.sid && (uPayload.id || uPayload.sub)) {
-          await new UserSessionRepository(env.DB).revokeById(
-            uPayload.sid,
-            uPayload.id || uPayload.sub,
-            'sales_logout'
+    if (!targetSessionId) {
+      const rawRefreshToken = extractRequestToken(c.req.raw, {
+        cookieName: SALES_REFRESH_COOKIE,
+        includeBearer: false,
+      });
+      if (rawRefreshToken) {
+        try {
+          const hash = await hashSalesRefreshToken(
+            rawRefreshToken,
+            env?.PASSWORD_PEPPER || env?.JWT_SECRET || ''
           );
-          revokedUnified = true;
-          targetSalespersonId = targetSalespersonId || uPayload.id || uPayload.sub;
-          targetSessionId = targetSessionId || uPayload.sid;
-          targetLabel = targetLabel === 'salesperson' ? uPayload.name || uPayload.id : targetLabel;
+          const session = await sessionRepo.findByRefreshHash(hash);
+          if (session) {
+            targetSalespersonId = session.salesperson_id;
+            targetSessionId = session.id;
+            targetLabel = session.salesperson_id;
+            await sessionRepo.revokeById(session.id, session.salesperson_id, 'logout');
+          }
+        } catch {
+          // 清理 Cookie 始终放行
         }
-      } catch {
-        // 签名非法时回退使用 kk_refresh 吊销
       }
     }
-    if (!revokedUnified && unifiedRefresh) {
-      try {
-        const pepper = env?.PASSWORD_PEPPER || env?.JWT_SECRET || '';
-        const uHash = await hashUserRefreshToken(unifiedRefresh, pepper);
-        const uRepo = new UserSessionRepository(env.DB);
-        const uSession = await uRepo.findByRefreshHash(uHash);
-        if (uSession) {
-          await uRepo.revokeById(uSession.id, uSession.user_id, 'sales_logout');
-          targetSalespersonId = targetSalespersonId || uSession.user_id;
-          targetSessionId = targetSessionId || uSession.id;
-        }
-      } catch {
-        // 清理 Cookie 始终放行
-      }
-    }
-  }
 
-  clearSalesSessionCookies(c);
-  clearUnifiedCookies(c);
+    // 3. 同步吊销统一身份会话（kk_access / kk_refresh）并清理全部 Cookie，防止退出后刷新复活
+    if (env?.DB && typeof env.DB.prepare === 'function') {
+      const unifiedAccess = getCookie(c, UNIFIED_ACCESS_COOKIE);
+      const unifiedRefresh = getCookie(c, UNIFIED_REFRESH_COOKIE);
+      let revokedUnified = false;
+      if (unifiedAccess && env?.JWT_SECRET) {
+        try {
+          const uPayload = await verifyJWT(unifiedAccess, env, { ignoreExpiration: true });
+          if (uPayload?.sid && (uPayload.id || uPayload.sub)) {
+            await new UserSessionRepository(env.DB).revokeById(
+              uPayload.sid,
+              uPayload.id || uPayload.sub,
+              'sales_logout'
+            );
+            revokedUnified = true;
+            targetSalespersonId = targetSalespersonId || uPayload.id || uPayload.sub;
+            targetSessionId = targetSessionId || uPayload.sid;
+            targetLabel = targetLabel === 'salesperson' ? uPayload.name || uPayload.id : targetLabel;
+            targetIsUnified = true;
+          }
+        } catch {
+          // 签名非法时回退使用 kk_refresh 吊销
+        }
+      }
+      if (!revokedUnified && unifiedRefresh) {
+        try {
+          const pepper = env?.PASSWORD_PEPPER || env?.JWT_SECRET || '';
+          const uHash = await hashUserRefreshToken(unifiedRefresh, pepper);
+          const uRepo = new UserSessionRepository(env.DB);
+          const uSession = await uRepo.findByRefreshHash(uHash);
+          if (uSession) {
+            await uRepo.revokeById(uSession.id, uSession.user_id, 'sales_logout');
+            targetSalespersonId = targetSalespersonId || uSession.user_id;
+            targetSessionId = targetSessionId || uSession.id;
+            targetIsUnified = true;
+          }
+        } catch {
+          // 清理 Cookie 始终放行
+        }
+      }
+    }
+
+    clearSalesSessionCookies(c);
+    clearUnifiedCookies(c);
+  }
 
   if (targetSessionId || targetSalespersonId) {
     scheduleAuditEvent(c, {
@@ -507,6 +674,14 @@ app.post('/auth/logout', salesOriginGuardMiddleware, async (c) => {
       target_label: targetLabel,
       summary: `${targetLabel} logged out sales session`,
       metadata: { salespersonId: targetSalespersonId, sessionId: targetSessionId },
+      ...(targetSalespersonId
+        ? buildSalesAuditActor(c, {
+            id: targetSalespersonId,
+            userId: targetIsUnified ? targetSalespersonId : undefined,
+            name: targetLabel,
+            isUnifiedUser: targetIsUnified,
+          })
+        : {}),
     });
   }
 
@@ -548,6 +723,7 @@ app.post(
           if (!canSales) {
             throw new ForbiddenError(MSG.AUTH.FORBIDDEN);
           }
+          const anchor = await ensureSalespersonAnchorForUnifiedUser(env.DB, unifiedUser);
           const issuedUnified = await authService.issueSession(unifiedUser, {
             clientSurface: 'sales_wechat',
             userAgent: getUserAgent(c),
@@ -563,21 +739,31 @@ app.post(
             result: 'success',
             severity: 'high',
             targetType: 'salesperson',
-            targetId: unifiedUser.id,
+            targetId: anchor.id,
             target_label: unifiedUser.name,
             summary: `${unifiedUser.name} logged in with WeChat (unified)`,
-            metadata: { sessionId: issuedUnified.session.id, loginType: 'wechat_unified' },
+            metadata: {
+              sessionId: issuedUnified.session.id,
+              userId: unifiedUser.id,
+              loginType: 'wechat_unified',
+            },
+            ...buildSalesAuditActor(c, {
+              id: anchor.id,
+              userId: unifiedUser.id,
+              name: unifiedUser.name,
+              isUnifiedUser: true,
+            }),
           });
           return c.json({
             success: true,
             data: {
               token: issuedUnified.accessToken,
               user: {
-                id: unifiedUser.id,
+                id: anchor.id,
                 name: unifiedUser.name,
-                store: unifiedUser.store || null,
-                storeId: unifiedUser.primaryStoreId || null,
-                phone: unifiedUser.phone || null,
+                store: anchor.store || unifiedUser.store || null,
+                storeId: anchor.storeId || unifiedUser.primaryStoreId || null,
+                phone: anchor.phone || unifiedUser.phone || null,
                 canAccessAdmin: Boolean(unifiedUser.capabilities?.canAccessAdmin ?? unifiedUser.canAccessAdmin),
                 mustChangePassword: Boolean(unifiedUser.mustChangePassword),
                 salesStores: unifiedUser.salesStores || [],
@@ -641,6 +827,7 @@ app.post(
       target_label: salesperson.name,
       summary: `${salesperson.name} logged in with WeChat`,
       metadata: { sessionId: issued.session.id },
+      ...buildSalesAuditActor(c, salesperson),
     });
 
     return c.json({

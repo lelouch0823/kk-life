@@ -26,6 +26,7 @@ import {
   enrichSalesOrderDetail,
   enrichSalesOrderListItems,
 } from '../../../../services/SalesOrderApplicationService.js';
+import { buildSalesAuditActor } from './_shared/audit-actor.js';
 
 const app = new Hono();
 
@@ -164,7 +165,14 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
         await appService.creationService.archiveFiles(env, preparedInput.fileIds, persistedOrderNo);
       }
       if (createdAffectedVariantIds.length > 0) {
-        await appService.demandService.refreshProjectionsByVariantIds(createdAffectedVariantIds);
+        try {
+          await appService.demandService.refreshProjectionsByVariantIds(createdAffectedVariantIds);
+        } catch (projErr) {
+          console.error(
+            '[sales/orders] refreshProjectionsByVariantIds failed after create commit:',
+            projErr?.message || projErr
+          );
+        }
       }
       scheduleOutboxProcessing(c, `sales-order-create:${persistedOrderId}`);
       scheduleAuditEvent(c, {
@@ -183,6 +191,7 @@ app.post('/', zValidator('json', CreateOrderSchema), async (c) => {
           lineCount: preparedInput.lineCount,
           totalQuantity: preparedInput.totalQuantity,
         },
+        ...buildSalesAuditActor(c, salesperson),
       });
     },
   });
@@ -277,6 +286,7 @@ const markSalesOrderReadHandler = async (c) => {
     targetId: orderId,
     target_label: orderId,
     summary: `${salesperson.name} marked order ${orderId} as read`,
+    ...buildSalesAuditActor(c, salesperson),
   });
 
   return c.json({ success: true, message: MSG.ORDER.ALREADY_READ });
@@ -325,6 +335,7 @@ const updateSalesOrderHandler = async (c) => {
       productId: result.productId,
       variantId: result.variantId,
     },
+    ...buildSalesAuditActor(c, salesperson),
   });
 
   return c.json({ success: true, message: MSG.ORDER.UPDATE_SUCCESS });
@@ -365,6 +376,7 @@ app.delete('/:id', async (c) => {
     target_label: order.orderNo,
     summary: `${salesperson.name} voided order ${order.orderNo}`,
     changes_json: { before: { status: order.status }, after: { status: 'void' } },
+    ...buildSalesAuditActor(c, salesperson),
   });
 
   return c.json({ success: true, message: MSG.ORDER.VOID_SUCCESS });
@@ -404,6 +416,7 @@ app.post('/:id/comment', zValidator('json', AddCommentSchema), async (c) => {
     target_label: order.orderNo,
     summary: `${salesperson.name} commented on order ${order.orderNo}`,
     metadata: { comment: result.comment },
+    ...buildSalesAuditActor(c, salesperson),
   });
   return c.json({ success: true, message: MSG.ORDER.COMMENT_ADDED });
 });

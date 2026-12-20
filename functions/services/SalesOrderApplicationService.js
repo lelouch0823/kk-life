@@ -53,6 +53,41 @@ const MULTI_LINE_BLOCKED_SALES_FIELDS = Object.freeze([
   'unitPrice',
 ]);
 
+const SALES_FORBIDDEN_INTERNAL_ORDER_KEYS = new Set([
+  'cost_price',
+  'costPrice',
+  'min_cost_price',
+  'minCostPrice',
+  'purchase_price',
+  'purchasePrice',
+  'suggested_purchase_price',
+  'suggestedPurchasePrice',
+  'supplier_name',
+  'supplierName',
+  'supplier_sku',
+  'supplierSku',
+]);
+
+/**
+ * 递归剥离订单快照（originalData / currentData）中可能混入的采购成本与供应商内部字段
+ */
+export function sanitizeSalesOrderPayloadData(value) {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeSalesOrderPayloadData(item));
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const sanitized = {};
+  for (const [key, itemValue] of Object.entries(value)) {
+    if (SALES_FORBIDDEN_INTERNAL_ORDER_KEYS.has(key)) {
+      continue;
+    }
+    sanitized[key] = sanitizeSalesOrderPayloadData(itemValue);
+  }
+  return sanitized;
+}
+
 function parseOptionalNonNegativeInt(value) {
   if (value === undefined || value === null || value === '') return null;
   const num = Number(value);
@@ -140,7 +175,13 @@ export async function enrichSalesOrderListItems(db, items = []) {
       const { results } = await db
         .prepare(
           `SELECT pv.id,
-                  COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
+                  CASE
+                    WHEN ib.variant_id IS NOT NULL THEN COALESCE(
+                      ib.available,
+                      MAX(COALESCE(ib.on_hand, 0) - COALESCE(ib.reserved, 0), 0)
+                    )
+                    ELSE COALESCE(pv.stock_quantity, 0)
+                  END AS available_quantity
            FROM product_variants pv
            LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
            WHERE pv.id IN (${placeholders})`
@@ -214,7 +255,17 @@ export async function enrichSalesOrderListItems(db, items = []) {
  * 为销售端订单详情附加每行的 SKU、规格快照、下单时现货快照、实时现货与在途补货（严格销售白名单）
  */
 export async function enrichSalesOrderDetail(db, order) {
-  if (!db || !order || !Array.isArray(order.lines) || order.lines.length === 0) return order;
+  if (!order || typeof order !== 'object') return order;
+  const baseOrder = {
+    ...order,
+    ...(order.originalData !== undefined
+      ? { originalData: sanitizeSalesOrderPayloadData(order.originalData) }
+      : {}),
+    ...(order.currentData !== undefined
+      ? { currentData: sanitizeSalesOrderPayloadData(order.currentData) }
+      : {}),
+  };
+  if (!db || !Array.isArray(baseOrder.lines) || baseOrder.lines.length === 0) return baseOrder;
 
   try {
     const dbLineMap = new Map();
@@ -224,14 +275,14 @@ export async function enrichSalesOrderDetail(db, order) {
          FROM order_lines
          WHERE order_id = ?`
       )
-      .bind(order.id)
+      .bind(baseOrder.id)
       .all();
     for (const row of rawDbLines || []) {
       if (row?.id) dbLineMap.set(row.id, row);
     }
 
-    const variantIds = [...new Set(order.lines.map((l) => l?.variantId).filter(Boolean))];
-    const productIds = [...new Set(order.lines.map((l) => l?.productId).filter(Boolean))];
+    const variantIds = [...new Set(baseOrder.lines.map((l) => l?.variantId).filter(Boolean))];
+    const productIds = [...new Set(baseOrder.lines.map((l) => l?.productId).filter(Boolean))];
     const imageFileIds = new Set();
 
     const variantInfoMap = new Map();
@@ -240,7 +291,13 @@ export async function enrichSalesOrderDetail(db, order) {
       const { results } = await db
         .prepare(
           `SELECT pv.id, pv.sku, pv.status, pv.options_values,
-                  COALESCE(ib.available, COALESCE(ib.on_hand, pv.stock_quantity, 0)) AS available_quantity
+                  CASE
+                    WHEN ib.variant_id IS NOT NULL THEN COALESCE(
+                      ib.available,
+                      MAX(COALESCE(ib.on_hand, 0) - COALESCE(ib.reserved, 0), 0)
+                    )
+                    ELSE COALESCE(pv.stock_quantity, 0)
+                  END AS available_quantity
            FROM product_variants pv
            LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
            WHERE pv.id IN (${placeholders})`
@@ -272,7 +329,7 @@ export async function enrichSalesOrderDetail(db, order) {
 
     const replenishmentMap = await loadVariantReplenishmentMap(db, variantIds);
 
-    for (const line of order.lines) {
+    for (const line of baseOrder.lines) {
       const dbLine = dbLineMap.get(line.id);
       const imgId = dbLine?.snapshot_image || line.snapshotImage || null;
       if (imgId && !String(imgId).startsWith('/') && !String(imgId).startsWith('http')) {
@@ -296,9 +353,11 @@ export async function enrichSalesOrderDetail(db, order) {
       }
     }
 
-    const payloadLines = Array.isArray(order.currentData?.lines) ? order.currentData.lines : [];
+    const payloadLines = Array.isArray(baseOrder.currentData?.lines)
+      ? baseOrder.currentData.lines
+      : [];
 
-    const enrichedLines = order.lines.map((line, index) => {
+    const enrichedLines = baseOrder.lines.map((line, index) => {
       const dbLine = dbLineMap.get(line.id);
       const payloadLine = payloadLines[index] || {};
       const parsedSpecs = parseJsonObject(dbLine?.snapshot_specs, {});
@@ -353,12 +412,12 @@ export async function enrichSalesOrderDetail(db, order) {
     });
 
     return {
-      ...order,
+      ...baseOrder,
       lines: enrichedLines,
     };
   } catch (error) {
     console.error('[SalesOrderApplicationService] enrichSalesOrderDetail failed:', error);
-    return order;
+    return baseOrder;
   }
 }
 
@@ -693,6 +752,10 @@ export class SalesOrderApplicationService {
       salespersonId: salesperson.id,
       enforceSalesFileScope: false, // 已在上方校验
       forceStatusTransition: false,
+      expectedUpdatedAt:
+        body?.expectedUpdatedAt !== undefined && body?.expectedUpdatedAt !== null
+          ? body.expectedUpdatedAt
+          : undefined,
       commandId,
       correlationId,
       extraStatementSlots: 0,
@@ -704,7 +767,14 @@ export class SalesOrderApplicationService {
       } catch (error) {
         await this.commandService.mapUpdateBatchError(error, prepared.compositeMeta);
       }
-      await this.demandService.refreshProjectionsByVariantIds(prepared.affectedVariantIds);
+      try {
+        await this.demandService.refreshProjectionsByVariantIds(prepared.affectedVariantIds);
+      } catch (projErr) {
+        console.error(
+          '[SalesOrderApplicationService] refreshProjectionsByVariantIds failed after commit:',
+          projErr?.message || projErr
+        );
+      }
     }
 
     return {
@@ -742,6 +812,9 @@ export class SalesOrderApplicationService {
    */
   async addSalesOrderComment({ order, salesperson, comment, commandId = null, correlationId = null }) {
     const trimmed = String(comment || '').trim();
+    if (!trimmed) {
+      throw new BadRequestError('内容必填');
+    }
     const timestamp = this.now();
     const timelineStmt = this.timelineRepo.createInsertStatement(order.id, {
       actionType: 'comment',
