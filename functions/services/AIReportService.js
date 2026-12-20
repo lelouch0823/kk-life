@@ -12,7 +12,10 @@ import { callAIAuto } from '../utils/ai-utils.js';
 import { DateUtils } from '../api/utils/date.js';
 import { safeJsonParse } from '../api/utils/json.js';
 import { evaluateActionPermission } from '../lib/authz/index.js';
-import { resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import {
+  resolveStatsSubdomainAccess,
+  resolveGlobalReportSubdomains,
+} from '../lib/hono/_shared/stats-domain-projection.js';
 import { ForbiddenError } from '../lib/hono/errors.js';
 import { safeWaitUntil } from '../lib/async/wait-until.js';
 import { parseBooleanFlag, parseNumberValue } from '../ai/config-schema.js';
@@ -75,7 +78,21 @@ function stripTagsToPlainText(raw) {
  * @param {Object} raw
  * @returns {Object}
  */
-export function normalizeReportMetrics(raw = {}) {
+export function normalizeReportMetrics(raw = {}, domains = null) {
+  const hasExplicitDomains = Boolean(domains && typeof domains === 'object');
+  const includeOrderStats = hasExplicitDomains ? Boolean(domains.includeOrderStats) : raw.orderStats !== null;
+  const includeCustomerStats = hasExplicitDomains
+    ? Boolean(domains.includeCustomerStats)
+    : raw.customerStats !== null;
+  const includeSpaceStats = hasExplicitDomains ? Boolean(domains.includeSpaceStats) : raw.spaceStats !== null;
+  const includeSalespersonStats = hasExplicitDomains
+    ? Boolean(domains.includeSalespersonStats)
+    : raw.salespersonStats !== null;
+  const includeFileStats = hasExplicitDomains ? Boolean(domains.includeFileStats) : raw.fileStats !== null;
+  const includePendingOrders = hasExplicitDomains
+    ? Boolean(domains.includePendingOrders)
+    : Array.isArray(raw.pendingOrders);
+
   const orderStatsRaw = raw.orderStats && typeof raw.orderStats === 'object' ? raw.orderStats : {};
   const customerStatsRaw =
     raw.customerStats && typeof raw.customerStats === 'object' ? raw.customerStats : {};
@@ -114,8 +131,9 @@ export function normalizeReportMetrics(raw = {}) {
         }))
       : [];
 
-  const normalized = {
-    orderStats: {
+  const normalized = {};
+  if (includeOrderStats) {
+    normalized.orderStats = {
       today: toSafeNumber(orderStatsRaw.today ?? orderStatsRaw.todayOrders ?? 0),
       week: toSafeNumber(orderStatsRaw.week ?? orderStatsRaw.weekOrders ?? 0),
       month: toSafeNumber(
@@ -123,19 +141,25 @@ export function normalizeReportMetrics(raw = {}) {
       ),
       pending: pendingCount,
       total: toSafeNumber(orderStatsRaw.total ?? orderStatsRaw.month ?? 0),
-    },
-    customerStats: {
+    };
+  }
+  if (includeCustomerStats) {
+    normalized.customerStats = {
       total: toSafeNumber(customerStatsRaw.total ?? customerStatsRaw.totalCustomers ?? 0),
       recentWeek: toSafeNumber(
         customerStatsRaw.recentWeek ?? customerStatsRaw.newThisWeek ?? 0
       ),
-    },
-    spaceStats: {
+    };
+  }
+  if (includeSpaceStats) {
+    normalized.spaceStats = {
       total: toSafeNumber(spaceStatsRaw.total ?? spaceStatsRaw.totalSpaces ?? 0),
       totalViews: toSafeNumber(spaceStatsRaw.totalViews ?? spaceStatsRaw.views ?? 0),
       totalDownloads: toSafeNumber(spaceStatsRaw.totalDownloads ?? spaceStatsRaw.downloads ?? 0),
-    },
-    salespersonStats: {
+    };
+  }
+  if (includeSalespersonStats) {
+    normalized.salespersonStats = {
       total: toSafeNumber(salespersonStatsRaw.total ?? 0),
       active: toSafeNumber(salespersonStatsRaw.active ?? 0),
       topPerformers: topPerformersSource.slice(0, 10).map((item) => ({
@@ -143,15 +167,17 @@ export function normalizeReportMetrics(raw = {}) {
         store: String(item?.store || ''),
         orderCount: toSafeNumber(item?.orderCount ?? item?.order_count ?? item?.orders ?? 0),
       })),
-    },
-    fileStats: {
+    };
+  }
+  if (includeFileStats) {
+    normalized.fileStats = {
       total: toSafeNumber(fileStatsRaw.total ?? fileStatsRaw.totalFiles ?? 0),
       totalSizeBytes: toSafeNumber(fileStatsRaw.totalSizeBytes ?? fileStatsRaw.totalSize ?? 0),
       byType: normalizedFileByType,
-    },
-  };
+    };
+  }
 
-  if (Array.isArray(raw.pendingOrders)) {
+  if (includePendingOrders && Array.isArray(raw.pendingOrders)) {
     normalized.pendingOrders = pendingOrdersRaw.slice(0, 10).map((order) => ({
       orderNo: String(order?.order_no ?? order?.orderNo ?? order?.id ?? '-'),
       summaryName: String(
@@ -304,27 +330,34 @@ export function renderStaticReportHtml({
   toolResults = {},
   insights = {},
   includePendingOrders = false,
+  domains = null,
 }) {
-  const metrics = normalizeReportMetrics(toolResults);
+  const metrics = normalizeReportMetrics(toolResults, domains);
   const { orderStats, customerStats, spaceStats, salespersonStats, fileStats } = metrics;
   const pendingOrders = Array.isArray(metrics.pendingOrders) ? metrics.pendingOrders : [];
 
-  const orderTrendItems = [
-    { label: '今日订单', value: orderStats.today },
-    { label: '近7日订单', value: orderStats.week },
-    { label: '近30日订单', value: orderStats.month },
-    { label: '待处理', value: orderStats.pending },
-  ];
+  const orderTrendItems = orderStats
+    ? [
+        { label: '今日订单', value: orderStats.today },
+        { label: '近7日订单', value: orderStats.week },
+        { label: '近30日订单', value: orderStats.month },
+        { label: '待处理', value: orderStats.pending },
+      ]
+    : [];
 
-  const salesBarItems = salespersonStats.topPerformers.slice(0, 5).map((item) => ({
-    label: item.store ? `${item.name} (${item.store})` : item.name,
-    value: item.orderCount,
-  }));
+  const salesBarItems = salespersonStats
+    ? salespersonStats.topPerformers.slice(0, 5).map((item) => ({
+        label: item.store ? `${item.name} (${item.store})` : item.name,
+        value: item.orderCount,
+      }))
+    : [];
 
-  const fileTypeItems = fileStats.byType.map((item) => ({
-    label: item.type,
-    value: item.count,
-  }));
+  const fileTypeItems = fileStats
+    ? fileStats.byType.map((item) => ({
+        label: item.type,
+        value: item.count,
+      }))
+    : [];
 
   const renderBulletSection = (title, list = [], badgeClass = '') => {
     if (!Array.isArray(list) || list.length === 0) return '';
@@ -335,6 +368,63 @@ export function renderStaticReportHtml({
       </ul>
     </div>`;
   };
+
+  const kpiCards = [
+    orderStats
+      ? `<div class="kpi-card">
+          <div class="kpi-label">近30日订单</div>
+          <div class="kpi-value">${escapeHtml(formatNumber(orderStats.month))}</div>
+          <div class="kpi-sub">今日 ${escapeHtml(formatNumber(orderStats.today))} · 待处理 ${escapeHtml(formatNumber(orderStats.pending))}</div>
+        </div>`
+      : '',
+    customerStats
+      ? `<div class="kpi-card">
+          <div class="kpi-label">客户总数</div>
+          <div class="kpi-value">${escapeHtml(formatNumber(customerStats.total))}</div>
+          <div class="kpi-sub">近7日新增 ${escapeHtml(formatNumber(customerStats.recentWeek))}</div>
+        </div>`
+      : '',
+    spaceStats
+      ? `<div class="kpi-card">
+          <div class="kpi-label">共享空间</div>
+          <div class="kpi-value">${escapeHtml(formatNumber(spaceStats.total))}</div>
+          <div class="kpi-sub">访问 ${escapeHtml(formatNumber(spaceStats.totalViews))} · 下载 ${escapeHtml(formatNumber(spaceStats.totalDownloads))}</div>
+        </div>`
+      : '',
+    fileStats
+      ? `<div class="kpi-card">
+          <div class="kpi-label">文件资产</div>
+          <div class="kpi-value">${escapeHtml(formatNumber(fileStats.total))}</div>
+          <div class="kpi-sub">总容量 ${escapeHtml(formatBytes(fileStats.totalSizeBytes))}</div>
+        </div>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n      ');
+
+  const chartSections = [
+    orderStats
+      ? `<section class="card">
+          <h2>订单规模概览</h2>
+          ${renderVerticalBarChartSvg(orderTrendItems, { emptyText: '暂无订单统计数据' })}
+        </section>`
+      : '',
+    salespersonStats
+      ? `<section class="card">
+          <h2>销售业绩排行</h2>
+          ${renderHorizontalBarChartSvg(salesBarItems, { emptyText: '暂无销售排行数据', accent: '#6366f1' })}
+        </section>`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n      ');
+
+  const fileTypeSection = fileStats
+    ? `<section class="card">
+      <h2>文件类型分布</h2>
+      ${renderHorizontalBarChartSvg(fileTypeItems, { emptyText: '暂无文件类型分布数据', accent: '#0ea5e9' })}
+    </section>`
+    : '';
 
   const pendingSection = includePendingOrders
     ? `<section class="card">
@@ -454,28 +544,7 @@ export function renderStaticReportHtml({
       <p>生成日期：${escapeHtml(date)} · 静态安全视图</p>
     </header>
 
-    <section class="kpi-grid">
-      <div class="kpi-card">
-        <div class="kpi-label">近30日订单</div>
-        <div class="kpi-value">${escapeHtml(formatNumber(orderStats.month))}</div>
-        <div class="kpi-sub">今日 ${escapeHtml(formatNumber(orderStats.today))} · 待处理 ${escapeHtml(formatNumber(orderStats.pending))}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">客户总数</div>
-        <div class="kpi-value">${escapeHtml(formatNumber(customerStats.total))}</div>
-        <div class="kpi-sub">近7日新增 ${escapeHtml(formatNumber(customerStats.recentWeek))}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">共享空间</div>
-        <div class="kpi-value">${escapeHtml(formatNumber(spaceStats.total))}</div>
-        <div class="kpi-sub">访问 ${escapeHtml(formatNumber(spaceStats.totalViews))} · 下载 ${escapeHtml(formatNumber(spaceStats.totalDownloads))}</div>
-      </div>
-      <div class="kpi-card">
-        <div class="kpi-label">文件资产</div>
-        <div class="kpi-value">${escapeHtml(formatNumber(fileStats.total))}</div>
-        <div class="kpi-sub">总容量 ${escapeHtml(formatBytes(fileStats.totalSizeBytes))}</div>
-      </div>
-    </section>
+    ${kpiCards ? `<section class="kpi-grid">\n      ${kpiCards}\n    </section>` : ''}
 
     <section class="card">
       <h2>AI 核心洞察与建议</h2>
@@ -485,21 +554,9 @@ export function renderStaticReportHtml({
       ${renderBulletSection('行动建议', insights.recommendations)}
     </section>
 
-    <div class="grid-2">
-      <section class="card">
-        <h2>订单规模概览</h2>
-        ${renderVerticalBarChartSvg(orderTrendItems, { emptyText: '暂无订单统计数据' })}
-      </section>
-      <section class="card">
-        <h2>销售业绩排行</h2>
-        ${renderHorizontalBarChartSvg(salesBarItems, { emptyText: '暂无销售排行数据', accent: '#6366f1' })}
-      </section>
-    </div>
+    ${chartSections ? `<div class="grid-2">\n      ${chartSections}\n    </div>` : ''}
 
-    <section class="card">
-      <h2>文件类型分布</h2>
-      ${renderHorizontalBarChartSvg(fileTypeItems, { emptyText: '暂无文件类型分布数据', accent: '#0ea5e9' })}
-    </section>
+    ${fileTypeSection}
 
     ${pendingSection}
   </div>
@@ -579,13 +636,22 @@ export class AIReportService {
       throw new ForbiddenError('经营分析报告需要有效的管理员身份认证');
     }
 
-    const canReadStats = Boolean(
-      await this.evaluatePermission({ user, permission: 'stats:read' })
-    );
-    const dataScope = c?.get?.('dataScope') || resolveDataScope(user);
-    if (!canReadStats || dataScope?.mode !== 'global' || !dataScope?.canViewCost) {
+    const subdomainAccess = await resolveStatsSubdomainAccess(user, {
+      evaluatePermission: this.evaluatePermission,
+    });
+    const ctxDataScope = c?.get?.('dataScope');
+    const canViewCost =
+      Boolean(subdomainAccess.canViewCost) &&
+      (ctxDataScope ? Boolean(ctxDataScope.canViewCost) : true);
+    if (
+      !subdomainAccess.canReadStats ||
+      subdomainAccess.statsScope?.mode !== 'global' ||
+      !canViewCost
+    ) {
       throw new ForbiddenError('经营分析报告包含全网营收与毛利数据，仅总部管理人员可生成');
     }
+
+    const reportDomains = resolveGlobalReportSubdomains(subdomainAccess);
 
     const requestContext = createAIRequestContext({
       userId: user.id || null,
@@ -614,16 +680,12 @@ export class AIReportService {
       })
     );
 
-    const canReadPendingOrders = Boolean(
-      await this.evaluatePermission({ user, permission: 'orders:manage' })
-    );
+    const canReadPendingOrders = reportDomains.includePendingOrders;
 
     let selectedModel = null;
     try {
-      const rawToolResults = await this._aggregateReportData({
-        includePendingOrders: canReadPendingOrders,
-      });
-      const normalizedMetrics = normalizeReportMetrics(rawToolResults);
+      const rawToolResults = await this._aggregateReportData(reportDomains);
+      const normalizedMetrics = normalizeReportMetrics(rawToolResults, reportDomains);
       const todayDate = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
       const messages = [
         { role: 'system', content: REPORT_INSIGHTS_SYSTEM_PROMPT(todayDate) },
@@ -658,6 +720,7 @@ export class AIReportService {
         toolResults: normalizedMetrics,
         insights,
         includePendingOrders: canReadPendingOrders,
+        domains: reportDomains,
       });
 
       aiLogger.info(
@@ -764,31 +827,42 @@ export class AIReportService {
   }
 
   /**
-   * 聚合报告所需数据（按权限裁剪敏感待处理订单明细）
+   * 聚合报告所需数据（严格按动作级子域权限投影，未授权子域严禁查库与聚合）
    * @private
-   * @param {Object} [options={}]
-   * @param {boolean} [options.includePendingOrders=false]
+   * @param {Object} [domains={}]
    * @returns {Promise<Object>} 聚合后的统计数据
    */
-  async _aggregateReportData({ includePendingOrders = false } = {}) {
+  async _aggregateReportData({
+    includeOrderStats = false,
+    includePendingOrders = false,
+    includeCustomerStats = false,
+    includeSpaceStats = false,
+    includeSalespersonStats = false,
+    includeFileStats = false,
+  } = {}) {
     const todayStart = DateUtils.getChinaDayStart();
     const weekStart = todayStart - 6 * 24 * 60 * 60 * 1000;
     const monthStart = todayStart - 29 * 24 * 60 * 60 * 1000;
 
     const [orderStats, pendingOrders, customerStats, spaceStats, salespersonStats, fileStats] =
       await Promise.all([
-        this.orderStatsRepo.getAdminStats(todayStart, weekStart, monthStart),
+        includeOrderStats
+          ? this.orderStatsRepo.getAdminStats(todayStart, weekStart, monthStart)
+          : Promise.resolve(null),
         includePendingOrders ? this.orderStatsRepo.getRecentPending(5) : Promise.resolve(null),
-        this.systemStatsRepo.getCustomerStats(),
-        this.systemStatsRepo.getSpaceStats(),
-        this.systemStatsRepo.getSalespersonStats(),
-        this.systemStatsRepo.getFileStats(),
+        includeCustomerStats ? this.systemStatsRepo.getCustomerStats() : Promise.resolve(null),
+        includeSpaceStats ? this.systemStatsRepo.getSpaceStats() : Promise.resolve(null),
+        includeSalespersonStats ? this.systemStatsRepo.getSalespersonStats() : Promise.resolve(null),
+        includeFileStats ? this.systemStatsRepo.getFileStats() : Promise.resolve(null),
       ]);
 
-    const result = { orderStats, customerStats, spaceStats, salespersonStats, fileStats };
-    if (includePendingOrders) {
-      result.pendingOrders = pendingOrders;
-    }
+    const result = {};
+    if (includeOrderStats) result.orderStats = orderStats;
+    if (includeCustomerStats) result.customerStats = customerStats;
+    if (includeSpaceStats) result.spaceStats = spaceStats;
+    if (includeSalespersonStats) result.salespersonStats = salespersonStats;
+    if (includeFileStats) result.fileStats = fileStats;
+    if (includePendingOrders) result.pendingOrders = pendingOrders;
     return result;
   }
 }

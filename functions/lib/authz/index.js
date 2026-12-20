@@ -1,5 +1,17 @@
 import { POLICY_METADATA } from './generated/policy-artifact.js';
 import { evaluateDecisionWithOpa } from './opa-engine.js';
+export {
+  POLICY_ROLES,
+  POLICY_ROLE_SET,
+  STORE_SCOPED_ROLES,
+  GLOBAL_SCOPED_ROLES,
+  getRoleRequiredScope,
+  isStoreScopedRole,
+  isGlobalScopedRole,
+  isValidStoreScopeId,
+  validateAndNormalizeRoleAssignment,
+  validateRoleAssignments,
+} from './role-scope.js';
 
 const POLICY_ACTIONS = Array.isArray(POLICY_METADATA?.actions)
   ? POLICY_METADATA.actions.filter((action) => typeof action === 'string' && action)

@@ -17,7 +17,7 @@ const CHANNEL_NOTIFY_EVENTS = new Set([
   'order_delivery_confirmed',
 ]);
 
-export async function channelNotifyOutboxEvent({ db, event, state }) {
+export async function channelNotifyOutboxEvent({ db, env, event, state }) {
   const eventType = event?.event_type;
   if (!CHANNEL_NOTIFY_EVENTS.has(eventType)) return null;
 
@@ -26,10 +26,11 @@ export async function channelNotifyOutboxEvent({ db, event, state }) {
     {}
   );
 
+  const resolvedEnv = env || state?.env || {};
   const serviceKey = 'WebhookNotificationService';
   const services = state?.services || {};
   if (!services[serviceKey]) {
-    services[serviceKey] = new WebhookNotificationService(db);
+    services[serviceKey] = new WebhookNotificationService(db, { env: resolvedEnv });
     if (state) state.services = services;
   }
 

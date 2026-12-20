@@ -1,18 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-  checkLoginLockout: vi.fn(),
-  recordLoginFailure: vi.fn(),
-  clearLoginFailures: vi.fn(),
+  checkLockout: vi.fn(),
+  recordLockoutFailure: vi.fn(),
+  clearLockoutFailures: vi.fn(),
   formatRetryAfter: vi.fn(() => '5 minutes'),
   resolveRequestIp: vi.fn(() => '127.0.0.1'),
   scheduleAuditEvent: vi.fn(),
 }));
 
+vi.mock('../../../../services/LoginLockoutService.js', () => ({
+  checkLockout: mocks.checkLockout,
+  recordLockoutFailure: mocks.recordLockoutFailure,
+  clearLockoutFailures: mocks.clearLockoutFailures,
+}));
+
 vi.mock('../../middleware/rateLimit.js', () => ({
-  checkLoginLockout: mocks.checkLoginLockout,
-  recordLoginFailure: mocks.recordLoginFailure,
-  clearLoginFailures: mocks.clearLoginFailures,
   formatRetryAfter: mocks.formatRetryAfter,
   resolveRequestIp: mocks.resolveRequestIp,
 }));
@@ -48,7 +51,7 @@ describe('auth helpers audit integration', () => {
   });
 
   it('records lockout audit when login is already locked', async () => {
-    mocks.checkLoginLockout.mockResolvedValue({ locked: true, retryAfter: 300 });
+    mocks.checkLockout.mockResolvedValue({ locked: true, retryAfter: 300 });
     const c = createContext();
 
     const response = await checkAndRespondLockout(c, 'sales-a');
@@ -61,7 +64,7 @@ describe('auth helpers audit integration', () => {
   });
 
   it('records failed audit when login failure does not yet lock the account', async () => {
-    mocks.recordLoginFailure.mockResolvedValue({ locked: false, remaining: 2 });
+    mocks.recordLockoutFailure.mockResolvedValue({ locked: false, remaining: 2 });
     const c = createContext();
 
     const response = await handleLoginFailure(c, 'sales-a');

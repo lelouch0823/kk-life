@@ -19,6 +19,7 @@ import {
 import { parsePagination } from '../../../_shared/route-helpers.js';
 import { escapeCSV } from '../../../../../api/utils/csv.js';
 import { withCache } from '../../../middleware/cache.js';
+import { noStoreMiddleware, NO_STORE_CACHE_CONTROL } from '../../../middleware/no-store.js';
 import { chunkArray } from '../../../../../lib/db/batch.js';
 import { BadRequestError } from '../../../errors.js';
 import { resolveRequestStoreFilter } from './authz-helpers.js';
@@ -152,7 +153,7 @@ app.get('/stats', withCache(20), async (c) => {
 /**
  * GET /export - 导出订单为 CSV
  */
-app.get('/export', async (c) => {
+app.get('/export', noStoreMiddleware(), async (c) => {
   const { env } = c;
   const url = new URL(c.req.url);
   const salespersonId = url.searchParams.get('salesperson');
@@ -316,6 +317,7 @@ app.get('/export', async (c) => {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': `attachment; filename="${filename}"`,
+      'Cache-Control': NO_STORE_CACHE_CONTROL,
     },
   });
 });

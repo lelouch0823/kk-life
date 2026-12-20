@@ -13,6 +13,7 @@ import { ADMIN_AUTH_COOKIE } from '../../../../_shared/utils.js';
 import { generateScopedAccessToken } from '../../../../api/utils/auth.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { withCache } from '../../middleware/cache.js';
+import { noStoreMiddleware } from '../../middleware/no-store.js';
 import { clearSalesSessionCookies } from '../../_shared/auth-helpers.js';
 import { NotFoundError, ConflictError } from '../../errors.js';
 import { isUniqueConstraintError } from '../../../../lib/db/errors.js';
@@ -106,19 +107,26 @@ const renderMe = async (c) => {
     c.env?.DB &&
     typeof c.env.DB.prepare === 'function'
   ) {
-    // 2. 若仅带 storeId 未水合门店名/编码，从 stores 表补齐
+    // 2. 若仅带 storeId 未水合门店名/编码，从 stores 表按 json_each(?) 单参补齐（消除 50 门店截断）
     try {
-      const ids = salesStores.map((s) => s.id).slice(0, 50);
-      const { results = [] } = await c.env.DB.prepare(
-        `SELECT id, name, code FROM stores WHERE is_active = 1 AND id IN (${ids.map(() => '?').join(', ')})`
-      )
-        .bind(...ids)
-        .all();
-      const map = new Map(results.map((r) => [r.id, r]));
-      salesStores = salesStores.map((s) => {
-        const hit = map.get(s.id);
-        return hit ? { id: hit.id, name: hit.name, code: hit.code || '' } : s;
-      });
+      const ids = [
+        ...new Set(salesStores.map((s) => String(s?.id || '').trim()).filter(Boolean)),
+      ];
+      if (ids.length > 0) {
+        const { results = [] } = await c.env.DB.prepare(
+          `SELECT id, name, code
+           FROM stores
+           WHERE is_active = 1
+             AND id IN (SELECT value FROM json_each(?))`
+        )
+          .bind(JSON.stringify(ids))
+          .all();
+        const map = new Map(results.map((r) => [r.id, r]));
+        salesStores = salesStores.map((s) => {
+          const hit = map.get(s.id);
+          return hit ? { id: hit.id, name: hit.name, code: hit.code || '' } : s;
+        });
+      }
     } catch {
       // 保留现有列表
     }
@@ -153,7 +161,7 @@ app.get('/auth', renderMe);
 /**
  * GET /auth/media-token - 签发短效销售媒体访问票据（供小程序 <image src="/file/:id?access=..."> 鉴权）
  */
-app.get('/auth/media-token', async (c) => {
+app.get('/auth/media-token', noStoreMiddleware(), async (c) => {
   const salesperson = c.get('salesperson');
   const expiresIn = SALES_MEDIA_TOKEN_TTL_SECONDS;
   const payload =

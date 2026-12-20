@@ -2,6 +2,11 @@ import { executeBatchChunks } from '../lib/db/batch.js';
 import { safeWaitUntil } from '../lib/async/wait-until.js';
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { getDomainEventDefinition } from './DomainEventCatalog.js';
+import {
+  toSafeEventActor,
+  sanitizeDomainEventPayload,
+} from './_shared/event-payload-sanitizer.js';
+export { toSafeEventActor, sanitizeDomainEventPayload };
 import { runOutboxPoller } from '../api/cron/outbox.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { INTERNAL_CACHE_ORIGIN } from './consumers/_shared.js';
@@ -35,7 +40,7 @@ export class DomainOutboxPublisher {
       correlation_id: event.correlation_id || correlationId,
       causation_id: event.causation_id || correlationId,
       idempotency_key: event.idempotency_key || defaultIdempotencyKey,
-      payload_json: JSON.stringify(event.payload || {}),
+      payload_json: JSON.stringify(sanitizeDomainEventPayload(event.payload || {})),
       occurred_at: event.occurred_at || this.now(),
     };
   }

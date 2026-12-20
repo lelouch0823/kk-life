@@ -21,6 +21,7 @@ export {
   generatePrefixedId,
   hashPassword,
   verifyPassword,
+  performDummyPasswordVerify,
   passwordHashNeedsMigration,
   generateHmacSignature,
   now,

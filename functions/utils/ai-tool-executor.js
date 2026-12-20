@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { DateUtils } from '../api/utils/date.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
 import { evaluateActionPermission } from '../lib/authz/index.js';
-import { resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import { aiLogger } from '../ai/logger.js';
 
 const GLOBAL_ONLY_AI_TOOLS = new Set([
@@ -245,8 +245,8 @@ export async function canUseAITool(name, user) {
   const allowed = await evaluateActionPermission({ user, permission });
   if (!allowed) return false;
 
-  // 对所有主体无条件评估数据范围（Fail-Closed，绝不因缺 role/type/assignments 跳过）
-  const scope = resolveDataScope(user);
+  // 严格按工具对应 OPA 动作解析动作级数据作用域（Fail-Closed，杜绝组合角色跨动作作用域污染）
+  const scope = resolveActionScope(user, permission);
   if (scope.mode === 'none') return false;
   if (scope.mode === 'stores' && GLOBAL_ONLY_AI_TOOLS.has(name)) return false;
   return true;
@@ -289,18 +289,32 @@ export async function executeAITool(name, args, repos) {
     }
   }
 
+  const permission = getAIToolRequiredPermission(name);
+  if (!permission) {
+    return { error: true, message: 'AI tool permission denied' };
+  }
+
   const allowed = await canUseAITool(name, authzUser);
   if (!allowed) {
     return { error: true, message: 'AI tool permission denied' };
   }
 
-  const dataScope = authzContext?.dataScope || repos?.dataScope || resolveDataScope(authzUser);
+  // 动作级作用域单一真源：每个工具按自身所需 permission 实时解析 resolveActionScope，
+  // 严禁复用请求级粗粒度 dataScope 防止组合角色发生跨门店/跨动作提权
+  const dataScope = resolveActionScope(authzUser, permission);
   if (!dataScope || dataScope.mode === 'none') {
+    return { error: true, message: 'AI tool scope denied' };
+  }
+  if (dataScope.mode === 'stores' && GLOBAL_ONLY_AI_TOOLS.has(name)) {
     return { error: true, message: 'AI tool scope denied' };
   }
 
   const scopedStoreIds = dataScope.mode === 'stores' ? dataScope.storeIds || [] : null;
-  const canViewCost = Boolean(dataScope.canViewCost);
+  // 调用方仅允许收紧成本字段可见性（取交集），严禁放宽 resolveActionScope 判定的权限上限
+  const callerScope = authzContext?.dataScope || repos?.dataScope || null;
+  const callerCanViewCost =
+    callerScope && typeof callerScope.canViewCost === 'boolean' ? callerScope.canViewCost : true;
+  const canViewCost = Boolean(dataScope.canViewCost) && callerCanViewCost;
   const actorCreators =
     scopedStoreIds && authzUser?.id ? [String(authzUser.id).trim()].filter(Boolean) : [];
 

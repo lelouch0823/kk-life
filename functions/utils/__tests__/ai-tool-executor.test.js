@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { executeAITool, filterAIToolsForUser } from '../ai-tool-executor.js';
+import { canUseAITool, executeAITool, filterAIToolsForUser } from '../ai-tool-executor.js';
 
 const ADMIN_AUTHZ_USER = { id: 'admin-test', type: 'admin', role: 'admin', permissions: ['admin:full'] };
 
@@ -311,5 +311,53 @@ describe('executeAITool - variant aware tools', () => {
 
     expect(detail).toEqual(expect.objectContaining({ id: 'po-1' }));
     expect(stats).toEqual(expect.objectContaining({ total: 10 }));
+  });
+
+  it('enforces per-tool resolveActionScope so composite buyer(global)+store_manager(storeA) stays store-scoped on orders and blocked on global-only stats', async () => {
+    const compositeUser = {
+      id: 'buyer-sm-1',
+      role: 'buyer',
+      assignments: [
+        { role: 'buyer', scope_type: 'global', scope_id: '*' },
+        { role: 'store_manager', scope_type: 'store', scope_id: 'store-A' },
+      ],
+    };
+
+    // stats:read 仅来自 store_manager(store-A) -> getSystemStats 属于 GLOBAL_ONLY_AI_TOOLS 必须拒绝
+    await expect(canUseAITool('getSystemStats', compositeUser)).resolves.toBe(false);
+    // orders:manage 仅来自 store_manager(store-A) -> searchOrders 必须锁定 storeIds=['store-A']，绝不被 buyer(global) 扩大为全站！
+    const orderRepo = {
+      listForAdmin: vi.fn().mockResolvedValue({ items: [{ id: 'ord-a1' }], total: 1 }),
+    };
+    const ordersResult = await executeAITool(
+      'searchOrders',
+      {},
+      {
+        orderRepo,
+        authzUser: compositeUser,
+        // 即使历史调用方误传粗粒度 global dataScope，executeAITool 亦必须以 resolveActionScope 为唯一真源
+        dataScope: { mode: 'global', storeIds: null, canViewCost: true },
+        authzContext: {
+          user: compositeUser,
+          dataScope: { mode: 'global', storeIds: null, canViewCost: true },
+        },
+      }
+    );
+    expect(ordersResult.error).toBeUndefined();
+    expect(orderRepo.listForAdmin).toHaveBeenCalledWith(
+      expect.objectContaining({ storeIds: ['store-A'] })
+    );
+
+    // products:manage 来自 buyer(global) -> searchPurchaseOrders 允许全局查询
+    const purchaseOrderRepo = {
+      list: vi.fn().mockResolvedValue({ items: [{ id: 'po-1' }], total: 1 }),
+    };
+    const poResult = await executeAITool(
+      'searchPurchaseOrders',
+      {},
+      { purchaseOrderRepo, authzUser: compositeUser }
+    );
+    expect(poResult.error).toBeUndefined();
+    expect(purchaseOrderRepo.list).toHaveBeenCalledTimes(1);
   });
 });

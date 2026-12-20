@@ -49,7 +49,7 @@ import {
 } from '../../../../repositories/UserSessionRepository.js';
 import { hashSalesRefreshToken } from '../../../../repositories/SalesSessionRepository.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
-import { BadRequestError, UnauthorizedError } from '../../errors.js';
+import { BadRequestError, ForbiddenError, UnauthorizedError } from '../../errors.js';
 
 const app = new Hono();
 
@@ -313,7 +313,10 @@ app.post('/login', loginRateLimitMiddleware, zValidator('json', LoginSchema), as
     try {
       userProfile = await authService.authenticateByPassword(identifier, password);
     } catch (err) {
-      if (err?.statusCode === 403) {
+      if (err instanceof UnauthorizedError || err?.statusCode === 401) {
+        return handleLoginFailure(c, identifier, MSG.AUTH.INVALID_CREDENTIALS, ADMIN_LOCKOUT_AUDIT_CONTEXT);
+      }
+      if (err instanceof ForbiddenError || err?.statusCode === 403) {
         return c.json({ success: false, error: err.message }, 403);
       }
       throw err;
@@ -544,7 +547,17 @@ app.post('/token', loginRateLimitMiddleware, zValidator('json', TokenSchema), as
   const unifiedDb = hasUnifiedDbRuntime(env);
   if (unifiedDb) {
     const authService = new AuthSessionService(env);
-    authenticatedUser = await authService.authenticateByPassword(username, password);
+    try {
+      authenticatedUser = await authService.authenticateByPassword(username, password);
+    } catch (err) {
+      if (err instanceof UnauthorizedError || err?.statusCode === 401) {
+        return handleLoginFailure(c, username, MSG.AUTH.INVALID_CREDENTIALS, ADMIN_LOCKOUT_AUDIT_CONTEXT);
+      }
+      if (err instanceof ForbiddenError || err?.statusCode === 403) {
+        return c.json({ success: false, error: err.message }, 403);
+      }
+      throw err;
+    }
   } else {
     authenticatedUser = await authenticateAdminUser(env, username, password);
   }

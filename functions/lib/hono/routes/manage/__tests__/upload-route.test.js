@@ -15,7 +15,15 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../middleware/auth.js', () => ({
   requirePermission: (permission) => async (c, next) => {
-    c.set('user', { id: 'admin-1', role: 'admin', type: 'admin', permissions: mocks.currentPermissions });
+    c.set('user', {
+      id: 'admin-1',
+      name: 'Admin One',
+      email: 'admin@private.example.com',
+      sid: 'sess-secret',
+      role: 'admin',
+      type: 'admin',
+      permissions: mocks.currentPermissions,
+    });
     if (!mocks.currentPermissions.includes(permission)) {
       return c.json({ success: false, error: 'FORBIDDEN' }, 403);
     }
@@ -139,6 +147,7 @@ describe('manage upload route', () => {
               id: 'file-1',
               filename: 'variant.png',
             }),
+            user: { id: 'admin-1', name: 'Admin One' },
           }),
         }),
       ],

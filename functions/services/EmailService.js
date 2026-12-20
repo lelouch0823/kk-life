@@ -133,7 +133,8 @@ export class EmailService {
   constructor(env = {}, deps = {}) {
     this.env = env || {};
     this.settingsRepo =
-      deps.settingsRepo || (this.env?.DB ? new SettingsRepository(this.env.DB) : null);
+      deps.settingsRepo ||
+      (this.env?.DB ? new SettingsRepository(this.env.DB, { env: this.env }) : null);
     this.fetch = deps.fetch || globalThis.fetch?.bind(globalThis);
     this.transport = deps.transport || this.env?.SEND_EMAIL || null;
   }

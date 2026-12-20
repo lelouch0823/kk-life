@@ -13,6 +13,10 @@ import {
   parseModelList,
   parseNumberValue,
 } from '../ai/config-schema.js';
+import {
+  extractAiApiOrigin,
+  resolveOriginBoundAiCredentials,
+} from './_shared/ai-origin-credential.js';
 
 const RUNTIME_CONFIG_KEYS = Object.keys(AIConfigKeyMap);
 
@@ -65,21 +69,44 @@ function attachSafeRuntimeSerialization(projected) {
 }
 
 /**
- * 仅投影已登记的 AI 运行时配置白名单键（零宿主秘密透传）
+ * 仅投影已登记的 AI 运行时配置白名单键（零宿主秘密透传 + Origin-Bound Credential 强制约束）
  * @param {Record<string, any>} values
  * @param {Record<string, any>} env
+ * @param {{ hasRawSnapshot?: boolean, dbApiUrl?: string, dbApiKey?: string }} [dbAiRaw]
  * @returns {Record<string, any>}
  */
-function buildProjectedRuntimeEnv(values = {}, env = {}) {
+function buildProjectedRuntimeEnv(values = {}, env = {}, dbAiRaw = {}) {
   const normalizedModels = normalizeModels(values.AI_MODELS, values.AI_MODEL, env);
   const sampleRateRaw =
     values.AI_TELEMETRY_SAMPLE_RATE !== undefined
       ? parseNumberValue(values.AI_TELEMETRY_SAMPLE_RATE, 1)
       : parseNumberValue(env.AI_TELEMETRY_SAMPLE_RATE, 1);
 
+  let effectiveApiUrl = String(values.AI_API_URL || env.AI_API_URL || '');
+  let effectiveApiKey = String(values.AI_API_KEY || env.AI_API_KEY || '');
+
+  if (dbAiRaw?.hasRawSnapshot) {
+    const bound = resolveOriginBoundAiCredentials({
+      dbApiUrl: dbAiRaw.dbApiUrl,
+      dbApiKey: dbAiRaw.dbApiKey,
+      envApiUrl: env.AI_API_URL,
+      envApiKey: env.AI_API_KEY,
+    });
+    effectiveApiUrl = bound.apiUrl;
+    effectiveApiKey = bound.apiKey;
+  } else if (values.AI_API_URL && env.AI_API_KEY) {
+    // 兼容轻量桩 configManager：若解析到的 URL 与宿主 env.AI_API_URL 异源且密钥疑似隐式回退自 env.AI_API_KEY，则阻断回退
+    const resolvedOrigin = extractAiApiOrigin(values.AI_API_URL);
+    const envOrigin = extractAiApiOrigin(env.AI_API_URL);
+    const originDiffers = Boolean(resolvedOrigin && (!envOrigin || resolvedOrigin !== envOrigin));
+    if (originDiffers && (!values.AI_API_KEY || String(values.AI_API_KEY) === String(env.AI_API_KEY))) {
+      effectiveApiKey = '';
+    }
+  }
+
   const projected = {
-    AI_API_URL: String(values.AI_API_URL || env.AI_API_URL || ''),
-    AI_API_KEY: String(values.AI_API_KEY || env.AI_API_KEY || ''),
+    AI_API_URL: effectiveApiUrl,
+    AI_API_KEY: effectiveApiKey,
     AI_REQUEST_TIMEOUT_MS:
       values.AI_REQUEST_TIMEOUT_MS !== undefined
         ? parseNumberValue(values.AI_REQUEST_TIMEOUT_MS, 30000)
@@ -227,7 +254,34 @@ export class AIConfigService {
   }
 
   /**
-   * 解析 AI 运行时配置（显式白名单投影，单次分类拉取 + 缓存复用）
+   * 读取 DB category='ai' 的原始凭据快照（仅用于区分 DB 显式值与宿主 env 回退值，复用 configManager 缓存不新增 D1 读）
+   * @private
+   */
+  async _readRawDbAiCredentialSettings() {
+    if (typeof this.configManager?.loadCategorySnapshot === 'function') {
+      const snapshot = await this.configManager.loadCategorySnapshot();
+      if (!snapshot?.failed && snapshot?.values && typeof snapshot.values === 'object') {
+        return {
+          hasRawSnapshot: true,
+          dbApiUrl: snapshot.values.AI_API_URL || '',
+          dbApiKey: snapshot.values.AI_API_KEY || '',
+        };
+      }
+      return { hasRawSnapshot: false };
+    }
+    if (typeof this.configManager?.settingsRepo?.getByCategory === 'function') {
+      const map = (await this.configManager.settingsRepo.getByCategory('ai')) || {};
+      return {
+        hasRawSnapshot: true,
+        dbApiUrl: map.AI_API_URL || '',
+        dbApiKey: map.AI_API_KEY || '',
+      };
+    }
+    return { hasRawSnapshot: false };
+  }
+
+  /**
+   * 解析 AI 运行时配置（显式白名单投影，单次分类拉取 + 缓存复用 + Origin-Bound Credential 强制约束）
    * @returns {Promise<Object>} 运行时配置
    */
   async resolveRuntimeEnv() {
@@ -237,7 +291,8 @@ export class AIConfigService {
           ? await this.configManager.getMany(RUNTIME_CONFIG_KEYS)
           : await this._legacyReadKeys(RUNTIME_CONFIG_KEYS);
 
-      return buildProjectedRuntimeEnv(values, this.env);
+      const dbAiRaw = await this._readRawDbAiCredentialSettings();
+      return buildProjectedRuntimeEnv(values, this.env, dbAiRaw);
     } catch (error) {
       aiLogger.warn('[AIConfigService]', {
         event: 'resolve_runtime_env_fallback',

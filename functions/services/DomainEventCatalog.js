@@ -419,6 +419,8 @@ export const DOMAIN_EVENT_CATALOG = {
   },
 };
 
+export { toSafeEventActor, sanitizeDomainEventPayload } from './_shared/event-payload-sanitizer.js';
+
 export function getDomainEventDefinition(eventType) {
   const normalizedEventType = String(eventType || '').trim();
   const definition = DOMAIN_EVENT_CATALOG[normalizedEventType];

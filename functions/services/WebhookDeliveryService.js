@@ -1,12 +1,14 @@
 import { generateHmacSignature, MSG } from '../_shared/utils.js';
 import { safeJsonParse } from '../api/utils/json.js';
 import { redactSensitiveText } from '../api/utils/sanitize.js';
+import { isRemoteProtectedEnv } from '../api/utils/secret-guard.js';
 import { WebhookRepository } from '../repositories/WebhookRepository.js';
 import { runConcurrent } from '../lib/async/runConcurrent.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../lib/hono/errors.js';
 import { assertSafeExternalUrl } from '../lib/hono/_shared/url-security.js';
 import { isForbiddenWebhookHeaderName } from '../lib/hono/schemas/webhook.js';
 import { safeExternalFetch, cancelResponseBodySafely } from '../lib/net/safe-fetch.js';
+import { toSafeEventActor, sanitizeDomainEventPayload } from './_shared/event-payload-sanitizer.js';
 
 const DEFAULT_ENDPOINT_CONCURRENCY = 4;
 const DEFAULT_WEBHOOK_TIMEOUT_MS = 10_000;
@@ -92,14 +94,27 @@ export async function readBodyPrefix(response, maxChars = DEFAULT_MAX_BODY_CHARS
   }
 }
 
-export function shouldAllowLocalhostWebhook(env = {}) {
+export function shouldAllowLocalhostWebhook(env = {}, options = {}) {
+  // 远端受保护环境（production / preview）一律严禁任何开关放行 localhost/内网 Webhook
+  if (isRemoteProtectedEnv(env)) {
+    return false;
+  }
+  if (options?.allowLocalhostForTest === true) {
+    return true;
+  }
   const environment = String(env?.ENVIRONMENT || '').toLowerCase();
   return (
     environment === 'development' ||
     environment === 'test' ||
-    env?.RUN_REAL_API_TESTS === '1' ||
     env?.ALLOW_LOCALHOST_WEBHOOKS === '1'
   );
+}
+
+/**
+ * 出站 Webhook 第二道敏感键裁剪与 Actor 白名单投影（防历史 Outbox/日志中的 PII 或会话字段外泄）
+ */
+export function sanitizeOutboundWebhookPayload(payload) {
+  return sanitizeDomainEventPayload(payload);
 }
 
 /**
@@ -173,7 +188,7 @@ function buildTestPayload(webhook, user, nowTs) {
     payload: {
       message: 'This is a test webhook from B1OCK Index',
       webhook: { id: webhook.id, url: webhook.url },
-      actor: { id: user?.id || null, name: user?.name || null },
+      actor: toSafeEventActor(user) || { id: null, name: null },
     },
   };
 }
@@ -221,10 +236,15 @@ export class WebhookDeliveryService {
     this.timeoutMs = deps.timeoutMs || DEFAULT_WEBHOOK_TIMEOUT_MS;
     this.leaseMs = deps.leaseMs || DEFAULT_DELIVERY_LEASE_MS;
     this.workerId = deps.workerId || `whw_${crypto.randomUUID()}`;
+    this.allowLocalhostForTest = Boolean(deps.allowLocalhostForTest);
   }
 
   buildEnvelope(event = {}) {
     const canonicalEventId = event.event_id || event.id;
+    const rawPayload = safeJsonParse(
+      typeof event?.payload_json === 'string' ? event.payload_json || null : null,
+      {}
+    );
     return {
       event_id: canonicalEventId,
       event_type: event.event_type,
@@ -234,10 +254,7 @@ export class WebhookDeliveryService {
         type: event.aggregate_type || null,
         id: event.aggregate_id || null,
       },
-      payload: safeJsonParse(
-        typeof event?.payload_json === 'string' ? event.payload_json || null : null,
-        {}
-      ),
+      payload: sanitizeOutboundWebhookPayload(rawPayload),
     };
   }
 
@@ -255,7 +272,9 @@ export class WebhookDeliveryService {
       userAgent,
     });
 
-    const allowLocalhost = shouldAllowLocalhostWebhook(this.env);
+    const allowLocalhost = shouldAllowLocalhostWebhook(this.env, {
+      allowLocalhostForTest: this.allowLocalhostForTest,
+    });
     let urlValidationFailed = false;
     try {
       assertSafeExternalUrl(url, { allowHttp: true, allowLocalhost });
@@ -539,15 +558,32 @@ export class WebhookDeliveryService {
       };
     }
 
-    const postResult = await this._executeHttpPost({
-      url: endpoint.url,
-      customHeaders: endpoint.headers,
-      eventType: payload.event_type,
-      deliveryKey,
-      payload,
-      secret: endpoint.secret,
-      userAgent: 'B1OCK-Index-OutboxWebhook/2.0',
-    });
+    const startedAt = this.now();
+    let postResult = null;
+    let unexpectedError = null;
+    try {
+      postResult = await this._executeHttpPost({
+        url: endpoint.url,
+        customHeaders: endpoint.headers,
+        eventType: payload.event_type,
+        deliveryKey,
+        payload,
+        secret: endpoint.secret,
+        userAgent: 'B1OCK-Index-OutboxWebhook/2.0',
+      });
+    } catch (err) {
+      unexpectedError = err;
+      const safeMessage = formatSafeErrorMessage(err);
+      postResult = {
+        ok: false,
+        statusCode: null,
+        responseText: safeMessage,
+        durationMs: Math.max(this.now() - startedAt, 0),
+        classification: isUrlValidationError(err) ? 'terminal' : 'retryable',
+        nextRetryAt: isUrlValidationError(err) ? null : this.now() + DEFAULT_RETRY_DELAY_MS,
+        error: safeMessage,
+      };
+    }
 
     const completion = await this.webhookRepo.completeEndpointDelivery({
       eventId: canonicalEventId,
@@ -564,6 +600,10 @@ export class WebhookDeliveryService {
       attemptNumber: claim.attemptNumber,
       nowTs: this.now(),
     });
+
+    if (unexpectedError) {
+      throw unexpectedError;
+    }
 
     const finalClassification =
       completion?.deliveryStatus === 'dead_letter' ? 'dead_letter' : postResult.classification;
@@ -663,7 +703,9 @@ export class WebhookDeliveryService {
    * SSRF 校验失败抛 400；网络/超时异常脱敏后落库日志并返回失败结果（路由层返 502 与失败审计）。
    */
   async sendTest(webhook, user = {}) {
-    const allowLocalhost = shouldAllowLocalhostWebhook(this.env);
+    const allowLocalhost = shouldAllowLocalhostWebhook(this.env, {
+      allowLocalhostForTest: this.allowLocalhostForTest,
+    });
     assertSafeExternalUrl(webhook.url, { allowHttp: true, allowLocalhost });
 
     const nowTs = this.now();
@@ -711,12 +753,74 @@ export class WebhookDeliveryService {
     };
   }
 
+  async _finalizeManualRetryAttempt({
+    manualClaim,
+    webhook,
+    eventId,
+    eventType,
+    payload,
+    deliveryKey,
+    attemptNumber,
+    outcome,
+    bestEffort = false,
+  }) {
+    try {
+      if (manualClaim?.logId && typeof this.webhookRepo.completeDeliveryAttempt === 'function') {
+        await this.webhookRepo.completeDeliveryAttempt({
+          logId: manualClaim.logId,
+          statusCode: outcome.statusCode ?? null,
+          response: outcome.responseText ?? null,
+          durationMs: outcome.durationMs ?? null,
+          classification: outcome.classification || 'failed',
+          nextRetryAt: outcome.nextRetryAt ?? null,
+          success: Boolean(outcome.ok),
+        });
+      } else if (typeof this.webhookRepo.logAttempt === 'function') {
+        await this.webhookRepo.logAttempt({
+          webhookId: webhook.id,
+          eventId,
+          eventType,
+          payload,
+          statusCode: outcome.statusCode ?? null,
+          response: outcome.responseText ?? null,
+          durationMs: outcome.durationMs ?? null,
+          deliveryKey,
+          attemptNumber,
+          classification: outcome.classification || 'failed',
+          nextRetryAt: outcome.nextRetryAt ?? null,
+          success: Boolean(outcome.ok),
+        });
+      }
+
+      if (typeof this.webhookRepo.syncManualRetryDeliveryState === 'function') {
+        await this.webhookRepo.syncManualRetryDeliveryState({
+          eventId,
+          webhookId: webhook.id,
+          deliveryKey,
+          attemptNumber,
+          statusCode: outcome.statusCode ?? null,
+          errorMessage: outcome.error ?? null,
+          success: Boolean(outcome.ok),
+          nowTs: this.now(),
+        });
+      }
+    } catch (finalizeError) {
+      if (!bestEffort) throw finalizeError;
+      console.error(
+        '[WebhookDeliveryService] Best-effort manual retry finalize failed:',
+        finalizeError
+      );
+    }
+  }
+
   /**
    * 统一管理端手工重试投递（OUT-10）：
    * 1. 严禁对空载荷/损坏 JSON 伪造假消息，一律抛 400；
    * 2. 完整保留原始 delivery_key，通过单调递增 attempt_number 避免唯一索引冲突并保障下游端到端幂等；
-   * 3. 捕获网络/超时异常脱敏落日志返 502，不裸抛 500；
-   * 4. 若重试成功同步回写 webhook_deliveries='delivered'，阻止 Outbox 重复投递。
+   * 3. 确定性 try / finally 状态机：认领占位后无论发生 URL 校验失败、签名异常还是网络故障，
+   *    必定原子写回 `failed`（或投递分类终态），绝不残留 `in_flight` 阻塞后续重试；
+   * 4. 配合 claimManualRetryAttempt 租约超时自动回收历史卡死占位；
+   * 5. 若重试成功同步回写 webhook_deliveries='delivered'，阻止 Outbox 重复投递。
    */
   async retryDeliveryLog(logId) {
     const logEntry =
@@ -733,8 +837,11 @@ export class WebhookDeliveryService {
       throw new NotFoundError(MSG.WEBHOOK.NOT_FOUND);
     }
 
-    const payload = parseStoredRetryPayload(logEntry.payload);
-    const allowLocalhost = shouldAllowLocalhostWebhook(this.env);
+    const rawParsedPayload = parseStoredRetryPayload(logEntry.payload);
+    const payload = sanitizeOutboundWebhookPayload(rawParsedPayload);
+    const allowLocalhost = shouldAllowLocalhostWebhook(this.env, {
+      allowLocalhostForTest: this.allowLocalhostForTest,
+    });
     assertSafeExternalUrl(webhook.url, { allowHttp: true, allowLocalhost });
 
     const originalDeliveryKey = logEntry.delivery_key || null;
@@ -750,6 +857,8 @@ export class WebhookDeliveryService {
         payload,
         deliveryKey: originalDeliveryKey,
         fallbackAttemptNumber: logEntry.attempt_number || 1,
+        leaseMs: this.leaseMs,
+        nowTs: this.now(),
       });
       if (!manualClaim) {
         throw new ConflictError('该投递日志正在并发重试中，请稍后刷新重试');
@@ -757,71 +866,94 @@ export class WebhookDeliveryService {
     }
 
     const attemptNumber = manualClaim?.attemptNumber || Number(logEntry.attempt_number || 1) + 1;
+    const startedAt = this.now();
+    let finalized = false;
+    let fallbackOutcome = {
+      ok: false,
+      statusCode: null,
+      responseText: 'Manual retry failed before completion',
+      durationMs: 0,
+      classification: 'failed',
+      nextRetryAt: null,
+      error: 'Manual retry failed before completion',
+    };
 
-    const postResult = await this._executeHttpPost({
-      url: webhook.url,
-      customHeaders: webhook.headers,
-      eventType,
-      deliveryKey: originalDeliveryKey,
-      payload,
-      secret: webhook.secret,
-      userAgent: 'B1OCK-Index-Webhook/2.0',
-    });
-
-    if (postResult.urlValidationFailed && postResult.urlError) {
-      throw postResult.urlError;
-    }
-
-    if (manualClaim?.logId && typeof this.webhookRepo.completeDeliveryAttempt === 'function') {
-      await this.webhookRepo.completeDeliveryAttempt({
-        logId: manualClaim.logId,
-        statusCode: postResult.statusCode,
-        response: postResult.responseText,
-        durationMs: postResult.durationMs,
-        classification: postResult.classification,
-        nextRetryAt: postResult.nextRetryAt,
-        success: postResult.ok,
+    try {
+      const postResult = await this._executeHttpPost({
+        url: webhook.url,
+        customHeaders: webhook.headers,
+        eventType,
+        deliveryKey: originalDeliveryKey,
+        payload,
+        secret: webhook.secret,
+        userAgent: 'B1OCK-Index-Webhook/2.0',
       });
-    } else if (typeof this.webhookRepo.logAttempt === 'function') {
-      await this.webhookRepo.logAttempt({
-        webhookId: webhook.id,
+
+      if (postResult.urlValidationFailed && postResult.urlError) {
+        fallbackOutcome = {
+          ok: false,
+          statusCode: null,
+          responseText: postResult.responseText || formatSafeErrorMessage(postResult.urlError),
+          durationMs: postResult.durationMs ?? Math.max(this.now() - startedAt, 0),
+          classification: 'failed',
+          nextRetryAt: null,
+          error: postResult.error || formatSafeErrorMessage(postResult.urlError),
+        };
+        throw postResult.urlError;
+      }
+
+      await this._finalizeManualRetryAttempt({
+        manualClaim,
+        webhook,
         eventId,
         eventType,
         payload,
+        deliveryKey: originalDeliveryKey,
+        attemptNumber,
+        outcome: postResult,
+        bestEffort: false,
+      });
+      finalized = true;
+
+      return {
+        webhook,
+        originalLogId: logId,
+        success: postResult.ok,
         statusCode: postResult.statusCode,
-        response: postResult.responseText,
         durationMs: postResult.durationMs,
-        deliveryKey: originalDeliveryKey,
-        attemptNumber,
         classification: postResult.classification,
-        nextRetryAt: postResult.nextRetryAt,
-        success: postResult.ok,
-      });
-    }
-
-    if (typeof this.webhookRepo.syncManualRetryDeliveryState === 'function') {
-      await this.webhookRepo.syncManualRetryDeliveryState({
-        eventId,
-        webhookId: webhook.id,
         deliveryKey: originalDeliveryKey,
         attemptNumber,
-        statusCode: postResult.statusCode,
-        errorMessage: postResult.error,
-        success: postResult.ok,
-        nowTs: this.now(),
-      });
+        error: postResult.error,
+      };
+    } catch (err) {
+      if (!finalized && fallbackOutcome.responseText === 'Manual retry failed before completion') {
+        const safeMessage = formatSafeErrorMessage(err);
+        fallbackOutcome = {
+          ok: false,
+          statusCode: null,
+          responseText: safeMessage,
+          durationMs: Math.max(this.now() - startedAt, 0),
+          classification: 'failed',
+          nextRetryAt: null,
+          error: safeMessage,
+        };
+      }
+      throw err;
+    } finally {
+      if (!finalized && manualClaim?.logId) {
+        await this._finalizeManualRetryAttempt({
+          manualClaim,
+          webhook,
+          eventId,
+          eventType,
+          payload,
+          deliveryKey: originalDeliveryKey,
+          attemptNumber,
+          outcome: fallbackOutcome,
+          bestEffort: true,
+        });
+      }
     }
-
-    return {
-      webhook,
-      originalLogId: logId,
-      success: postResult.ok,
-      statusCode: postResult.statusCode,
-      durationMs: postResult.durationMs,
-      classification: postResult.classification,
-      deliveryKey: originalDeliveryKey,
-      attemptNumber,
-      error: postResult.error,
-    };
   }
 }

@@ -101,7 +101,8 @@ function isRetryableStatus(statusCode) {
 export class WebhookNotificationService {
   constructor(db, deps = {}) {
     this.db = db;
-    this.settingsRepo = deps.settingsRepo || new SettingsRepository(db);
+    this.env = deps.env || null;
+    this.settingsRepo = deps.settingsRepo || new SettingsRepository(db, { env: this.env });
     this.fetch = deps.fetch || globalThis.fetch?.bind(globalThis);
   }
 

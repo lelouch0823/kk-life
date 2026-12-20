@@ -66,10 +66,10 @@ describe('Wave 2A unified identity, multi-store scoped RBAC & session services (
     });
     expect(s2Check.active).toBe(false);
 
-    // 3. 旧环境变量密码彻底失效（无常驻后门）
+    // 3. 旧环境变量密码彻底失效（无常驻后门，统一抛 401 UnauthorizedError）
     await expect(
       authService.authenticateByPassword('rootadmin', 'Bootstrap#2026')
-    ).resolves.toBeNull();
+    ).rejects.toMatchObject({ statusCode: 401 });
 
     // 4. 新 DB 密码正常登录
     const authedWithNewPwd = await authService.authenticateByPassword(

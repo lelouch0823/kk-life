@@ -1,5 +1,11 @@
 import { isRemoteProtectedEnv } from '../../../api/utils/secret-guard.js';
 import { safeWaitUntil } from '../../async/wait-until.js';
+import {
+  LOGIN_LOCKOUT_CONFIG,
+  checkLockout,
+  recordLockoutFailure,
+  clearLockoutFailures,
+} from '../../../services/LoginLockoutService.js';
 
 function getRateLimitKv(env = {}) {
   return env?.RATE_LIMIT_KV || env?.KV || null;
@@ -58,17 +64,6 @@ const SYNC_INTERVAL_MS = 10_000;
 const KV_READ_LEASE_MS = 2_000;
 const MAX_MEMORY_ENTRIES = 5000;
 const MIN_KV_EXPIRATION_TTL_SECONDS = 60;
-
-async function runWithExecutionCtxWaitUntil(executionCtx, promise, label = 'login-lockout') {
-  const guarded = Promise.resolve(promise).catch((err) => {
-    console.error(`[${label}] background write error:`, err?.message || err);
-  });
-  if (executionCtx && typeof executionCtx.waitUntil === 'function') {
-    safeWaitUntil(executionCtx, guarded, label);
-    return;
-  }
-  await guarded;
-}
 
 /**
  * 仅清理已过期的窗口条目（严格 `now >= entry.windowEndAt`），绝不误删仍在活跃窗口内的限流计数。
@@ -236,291 +231,71 @@ export function rateLimit(options = {}) {
     });
 }
 
-/**
- * 登录防爆破锁定配置
- * 规则：5 次失败后锁定 15 分钟，基于 IP + 归一化用户名组合
- */
-export const LOGIN_LOCKOUT_CONFIG = {
-  maxAttempts: 5,
-  lockoutDuration: 15 * 60, // 秒
-  windowDuration: 15 * 60, // 秒
-};
+export { LOGIN_LOCKOUT_CONFIG };
 
-function normalizeLockoutUsername(username) {
-  return String(username || '')
-    .trim()
-    .toLowerCase();
+function isOptionsBag(candidate) {
+  return Boolean(
+    candidate &&
+      typeof candidate === 'object' &&
+      typeof candidate.waitUntil !== 'function' &&
+      ('db' in candidate || 'kv' in candidate || 'env' in candidate || 'now' in candidate)
+  );
 }
 
-function buildLockoutKey(ip, username) {
-  return `login_lockout:${ip}:${normalizeLockoutUsername(username) || 'unknown'}`;
-}
+function buildLegacyLockoutParams(kvOrEnv, ip, identifier, executionCtxOrOptions = null, options = {}) {
+  if (
+    kvOrEnv &&
+    typeof kvOrEnv === 'object' &&
+    ip === undefined &&
+    identifier === undefined &&
+    ('identifier' in kvOrEnv || 'ip' in kvOrEnv)
+  ) {
+    return kvOrEnv;
+  }
 
-function isMissingLoginLockoutsTableError(err) {
-  const msg = String(err?.message || err || '');
-  return /no such table:\s*login_lockouts|unexpected sql/i.test(msg);
-}
+  let executionCtx = executionCtxOrOptions;
+  let opts = options;
+  if (isOptionsBag(executionCtxOrOptions) && (!options || Object.keys(options).length === 0)) {
+    opts = executionCtxOrOptions;
+    executionCtx = null;
+  }
 
-/**
- * 从调用参数中解析 D1 数据库与 KV 实例：
- * - 支持直接传 `kv`（向后兼容旧单测）
- * - 支持直接传 `env`（自动提取 `env.DB` 与 `env.RATE_LIMIT_KV || env.KV`）
- * - 支持显式 `options.db`（D1 原子锁定优先）
- */
-function resolveLockoutStores(kvOrEnv, options = {}) {
-  let db = options?.db || null;
-  let kv = null;
+  let env = opts?.env || null;
+  let db = opts?.db || null;
+  let kv = opts?.kv || null;
 
   if (kvOrEnv && typeof kvOrEnv === 'object') {
     if (typeof kvOrEnv.prepare === 'function' && typeof kvOrEnv.get !== 'function') {
       db = db || kvOrEnv;
     } else if ('DB' in kvOrEnv || 'KV' in kvOrEnv || 'RATE_LIMIT_KV' in kvOrEnv) {
-      db = db || kvOrEnv.DB || null;
-      kv = getRateLimitKv(kvOrEnv);
+      env = env || kvOrEnv;
     } else if (typeof kvOrEnv.get === 'function') {
-      kv = kvOrEnv;
+      kv = kv || kvOrEnv;
     }
   }
 
-  return {
-    db: db && typeof db.prepare === 'function' ? db : null,
-    kv: kv && typeof kv.get === 'function' ? kv : null,
-  };
+  return { env, db, kv, ip, identifier, executionCtx, now: opts?.now };
 }
 
 /**
- * 检查登录是否被锁定（优先 D1 `login_lockouts` 强一致读，无 DB 或缺表时回退 KV）
+ * @deprecated 请直接使用 `functions/services/LoginLockoutService.js` 的强对象参数 API `checkLockout({ env, ip, identifier })`
  */
 export async function checkLoginLockout(kvOrEnv, ip, username, options = {}) {
-  const { db, kv } = resolveLockoutStores(kvOrEnv, options);
-  const key = buildLockoutKey(ip, username);
-  const now = Date.now();
-
-  if (db) {
-    try {
-      const row = await db
-        .prepare(
-          'SELECT attempts, window_expires_at, locked_until FROM login_lockouts WHERE lock_key = ? LIMIT 1'
-        )
-        .bind(key)
-        .first();
-
-      if (!row) {
-        return { locked: false, remaining: LOGIN_LOCKOUT_CONFIG.maxAttempts, retryAfter: 0 };
-      }
-
-      const lockedUntil = Number(row.locked_until || 0);
-      const windowExpiresAt = Number(row.window_expires_at || 0);
-      const attempts = Number(row.attempts || 0);
-
-      if (lockedUntil > now) {
-        return {
-          locked: true,
-          remaining: 0,
-          retryAfter: Math.max(1, Math.ceil((lockedUntil - now) / 1000)),
-        };
-      }
-
-      if ((lockedUntil > 0 && now >= lockedUntil) || (windowExpiresAt > 0 && now >= windowExpiresAt)) {
-        return { locked: false, remaining: LOGIN_LOCKOUT_CONFIG.maxAttempts, retryAfter: 0 };
-      }
-
-      return {
-        locked: false,
-        remaining: Math.max(0, LOGIN_LOCKOUT_CONFIG.maxAttempts - attempts),
-        retryAfter: 0,
-      };
-    } catch (err) {
-      if (!isMissingLoginLockoutsTableError(err) || !kv) {
-        console.error('[LoginLockout] D1 check error:', err?.message || err);
-        if (!kv) return { locked: false, unavailable: true, remaining: 0, retryAfter: 0 };
-      }
-    }
-  }
-
-  if (!kv) return { locked: false, unavailable: true, remaining: 0, retryAfter: 0 };
-
-  try {
-    const data = await kv.get(key, { type: 'json' });
-    if (!data) {
-      return { locked: false, remaining: LOGIN_LOCKOUT_CONFIG.maxAttempts, retryAfter: 0 };
-    }
-
-    const { attempts, lockedUntil } = data;
-    if (lockedUntil && now < lockedUntil) {
-      const retryAfter = Math.ceil((lockedUntil - now) / 1000);
-      return { locked: true, remaining: 0, retryAfter };
-    }
-    if (lockedUntil && now >= lockedUntil) {
-      return { locked: false, remaining: LOGIN_LOCKOUT_CONFIG.maxAttempts, retryAfter: 0 };
-    }
-
-    const remaining = Math.max(0, LOGIN_LOCKOUT_CONFIG.maxAttempts - attempts);
-    return { locked: false, remaining, retryAfter: 0 };
-  } catch (err) {
-    console.error('[LoginLockout] Check error:', err?.message || err);
-    return { locked: false, unavailable: true, remaining: 0, retryAfter: 0 };
-  }
+  return checkLockout(buildLegacyLockoutParams(kvOrEnv, ip, username, null, options));
 }
 
 /**
- * 原子记录登录失败（CORE-08）：
- * 优先走 D1 `login_lockouts` 单条原子 `INSERT ... ON CONFLICT DO UPDATE ... RETURNING`，
- * 彻底消除 Cloudflare KV 最终一致并发 TOCTOU 爆破绕过。
+ * @deprecated 请直接使用 `functions/services/LoginLockoutService.js` 的强对象参数 API `recordLockoutFailure({ env, ip, identifier, executionCtx })`
  */
 export async function recordLoginFailure(kvOrEnv, ip, username, executionCtx = null, options = {}) {
-  const { db, kv } = resolveLockoutStores(kvOrEnv, options);
-  const key = buildLockoutKey(ip, username);
-  const now = Date.now();
-  const windowMs = LOGIN_LOCKOUT_CONFIG.windowDuration * 1000;
-  const lockoutMs = LOGIN_LOCKOUT_CONFIG.lockoutDuration * 1000;
-  const maxAttempts = LOGIN_LOCKOUT_CONFIG.maxAttempts;
-
-  if (db) {
-    const nextWindowExpiresAt = now + windowMs;
-    const nextLockedUntil = now + lockoutMs;
-    try {
-      const row = await db
-        .prepare(
-          `INSERT INTO login_lockouts (lock_key, attempts, window_expires_at, locked_until, updated_at)
-           VALUES (?, 1, ?, ?, ?)
-           ON CONFLICT(lock_key) DO UPDATE SET
-             attempts = CASE
-               WHEN login_lockouts.locked_until > ? THEN login_lockouts.attempts
-               WHEN login_lockouts.locked_until > 0 AND login_lockouts.locked_until <= ? THEN 1
-               WHEN login_lockouts.window_expires_at <= ? THEN 1
-               ELSE login_lockouts.attempts + 1
-             END,
-             window_expires_at = CASE
-               WHEN login_lockouts.locked_until > ? THEN login_lockouts.window_expires_at
-               WHEN (login_lockouts.locked_until > 0 AND login_lockouts.locked_until <= ?)
-                 OR login_lockouts.window_expires_at <= ? THEN ?
-               ELSE login_lockouts.window_expires_at
-             END,
-             locked_until = CASE
-               WHEN login_lockouts.locked_until > ? THEN login_lockouts.locked_until
-               WHEN (CASE
-                       WHEN login_lockouts.locked_until > 0 AND login_lockouts.locked_until <= ? THEN 1
-                       WHEN login_lockouts.window_expires_at <= ? THEN 1
-                       ELSE login_lockouts.attempts + 1
-                     END) >= ? THEN ?
-               ELSE 0
-             END,
-             updated_at = ?
-           RETURNING attempts, locked_until`
-        )
-        .bind(
-          key,
-          nextWindowExpiresAt,
-          maxAttempts <= 1 ? nextLockedUntil : 0,
-          now,
-          now,
-          now,
-          now,
-          now,
-          now,
-          now,
-          nextWindowExpiresAt,
-          now,
-          now,
-          now,
-          maxAttempts,
-          nextLockedUntil,
-          now
-        )
-        .first();
-
-      const attempts = Number(row?.attempts || 1);
-      const lockedUntil = Number(row?.locked_until || 0);
-      if (lockedUntil > now) {
-        return {
-          locked: true,
-          remaining: 0,
-          retryAfter: Math.max(1, Math.ceil((lockedUntil - now) / 1000)),
-        };
-      }
-      return {
-        locked: false,
-        remaining: Math.max(0, maxAttempts - attempts),
-        retryAfter: 0,
-      };
-    } catch (err) {
-      if (!isMissingLoginLockoutsTableError(err) || !kv) {
-        console.error('[LoginLockout] D1 record error:', err?.message || err);
-        if (!kv) return { locked: false, unavailable: true, remaining: 0, retryAfter: 0 };
-      }
-    }
-  }
-
-  if (!kv) return { locked: false, unavailable: true, remaining: 0, retryAfter: 0 };
-
-  try {
-    const data = await kv.get(key, { type: 'json' });
-    let attempts = 1;
-    let lockedUntil = null;
-
-    if (data) {
-      if (data.lockedUntil && now >= data.lockedUntil) {
-        attempts = 1;
-      } else {
-        attempts = (data.attempts || 0) + 1;
-      }
-    }
-
-    if (attempts >= maxAttempts) {
-      lockedUntil = now + lockoutMs;
-    }
-
-    const newData = { attempts, lockedUntil, lastAttempt: now };
-    const savePromise = kv.put(key, JSON.stringify(newData), {
-      expirationTtl: LOGIN_LOCKOUT_CONFIG.windowDuration + 60,
-    });
-    await runWithExecutionCtxWaitUntil(executionCtx, savePromise, 'login-lockout');
-
-    if (lockedUntil) {
-      return {
-        locked: true,
-        remaining: 0,
-        retryAfter: LOGIN_LOCKOUT_CONFIG.lockoutDuration,
-      };
-    }
-
-    return {
-      locked: false,
-      remaining: Math.max(0, maxAttempts - attempts),
-      retryAfter: 0,
-    };
-  } catch (err) {
-    console.error('[LoginLockout] Record error:', err?.message || err);
-    return { locked: false, unavailable: true, remaining: 0, retryAfter: 0 };
-  }
+  return recordLockoutFailure(buildLegacyLockoutParams(kvOrEnv, ip, username, executionCtx, options));
 }
 
 /**
- * 清除登录失败记录（登录成功时调用）
+ * @deprecated 请直接使用 `functions/services/LoginLockoutService.js` 的强对象参数 API `clearLockoutFailures({ env, ip, identifier, executionCtx })`
  */
 export async function clearLoginFailures(kvOrEnv, ip, username, executionCtx = null, options = {}) {
-  const { db, kv } = resolveLockoutStores(kvOrEnv, options);
-  const key = buildLockoutKey(ip, username);
-
-  if (db) {
-    try {
-      await db.prepare('DELETE FROM login_lockouts WHERE lock_key = ?').bind(key).run();
-    } catch (err) {
-      if (!isMissingLoginLockoutsTableError(err)) {
-        console.error('[LoginLockout] D1 clear error:', err?.message || err);
-      }
-    }
-  }
-
-  if (kv) {
-    try {
-      const deletePromise = kv.delete(key);
-      await runWithExecutionCtxWaitUntil(executionCtx, deletePromise, 'login-lockout-clear');
-    } catch (err) {
-      console.error('[LoginLockout] Clear error:', err?.message || err);
-    }
-  }
+  return clearLockoutFailures(buildLegacyLockoutParams(kvOrEnv, ip, username, executionCtx, options));
 }
 
 /**

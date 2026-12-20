@@ -10,11 +10,21 @@ import {
 } from '../../../../ai/config-schema.js';
 import { invalidateAIConfigCache } from '../../../../ai/config-manager.js';
 import { requirePermission } from '../../middleware/auth.js';
+import { assertActorIsOwner } from '../../_shared/owner-guard.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { assertSafeExternalUrl } from '../../_shared/url-security.js';
 import { safeExternalFetch, cancelResponseBodySafely } from '../../../../lib/net/safe-fetch.js';
 import { isSensitiveKey, redactSensitiveText } from '../../../../api/utils/sanitize.js';
+import {
+  AI_API_URL_KEY,
+  AI_API_KEY_KEY,
+  MASKED_AI_SECRET_PLACEHOLDER,
+  normalizeAiApiUrl,
+  extractAiApiOrigin,
+  resolveOriginBoundAiCredentials,
+  hasAiApiOriginChanged,
+} from '../../../../services/_shared/ai-origin-credential.js';
 import {
   SettingKeyParamSchema,
   BatchSettingsSchema,
@@ -60,7 +70,8 @@ export const auditRouteDeclarations = declareAuditRoutes([
 ]);
 app.use('*', requirePermission('admin:full'));
 
-const MASKED_SECRET_PLACEHOLDER = '********';
+const MASKED_SECRET_PLACEHOLDER = MASKED_AI_SECRET_PLACEHOLDER;
+const OWNER_ONLY_SETTING_KEYS = new Set([AI_API_URL_KEY, AI_API_KEY_KEY]);
 const EXTERNAL_URL_SETTING_KEY_PATTERN = /(?:^|_)(?:url|endpoint|webhook)$/i;
 
 function isSensitiveSettingKey(key) {
@@ -132,13 +143,21 @@ function sanitizeGroupedSettings(grouped) {
 }
 
 function extractSafeOrigin(rawUrl) {
-  const normalized = normalizeApiBaseUrl(rawUrl);
-  if (!normalized) return null;
+  return extractAiApiOrigin(rawUrl);
+}
+
+async function readCurrentDbAiSettings(repo) {
   try {
-    return new URL(normalized).origin;
+    if (typeof repo.getByCategory === 'function') {
+      return (await repo.getByCategory('ai')) || {};
+    }
+    if (typeof repo.getAllGrouped === 'function') {
+      return (await repo.getAllGrouped())?.ai || {};
+    }
   } catch {
-    return null;
+    // 忽略测试桩缺表/缺方法
   }
+  return {};
 }
 
 async function resolveEffectiveAiApiKey(c, submittedApiKey, submittedApiUrl) {
@@ -147,37 +166,35 @@ async function resolveEffectiveAiApiKey(c, submittedApiKey, submittedApiUrl) {
     return { apiKey: trimmed, usedStoredSecret: false };
   }
   if (trimmed === MASKED_SECRET_PLACEHOLDER) {
-    let storedKey = '';
-    let storedApiUrl = null;
-    try {
-      const repo = new SettingsRepository(c.env.DB, { env: c.env });
-      const aiSettings =
-        typeof repo.getByCategory === 'function'
-          ? await repo.getByCategory('ai')
-          : (await repo.getAllGrouped())?.ai || {};
-      storedKey = String(aiSettings?.AI_API_KEY || '').trim();
-      storedApiUrl = normalizeApiBaseUrl(aiSettings?.AI_API_URL);
-    } catch {
-      // 回退到环境变量
-    }
+    const repo = new SettingsRepository(c.env.DB, { env: c.env });
+    const aiSettings = await readCurrentDbAiSettings(repo);
 
-    const effectiveKey = storedKey || String(c.env?.AI_API_KEY || '').trim();
-    if (!effectiveKey) {
+    // 统一经 Origin-Bound Credential 解析：DB 异源覆写 AI_API_URL 时绝不隐式回退宿主 env.AI_API_KEY
+    const bound = resolveOriginBoundAiCredentials({
+      dbApiUrl: aiSettings?.AI_API_URL,
+      dbApiKey: aiSettings?.AI_API_KEY,
+      envApiUrl: c.env?.AI_API_URL,
+      envApiKey: c.env?.AI_API_KEY,
+    });
+
+    if (!bound.apiKey) {
+      if (bound.blockedEnvFallback) {
+        throw new BadRequestError(
+          '当前 AI 服务地址已变更源站且未配置对应密钥，不能复用脱敏占位符，请重新填写完整的 AI_API_KEY'
+        );
+      }
       return { apiKey: '', usedStoredSecret: false };
     }
 
-    // H-02：复用已持久化/环境变量中的脱敏密钥时，必须强制校验提交的 apiUrl 与已保存 AI_API_URL 同源，
-    // 阻断通过提交 "********" + 外部域名将服务端明文 AI_API_KEY 外发窃取的攻击路径。
-    const configuredApiUrl = storedApiUrl || normalizeApiBaseUrl(c.env?.AI_API_URL);
-    const configuredOrigin = extractSafeOrigin(configuredApiUrl);
+    // H-02：复用已持久化/环境变量中的脱敏密钥时，必须强制校验提交的 apiUrl 与凭据绑定源站严格同源
     const submittedOrigin = extractSafeOrigin(submittedApiUrl);
-    if (!configuredOrigin || !submittedOrigin || submittedOrigin !== configuredOrigin) {
+    if (!bound.boundOrigin || !submittedOrigin || submittedOrigin !== bound.boundOrigin) {
       throw new BadRequestError(
         '修改 AI 服务地址后不能复用脱敏密钥占位符，请重新填写完整的 AI_API_KEY'
       );
     }
 
-    return { apiKey: effectiveKey, usedStoredSecret: true };
+    return { apiKey: bound.apiKey, usedStoredSecret: true };
   }
   return { apiKey: '', usedStoredSecret: false };
 }
@@ -187,13 +204,7 @@ function setSettingsNoStoreHeaders(c) {
   c.header('Vary', 'Authorization, Cookie');
 }
 
-const normalizeApiBaseUrl = (rawUrl = '') => {
-  const trimmed = String(rawUrl || '')
-    .trim()
-    .replace(/\/+$/, '');
-  if (!trimmed) return null;
-  return trimmed;
-};
+const normalizeApiBaseUrl = normalizeAiApiUrl;
 
 const ensureRequiredAiConfig = ({ apiUrl, apiKey }) => {
   if (!apiUrl) throw new BadRequestError('AI_API_URL is required');
@@ -281,11 +292,28 @@ app.post('/batch', zValidator('json', BatchSettingsSchema), async (c) => {
 
   const effectiveSettings = [];
   let touchedAiCategory = false;
+  let mutatesOwnerOnlyAiSetting = false;
+  let submittedAiApiUrlItem = null;
+  let submittedMaskedAiKeyPlaceholder = false;
+  let submittedPlaintextAiKey = false;
+
   for (const item of settings) {
     assertSafeExternalUrlSettingIfApplicable(item.key, item.value);
+    if (item.key === AI_API_URL_KEY) {
+      submittedAiApiUrlItem = item;
+    }
     if (isSensitiveSettingKey(item.key) && String(item.value || '').trim() === MASKED_SECRET_PLACEHOLDER) {
+      if (item.key === AI_API_KEY_KEY) {
+        submittedMaskedAiKeyPlaceholder = true;
+      }
       // 前端未修改脱敏占位符时跳过覆写，保留已持久化的真实密钥
       continue;
+    }
+    if (item.key === AI_API_KEY_KEY && String(item.value || '').trim()) {
+      submittedPlaintextAiKey = true;
+    }
+    if (OWNER_ONLY_SETTING_KEYS.has(item.key)) {
+      mutatesOwnerOnlyAiSetting = true;
     }
     const aiNormalized = validateAndNormalizeAiSetting(item.key, item.value, item.category);
     if (aiNormalized.isAiSetting || String(item.category || '').trim() === 'ai') {
@@ -297,7 +325,32 @@ app.post('/batch', zValidator('json', BatchSettingsSchema), async (c) => {
     });
   }
 
+  // 高敏变更守卫：修改 AI_API_URL / AI_API_KEY 仅限系统主理人（Owner）
+  if (mutatesOwnerOnlyAiSetting) {
+    await assertActorIsOwner(
+      c.env,
+      c.get('user'),
+      '仅系统主理人可修改 AI 服务地址（AI_API_URL）或密钥（AI_API_KEY）'
+    );
+  }
+
   const repo = new SettingsRepository(c.env.DB, { env: c.env });
+
+  // 源站变更同批重填凭证守卫：修改 AI_API_URL 跨源站时禁止复用 "********" 占位符
+  if (submittedAiApiUrlItem && submittedMaskedAiKeyPlaceholder && !submittedPlaintextAiKey) {
+    const currentAiSettings = await readCurrentDbAiSettings(repo);
+    const originChanged = hasAiApiOriginChanged({
+      previousDbApiUrl: currentAiSettings?.AI_API_URL,
+      envApiUrl: c.env?.AI_API_URL,
+      nextApiUrl: submittedAiApiUrlItem.value,
+    });
+    if (originChanged) {
+      throw new BadRequestError(
+        '修改 AI 服务地址源站时必须重新填写新的 AI_API_KEY，不能复用脱敏密钥占位符'
+      );
+    }
+  }
+
   const count = effectiveSettings.length > 0 ? await repo.batchUpsert(effectiveSettings) : 0;
   if (count > 0) {
     if (touchedAiCategory) {
@@ -336,6 +389,13 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
   let effectiveCategory = category;
   let touchedAiCategory = String(category || '').trim() === 'ai';
   if (!isUnchangedPlaceholder) {
+    if (OWNER_ONLY_SETTING_KEYS.has(key)) {
+      await assertActorIsOwner(
+        c.env,
+        c.get('user'),
+        '仅系统主理人可修改 AI 服务地址（AI_API_URL）或密钥（AI_API_KEY）'
+      );
+    }
     const aiNormalized = validateAndNormalizeAiSetting(key, value, category);
     effectiveCategory = aiNormalized.category;
     if (aiNormalized.isAiSetting) {

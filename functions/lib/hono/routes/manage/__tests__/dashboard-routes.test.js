@@ -180,4 +180,44 @@ describe('manage dashboard routes', () => {
     expect(body.data.procurement).toBeDefined();
     expect(body.data.receivables.totalOutstanding).toBe(3200);
   });
+
+  it('prunes global receivables for composite buyer(global)+store_manager(storeA) with direct stats:read', async () => {
+    mocks.projectionGet.mockResolvedValueOnce({
+      payload: {
+        data: {
+          todayCount: 6,
+          inventory: { summary: { totalSkus: 10, totalInventoryValue: 10000 } },
+          procurement: { stats: { draft_count: 2 }, activeOrders: [] },
+          receivables: { totalOutstanding: 9999, topDebtors: [] },
+          recentFiles: [{ id: 'f-1' }],
+        },
+      },
+    });
+
+    const compositeUser = {
+      id: 'buyer-sm-dash',
+      name: 'BuyerSM',
+      role: 'buyer',
+      type: 'user',
+      assignments: [
+        { role: 'buyer', scope_type: 'global', scope_id: '*' },
+        { role: 'store_manager', scope_type: 'store', scope_id: 'store-A' },
+      ],
+      permissions: ['stats:read'],
+    };
+    const app = createApp(compositeUser, { mode: 'global', storeIds: null, canViewCost: true });
+    const res = await app.request(
+      'http://localhost/api/manage/dashboard/overview',
+      { method: 'GET' },
+      { DB: {} }
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.inventory).toBeDefined();
+    expect(body.data.procurement).toBeDefined();
+    expect(body.data.recentFiles).toEqual([{ id: 'f-1' }]);
+    // orders:manage 仅绑定在 store-A，严禁向全局仪表盘泄露全网应收账款
+    expect(body.data.receivables).toBeUndefined();
+  });
 });

@@ -171,12 +171,143 @@ describe('ErpSyncService safety & INV-05 guarantees', () => {
       action: 'delete',
     });
     const timestamp = String(Math.floor(fixedNow / 1000));
-    const signature = `sha256=${await service._computeHmacHex(rawBody, 'real-webhook-secret')}`;
+    const signature = `sha256=${await service._computeHmacHex(`${timestamp}.${rawBody}`, 'real-webhook-secret')}`;
 
     const webhookResult = await service.handleWebhook('conn-1', rawBody, signature, { timestamp });
     expect(webhookResult).toEqual({ success: true });
     expect(erpRepo.getConnectionByIdWithSecrets).toHaveBeenCalledWith('conn-1');
     expect(erpRepo.getConnectionById).not.toHaveBeenCalled();
+  });
+
+  it('rejects untimestamped legacy HMAC(body) signatures by default and only allows opt-in before sunset', async () => {
+    const fixedNow = 1710000000000;
+    const rawBody = JSON.stringify({
+      entity_type: 'product',
+      entity_id: 'erp-product-legacy',
+      action: 'delete',
+    });
+    const ts = String(Math.floor(fixedNow / 1000));
+
+    // 1. 默认连接未开启兼容标志 -> 拒绝未绑定时间戳的 HMAC(rawBody)（阻断任意替换时间戳重放攻击）
+    const defaultRepo = {
+      getConnectionByIdWithSecrets: vi.fn(async () => ({
+        id: 'conn-strict',
+        enabled: true,
+        config: { webhook_secret: 'secret-1' },
+      })),
+      createSyncLog: vi.fn(),
+      getMappingByErpId: vi.fn(async () => null),
+      updateSyncLog: vi.fn(),
+    };
+    const strictService = new ErpSyncService({ erpRepo: defaultRepo, now: () => fixedNow });
+    const legacySig = `sha256=${await strictService._computeHmacHex(rawBody, 'secret-1')}`;
+
+    await expect(
+      strictService.handleWebhook('conn-strict', rawBody, legacySig, { timestamp: ts })
+    ).rejects.toMatchObject({ statusCode: 401, code: 'WEBHOOK_SIGNATURE_INVALID' });
+    expect(defaultRepo.createSyncLog).not.toHaveBeenCalled();
+
+    // 2. 显式配置 allow_legacy_webhook_signature=true 且未超日落期 -> 允许兼容
+    const optInRepo = {
+      getConnectionByIdWithSecrets: vi.fn(async () => ({
+        id: 'conn-optin',
+        enabled: true,
+        config: {
+          webhook_secret: 'secret-1',
+          allow_legacy_webhook_signature: true,
+          legacy_webhook_signature_until: fixedNow + 60_000,
+        },
+      })),
+      createSyncLog: vi.fn(async () => 'log-optin'),
+      getMappingByErpId: vi.fn(async () => null),
+      updateSyncLog: vi.fn(),
+    };
+    const optInService = new ErpSyncService({ erpRepo: optInRepo, now: () => fixedNow });
+    await expect(
+      optInService.handleWebhook('conn-optin', rawBody, legacySig, { timestamp: ts })
+    ).resolves.toEqual({ success: true });
+
+    // 3. 超过日落截止时间 -> 自动失效拒收 401
+    const expiredService = new ErpSyncService({
+      erpRepo: optInRepo,
+      now: () => fixedNow + 120_000,
+    });
+    const freshTs = String(Math.floor((fixedNow + 120_000) / 1000));
+    await expect(
+      expiredService.handleWebhook('conn-optin', rawBody, legacySig, { timestamp: freshTs })
+    ).rejects.toMatchObject({ statusCode: 401, code: 'WEBHOOK_SIGNATURE_INVALID' });
+  });
+
+  it('rejects unimplemented 501 reverse actions Fail-Closed before writing erp_webhook_events or erp_sync_logs, and keeps dedupe key on terminal 4xx errors', async () => {
+    const fixedNow = 1710000000000;
+    const dedupeEvents = new Map();
+    const dbPrepare = vi.fn((sql) => {
+      const stmt = {
+        params: [],
+        bind: vi.fn((...params) => {
+          stmt.params = params;
+          return stmt;
+        }),
+        run: vi.fn(async () => {
+          if (sql.includes('INSERT OR IGNORE INTO erp_webhook_events')) {
+            const [id, connectionId, eventKey] = stmt.params;
+            const composite = `${connectionId}:${eventKey}`;
+            if (dedupeEvents.has(composite)) return { meta: { changes: 0 } };
+            dedupeEvents.set(composite, id);
+            return { meta: { changes: 1 } };
+          }
+          if (sql.includes('DELETE FROM erp_webhook_events WHERE id = ?')) {
+            const [id] = stmt.params;
+            for (const [key, storedId] of dedupeEvents.entries()) {
+              if (storedId === id) dedupeEvents.delete(key);
+            }
+            return { meta: { changes: 1 } };
+          }
+          return { meta: { changes: 1 } };
+        }),
+      };
+      return stmt;
+    });
+    const erpRepo = {
+      getConnectionByIdWithSecrets: vi.fn(async () => ({
+        id: 'conn-1',
+        enabled: true,
+        config: { webhook_secret: 'secret-1' },
+      })),
+      createSyncLog: vi.fn(async () => 'log-1'),
+      getMappingByErpId: vi.fn(async () => null),
+      updateSyncLog: vi.fn(async () => undefined),
+    };
+
+    const service = new ErpSyncService({ db: { prepare: dbPrepare }, erpRepo, now: () => fixedNow });
+    const rawBody = JSON.stringify({
+      event_id: 'evt-501-create',
+      entity_type: 'product',
+      entity_id: 'erp-new-1',
+      action: 'update',
+      data: { name: 'New' },
+    });
+    const ts = String(Math.floor(fixedNow / 1000));
+    const sig = `sha256=${await service._computeHmacHex(`${ts}.${rawBody}`, 'secret-1')}`;
+
+    // 未开放反向写：501 Fail-Closed，严禁写入 erp_webhook_events 与 erp_sync_logs
+    await expect(
+      service.handleWebhook('conn-1', rawBody, sig, { timestamp: ts })
+    ).rejects.toMatchObject({ statusCode: 501, code: 'ERP_WEBHOOK_WRITE_NOT_IMPLEMENTED' });
+    expect(dedupeEvents.size).toBe(0);
+    expect(erpRepo.createSyncLog).not.toHaveBeenCalled();
+
+    // 若反向写已实现但抛出终态 400 错误：必须保留去重键（绝不删除），再次提交直接返回 duplicate: true
+    service._createLocalEntity = vi.fn(async () => {
+      throw new AppError('非法字段', 400, 'BAD_REQUEST');
+    });
+    await expect(
+      service.handleWebhook('conn-1', rawBody, sig, { timestamp: ts })
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(dedupeEvents.size).toBe(1);
+
+    const replay = await service.handleWebhook('conn-1', rawBody, sig, { timestamp: ts });
+    expect(replay).toEqual({ duplicate: true, event_key: 'evt-501-create' });
   });
 
   it('pushes bounded cursor batches (<= 20) and returns nextCursor/hasMore while forwarding { erpId }', async () => {

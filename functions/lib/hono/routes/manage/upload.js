@@ -12,6 +12,7 @@ import { assertOrderInRequestScope } from './orders/authz-helpers.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishDomainEventsAndPoll } from '../../_shared/domain-outbox.js';
+import { toSafeEventActor } from '../../../../services/_shared/event-payload-sanitizer.js';
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -121,7 +122,7 @@ app.post('/', requirePermission('files:write'), async (c) => {
       `INSERT OR IGNORE INTO space_files (id, space_id, file_id, sort_order, added_at)
        SELECT ?, ?, f.id, COALESCE((SELECT MAX(sort_order) FROM space_files WHERE space_id = ?), -1) + 1, ?
        FROM files f
-       WHERE f.id = ? AND (f.is_deleted IS NULL OR f.is_deleted = 0)`
+       WHERE f.id = ? AND f.is_deleted = 0`
     ).bind(spaceFileId, spaceId, spaceId, nowMs, uploadedFileId);
     const touchSpaceStmt = env.DB.prepare('UPDATE spaces SET updated_at = ? WHERE id = ?').bind(
       nowMs,
@@ -165,7 +166,7 @@ app.post('/', requirePermission('files:write'), async (c) => {
             url: getFileUrl(storageKey),
             uploader: user.name || user.username || user.id,
           },
-          user,
+          user: toSafeEventActor(user),
         },
       },
     ];

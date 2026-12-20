@@ -2,6 +2,10 @@ import { Hono } from 'hono';
 import { withCache } from '../../middleware/cache.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { evaluateUserPermission } from '../../../authz/index.js';
+import {
+  resolveStatsSubdomainAccess,
+  projectDashboardOverviewPayload,
+} from '../../_shared/stats-domain-projection.js';
 import { SystemStatsProjectionRepository } from '../../../../repositories/SystemStatsProjectionRepository.js';
 import {
   STATS_PROJECTION_SCOPES,
@@ -33,69 +37,6 @@ async function loadDashboardProjection(db) {
     STATS_PROJECTION_SCOPES.DASHBOARD_OVERVIEW
   );
   return refreshedProjection?.payload || { data: null };
-}
-
-async function resolveDashboardPermissions(c, user) {
-  if (!user) {
-    return {
-      canManageProducts: false,
-      canManageOrders: false,
-      canReadFiles: false,
-      canReadSpaces: false,
-    };
-  }
-  const path = c.req.path;
-  const method = c.req.method;
-  const [canManageProducts, canManageOrders, canReadFiles, canReadSpaces] = await Promise.all([
-    evaluateUserPermission({ user, permission: 'products:manage', path, method }),
-    evaluateUserPermission({ user, permission: 'orders:manage', path, method }),
-    evaluateUserPermission({ user, permission: 'files:read', path, method }),
-    evaluateUserPermission({ user, permission: 'spaces:read', path, method }),
-  ]);
-  return { canManageProducts, canManageOrders, canReadFiles, canReadSpaces };
-}
-
-function sanitizeDashboardPayload(payload, { canViewCost, permissions }) {
-  if (!payload || typeof payload !== 'object') return payload;
-  const clone = { ...payload };
-  if (!clone.data || typeof clone.data !== 'object') {
-    return clone;
-  }
-
-  const safeData = { ...clone.data };
-
-  if (!canViewCost) {
-    delete safeData.profit;
-    if (safeData.inventory && typeof safeData.inventory === 'object') {
-      const nextInventory = { ...safeData.inventory };
-      if (nextInventory.summary && typeof nextInventory.summary === 'object') {
-        const { totalInventoryValue: _omitValue, ...safeSummary } = nextInventory.summary;
-        nextInventory.summary = safeSummary;
-      }
-      safeData.inventory = nextInventory;
-    }
-  }
-
-  if (!permissions.canManageProducts) {
-    delete safeData.inventory;
-    delete safeData.procurement;
-  }
-
-  if (!permissions.canManageOrders) {
-    delete safeData.receivables;
-  }
-
-  if (!permissions.canReadFiles) {
-    delete safeData.recentFiles;
-  }
-
-  if (!permissions.canReadSpaces && !permissions.canReadFiles) {
-    delete safeData.recentShares;
-    delete safeData.activeSharesCount;
-  }
-
-  clone.data = safeData;
-  return clone;
 }
 
 /**
@@ -156,7 +97,11 @@ app.get('/overview', withCache(20), async (c) => {
   }
 
   const user = c.get('user');
-  const permissions = await resolveDashboardPermissions(c, user);
+  const access = await resolveStatsSubdomainAccess(user, {
+    evaluatePermission: evaluateUserPermission,
+    path: c.req.path,
+    method: c.req.method,
+  });
 
   if (scope.mode === 'stores') {
     const todayStart = getChinaDayStart();
@@ -177,7 +122,7 @@ app.get('/overview', withCache(20), async (c) => {
         limit: 10,
       }),
       loadScopedStoreBreakdown(c.env.DB, scope.storeIds, todayStart, weekStart),
-      permissions.canManageOrders
+      access.canManageOrders
         ? Promise.all([
             paymentRepo.getReceivablesSummary({ storeIds: scope.storeIds }),
             paymentRepo.getTopDebtors(5, { storeIds: scope.storeIds }),
@@ -201,9 +146,9 @@ app.get('/overview', withCache(20), async (c) => {
   }
 
   const projection = await loadDashboardProjection(c.env.DB);
-  const sanitized = sanitizeDashboardPayload(projection, {
-    canViewCost: scope.canViewCost,
-    permissions,
+  const sanitized = projectDashboardOverviewPayload(projection, {
+    canViewCost: Boolean(scope.canViewCost && access.canViewCost),
+    access,
   });
   return c.json({
     success: true,

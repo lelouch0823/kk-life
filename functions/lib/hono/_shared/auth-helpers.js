@@ -17,18 +17,18 @@ import {
   MSG,
   hashPassword,
   verifyPassword,
+  performDummyPasswordVerify,
   passwordHashNeedsMigration,
   timingSafeCompare,
   verifyTurnstile,
 } from '../../../_shared/utils.js';
 import { parseJsonArray } from '../../../api/utils/json.js';
 import {
-  checkLoginLockout,
-  recordLoginFailure,
-  clearLoginFailures,
-  formatRetryAfter,
-  resolveRequestIp,
-} from '../middleware/rateLimit.js';
+  checkLockout,
+  recordLockoutFailure,
+  clearLockoutFailures,
+} from '../../../services/LoginLockoutService.js';
+import { formatRetryAfter, resolveRequestIp } from '../middleware/rateLimit.js';
 import { setCookie } from 'hono/cookie';
 import { scheduleAuditEvent } from './audit-helpers.js';
 import {
@@ -92,12 +92,11 @@ function normalizeLockoutAuditContext(options = {}) {
  * @returns {Promise<Response|null>}
  */
 export async function checkAndRespondLockout(c, identifier, auditOptions = {}) {
-  const kv = getKV(c.env);
   const ip = getClientIp(c);
   const maskedIdentifier = maskPartialValue(String(identifier || ''));
   const { domain, actionPrefix, targetType } = normalizeLockoutAuditContext(auditOptions);
 
-  const lockoutStatus = await checkLoginLockout(kv, ip, identifier, { db: c.env?.DB });
+  const lockoutStatus = await checkLockout({ env: c.env, ip, identifier });
   if (lockoutStatus.unavailable) {
     return serviceUnavailableResponse(c, MSG.AUTH.VERIFY_FAILED);
   }
@@ -143,13 +142,15 @@ export async function handleLoginFailure(
   errorMsg = MSG.AUTH.INVALID_CREDENTIALS,
   auditOptions = {}
 ) {
-  const kv = getKV(c.env);
   const ip = getClientIp(c);
   const maskedIdentifier = maskPartialValue(String(identifier || ''));
   const { domain, actionPrefix, targetType } = normalizeLockoutAuditContext(auditOptions);
 
-  const failureResult = await recordLoginFailure(kv, ip, identifier, getSafeExecutionCtx(c), {
-    db: c.env?.DB,
+  const failureResult = await recordLockoutFailure({
+    env: c.env,
+    ip,
+    identifier,
+    executionCtx: getSafeExecutionCtx(c),
   });
   if (failureResult.unavailable) {
     return serviceUnavailableResponse(c, MSG.AUTH.VERIFY_FAILED);
@@ -205,7 +206,12 @@ export async function clearFailures(c, identifier) {
   const kv = getKV(c.env);
   const ip = getClientIp(c);
   if (!kv && !c.env?.DB) return;
-  await clearLoginFailures(kv, ip, identifier, getSafeExecutionCtx(c), { db: c.env?.DB });
+  await clearLockoutFailures({
+    env: c.env,
+    ip,
+    identifier,
+    executionCtx: getSafeExecutionCtx(c),
+  });
 }
 
 /**
@@ -590,16 +596,20 @@ export async function authenticateAdminUser(env, username, password) {
       .first();
   }
 
-  if (!dbUser) return null;
-  if (dbUser.is_active === 0 || dbUser.is_active === false) {
+  const pepper = env.PASSWORD_PEPPER || env.JWT_SECRET;
+  if (!dbUser) {
+    await performDummyPasswordVerify(String(password || ''), pepper);
     return null;
   }
 
-  // 3. 验证密码（hashPassword + 比较）
+  // 3. 恒时顺序：先验证密码，再校验 is_active，防未认证枚举禁用账号
   // M09: 优先使用专用 PASSWORD_PEPPER，回退到 JWT_SECRET
-  const pepper = env.PASSWORD_PEPPER || env.JWT_SECRET;
   const passwordMatches = await verifyPassword(password, dbUser.password_hash, pepper);
   if (!passwordMatches) return null;
+
+  if (dbUser.is_active === 0 || dbUser.is_active === false) {
+    return null;
+  }
 
   if (passwordHashNeedsMigration(dbUser.password_hash)) {
     const upgradedHash = await hashPassword(password, pepper);

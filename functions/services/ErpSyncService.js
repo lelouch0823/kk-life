@@ -58,6 +58,38 @@ function normalizeWebhookTimestampMs(rawTimestamp) {
   return numeric < 1e12 ? numeric * 1000 : numeric;
 }
 
+function isLegacyWebhookSignatureAllowed(connection, nowMs) {
+  const cfg = connection?.config;
+  if (!cfg || typeof cfg !== 'object') return false;
+  const enabled =
+    cfg.allow_legacy_webhook_signature === true ||
+    cfg.allowLegacyWebhookSignature === true;
+  if (!enabled) return false;
+
+  const sunsetRaw =
+    cfg.legacy_webhook_signature_until ?? cfg.legacyWebhookSignatureUntil ?? null;
+  if (sunsetRaw !== null && sunsetRaw !== undefined && sunsetRaw !== '') {
+    const sunsetMs =
+      typeof sunsetRaw === 'number' ? sunsetRaw : Date.parse(String(sunsetRaw));
+    if (!Number.isFinite(sunsetMs) || nowMs > sunsetMs) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isTerminalWebhookError(err) {
+  if (!err || typeof err !== 'object') return false;
+  if (err.terminal === true || err.retryable === false) return true;
+  const status = Number(err.statusCode);
+  if (!Number.isFinite(status)) return false;
+  if (status === 501) return true;
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    return true;
+  }
+  return false;
+}
+
 export class ErpSyncService {
   constructor({
     db = null,
@@ -489,12 +521,19 @@ export class ErpSyncService {
       throw new AppError('缺少 X-Webhook-Signature 请求头', 401, 'WEBHOOK_SIGNATURE_MISSING');
     }
 
-    // 同时支持 `${timestamp}.${rawBody}`（V2 绑定时间戳签名）与 `rawBody`（兼容旧发送端）
+    // 默认收敛为唯一时间戳绑定 v2 HMAC 验签契约 `${timestamp}.${rawBody}`，彻底杜绝旧版未绑定时间戳的无限重放；
+    // 仅当连接显式配置 `allow_legacy_webhook_signature: true`（且未超日落截止时间）时方允许兼容旧发送端。
     const timestampStr = String(timestamp).trim();
-    const signatureValid =
-      (await this._verifyWebhookSignature(`${timestampStr}.${bodyText}`, webhookSecret, signature)) ||
+    const v2Valid = await this._verifyWebhookSignature(
+      `${timestampStr}.${bodyText}`,
+      webhookSecret,
+      signature
+    );
+    const legacyValid =
+      !v2Valid &&
+      isLegacyWebhookSignatureAllowed(connection, this.now()) &&
       (await this._verifyWebhookSignature(bodyText, webhookSecret, signature));
-    if (!signatureValid) {
+    if (!v2Valid && !legacyValid) {
       throw new AppError('webhook 签名验证失败', 401, 'WEBHOOK_SIGNATURE_INVALID');
     }
 
@@ -508,6 +547,36 @@ export class ErpSyncService {
     const { entity_type, entity_id, action, data } = payload || {};
     if (!entity_type || !entity_id) {
       throw new BadRequestError('缺少必要字段: entity_type, entity_id');
+    }
+
+    // 在落 erp_webhook_events / erp_sync_logs 前前置校验反向写动作是否已开放（未开放一律 501 Fail-Closed，零 D1 写放大）
+    const mapping =
+      typeof this.erpRepo?.getMappingByErpId === 'function'
+        ? await this.erpRepo.getMappingByErpId(connection.id, entity_type, entity_id)
+        : null;
+    const requiredHandler =
+      action === 'delete'
+        ? mapping
+          ? '_deleteLocalEntity'
+          : null
+        : mapping
+          ? '_updateLocalEntity'
+          : '_createLocalEntity';
+    if (
+      requiredHandler &&
+      this[requiredHandler] === ErpSyncService.prototype[requiredHandler]
+    ) {
+      const verb =
+        requiredHandler === '_deleteLocalEntity'
+          ? '删除'
+          : requiredHandler === '_updateLocalEntity'
+            ? '更新'
+            : '创建';
+      throw new AppError(
+        `ERP 反向${verb}本地 ${entity_type} 尚未实现`,
+        501,
+        'ERP_WEBHOOK_WRITE_NOT_IMPLEMENTED'
+      );
     }
 
     let dedupeEventId = null;
@@ -541,13 +610,11 @@ export class ErpSyncService {
       });
 
       if (action === 'delete') {
-        const mapping = await this.erpRepo.getMappingByErpId(connection.id, entity_type, entity_id);
         if (mapping) {
           await this._deleteLocalEntity(entity_type, mapping.localId);
         }
         await this.erpRepo.updateSyncLog(logId, { status: 'success' });
       } else {
-        const mapping = await this.erpRepo.getMappingByErpId(connection.id, entity_type, entity_id);
         if (mapping) {
           await this._updateLocalEntity(entity_type, mapping.localId, data);
           await this.erpRepo.updateSyncLog(logId, { status: 'success', entityId: mapping.localId });
@@ -574,7 +641,13 @@ export class ErpSyncService {
           console.error('[ErpSync] Failed to update webhook sync log:', logErr);
         }
       }
-      if (dedupeEventId && this.db && typeof this.db.prepare === 'function') {
+      // 终态错误（4xx 非 408/429、501、terminal=true）严禁删除去重事件键，仅对瞬态可重试错误释放
+      if (
+        dedupeEventId &&
+        !isTerminalWebhookError(err) &&
+        this.db &&
+        typeof this.db.prepare === 'function'
+      ) {
         try {
           await this.db
             .prepare('DELETE FROM erp_webhook_events WHERE id = ?')

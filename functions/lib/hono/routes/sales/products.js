@@ -27,6 +27,7 @@ import { withCache } from '../../middleware/cache.js';
 import { parsePagination } from '../../_shared/route-helpers.js';
 import { loadVariantReplenishmentMap } from '../_shared/variant-replenishment.js';
 import { VisualSearchService } from '../../../../services/visual-search/VisualSearchService.js';
+import { resolveVisualSearchConfig } from '../../../../services/visual-search/config.js';
 import { StoreInventoryService } from '../../../../services/StoreInventoryService.js';
 import { buildSalesProductCards } from './_shared/product-card-builder.js';
 
@@ -133,7 +134,7 @@ async function loadVariantImagesMap(db, variantIds = []) {
       .prepare(
         `SELECT vi.*
          FROM variant_images vi
-         JOIN files f ON f.id = vi.image_id AND COALESCE(f.is_deleted, 0) = 0
+         JOIN files f ON f.id = vi.image_id AND f.is_deleted = 0
          WHERE vi.variant_id IN (${placeholders})
          ORDER BY vi.is_primary DESC, vi.sort_order ASC, vi.created_at ASC`
       )
@@ -1162,6 +1163,22 @@ app.post('/visual-search', async (c) => {
     return c.json(
       { success: false, error: '请上传要识别的商品图片', code: 'INVALID_IMAGE' },
       400
+    );
+  }
+
+  // 在调用 arrayBuffer() 将大文件读入 Worker 内存前先按 imageEntry.size 前置硬限拦截，防 OOM
+  const visualConfig = resolveVisualSearchConfig(c.env);
+  if (
+    Number.isFinite(Number(imageEntry.size)) &&
+    Number(imageEntry.size) > visualConfig.maxImageBytes
+  ) {
+    return c.json(
+      {
+        success: false,
+        error: `图片体积超过上限 (${Math.round(visualConfig.maxImageBytes / 1024)} KB)`,
+        code: 'IMAGE_TOO_LARGE',
+      },
+      413
     );
   }
 

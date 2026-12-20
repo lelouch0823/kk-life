@@ -479,7 +479,48 @@ export class WebhookRepository {
   }
 
   /**
+   * 回收因进程异常中断/超时而卡死在 in_flight 的过期手工重试日志占位，防止永久阻塞后续手工重试。
+   */
+  async reclaimStaleManualRetryLogs({
+    webhookId,
+    deliveryKey = null,
+    staleBeforeMs,
+  }) {
+    if (!webhookId || !Number.isFinite(staleBeforeMs)) return 0;
+    const result = deliveryKey
+      ? await this.db
+          .prepare(
+            `UPDATE webhook_logs
+             SET classification = 'failed',
+                 response = COALESCE(response, 'Manual retry lease expired (reclaimed)'),
+                 success = 0
+             WHERE webhook_id = ?
+               AND delivery_key = ?
+               AND classification = 'in_flight'
+               AND created_at <= ?`
+          )
+          .bind(webhookId, deliveryKey, staleBeforeMs)
+          .run()
+      : await this.db
+          .prepare(
+            `UPDATE webhook_logs
+             SET classification = 'failed',
+                 response = COALESCE(response, 'Manual retry lease expired (reclaimed)'),
+                 success = 0
+             WHERE webhook_id = ?
+               AND delivery_key IS NULL
+               AND classification = 'in_flight'
+               AND created_at <= ?`
+          )
+          .bind(webhookId, staleBeforeMs)
+          .run();
+    return Number(result?.meta?.changes || 0);
+  }
+
+  /**
    * 为手工重试认领下一次递增 attempt_number（保留原 delivery_key 保障端到端幂等）
+   * - 先自动回收超租约的 stuck in_flight 占位行；
+   * - 若仍存在未过期的活跃 in_flight 占位行，返回 null（由调用方映射为 409 拒绝并发重试）。
    */
   async claimManualRetryAttempt({
     webhookId,
@@ -488,7 +529,19 @@ export class WebhookRepository {
     payload,
     deliveryKey = null,
     fallbackAttemptNumber = 1,
+    leaseMs = DEFAULT_WEBHOOK_DELIVERY_LEASE_MS,
+    nowTs,
   }) {
+    const ts = Number.isFinite(nowTs) ? nowTs : this.now();
+    const safeLeaseMs = Math.max(Number(leaseMs) || DEFAULT_WEBHOOK_DELIVERY_LEASE_MS, 1000);
+    const staleBeforeMs = ts - safeLeaseMs;
+
+    await this.reclaimStaleManualRetryLogs({
+      webhookId,
+      deliveryKey,
+      staleBeforeMs,
+    });
+
     if (!deliveryKey) {
       const attemptNumber = Math.max(Number(fallbackAttemptNumber || 1) + 1, 2);
       const claim = await this.claimDeliveryAttempt({
@@ -500,6 +553,22 @@ export class WebhookRepository {
         attemptNumber,
       });
       return claim ? { logId: claim.logId, attemptNumber } : null;
+    }
+
+    const activeInFlight = await this.db
+      .prepare(
+        `SELECT id
+         FROM webhook_logs
+         WHERE webhook_id = ?
+           AND delivery_key = ?
+           AND classification = 'in_flight'
+           AND created_at > ?
+         LIMIT 1`
+      )
+      .bind(webhookId, deliveryKey, staleBeforeMs)
+      .first();
+    if (activeInFlight) {
+      return null;
     }
 
     for (let retry = 0; retry < MAX_MANUAL_RETRY_CLAIM_ATTEMPTS; retry += 1) {

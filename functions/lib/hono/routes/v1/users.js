@@ -19,6 +19,7 @@ import {
 import { resolveActorIsOwner } from '../../_shared/owner-guard.js';
 import { isRemoteProtectedEnv } from '../../../../api/utils/secret-guard.js';
 import { buildRevokeAllUserCredentialsStatements } from '../../../../services/CredentialRevocationService.js';
+import { GLOBAL_SCOPED_ROLES, isStoreScopedRole } from '../../../../lib/authz/role-scope.js';
 
 const app = new Hono();
 export const auditRouteDeclarations = declareAuditRoutes([
@@ -48,7 +49,7 @@ export const auditRouteDeclarations = declareAuditRoutes([
   },
 ]);
 const USER_SELECT_FIELDS = 'id, username, name, email, role, permissions, created_at, updated_at';
-const GLOBAL_ASSIGNMENT_ROLES = new Set(['admin', 'manager', 'buyer', 'viewer', 'auditor', 'user']);
+const GLOBAL_ASSIGNMENT_ROLES = GLOBAL_SCOPED_ROLES;
 const OWNER_ONLY_DIRECT_PERMISSIONS = new Set(['admin:full', 'users:write']);
 
 async function fetchUserForMutation(db, id) {
@@ -262,8 +263,8 @@ app.post('/', requirePermission('admin:full'), zValidator('json', CreateUserSche
   const role = data.role || 'user';
   const currentUser = c.get('user');
 
-  // CORE-01：始终无条件拦截门店角色（不再依赖可能因瞬态异常返回 false 的 hasTable）
-  if (role === 'store_manager' || role === 'sales') {
+  // CORE-01：从 OPA policy/metadata.json 单源拦截所有门店作用域角色（store_manager / sales）
+  if (isStoreScopedRole(role)) {
     throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口创建');
   }
 
@@ -366,7 +367,7 @@ app.put(
 
     const currentUser = c.get('user');
     const isSelf = Boolean(currentUser?.id && currentUser.id === id);
-    if (data.role === 'store_manager' || data.role === 'sales') {
+    if (data.role && isStoreScopedRole(data.role)) {
       throw new BadRequestError('门店角色（store_manager / sales）需绑定所属门店，请通过成员管理接口更新');
     }
 

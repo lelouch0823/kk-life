@@ -29,11 +29,15 @@ vi.mock('../../../middleware/cache.js', () => ({
 
 const { default: settingsApp } = await import('../settings.js');
 
-function createApp() {
+function createApp(user = { id: 'u-owner', type: 'user', role: 'admin', isOwner: true, permissions: ['admin:full'] }) {
   const app = new Hono();
   app.onError((err, c) =>
     c.json({ success: false, error: err?.message || 'Internal Error' }, Number(err?.statusCode || 500))
   );
+  app.use('/api/manage/settings/*', async (c, next) => {
+    c.set('user', user);
+    await next();
+  });
   app.route('/api/manage/settings', settingsApp);
   return app;
 }

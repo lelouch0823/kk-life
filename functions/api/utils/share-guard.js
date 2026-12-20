@@ -9,11 +9,11 @@
  * 位于 Hono 中间件链之外，因此在此显式实现限流而非依赖 app.js 的全局限流。
  */
 import {
-  checkLoginLockout,
-  recordLoginFailure,
-  clearLoginFailures,
-} from '../../lib/hono/middleware/rateLimit.js';
-import { error } from './response.js';
+  checkLockout,
+  recordLockoutFailure,
+  clearLockoutFailures,
+} from '../../services/LoginLockoutService.js';
+import { error, jsonResponse } from './response.js';
 import { MSG } from './messages.js';
 
 // 单 IP 每分钟可尝试的分享密码次数上限（跨所有分享令牌累计）
@@ -86,6 +86,19 @@ export async function authorizePublicReadAttempt(env, request, scope = 'share') 
   return null;
 }
 
+function buildLockedResponse(retryAfter) {
+  const safeRetryAfter = Math.max(1, Number(retryAfter || 0) || 1);
+  return jsonResponse(
+    {
+      success: false,
+      error: MSG.AUTH.TOO_MANY_ATTEMPTS || 'Too many attempts',
+      retryAfter: safeRetryAfter,
+    },
+    429,
+    { 'Retry-After': String(safeRetryAfter) }
+  );
+}
+
 /**
  * 校验一次分享密码尝试是否被允许（按 IP 预算 + 按 (IP, token) 锁定）
  * @returns {Promise<Response|null>} 被限流时返回 429/503 响应，否则返回 null
@@ -105,27 +118,32 @@ export async function authorizePublicPasswordAttempt(env, request, identifier) {
     return error('Too many password attempts from this IP', 429);
   }
 
-  const status = await checkLoginLockout(kv, ip, identifier, { db: env?.DB });
+  const status = await checkLockout({ env, ip, identifier });
   if (status.unavailable) {
     return error('Public share protection unavailable', 503);
   }
   if (status.locked) {
-    return error(MSG.AUTH.TOO_MANY_ATTEMPTS || 'Too many attempts', 429);
+    return buildLockedResponse(status.retryAfter);
   }
   return null;
 }
 
 /**
  * 记录一次分享密码验证失败（进入按 (IP, token) 锁定状态机）
- * @returns {Promise<Response|null>} KV 与 D1 均不可用时返回 503（fail-closed），否则 null
+ * @returns {Promise<Response|null>} KV 与 D1 均不可用时返回 503（fail-closed），触发锁定时返回 429，否则 null
  */
-export async function recordPublicPasswordFailure(env, request, identifier) {
-  const kv = getRateLimitKv(env);
-  const status = await recordLoginFailure(kv, getPublicClientIp(request), identifier, {
-    db: env?.DB,
+export async function recordPublicPasswordFailure(env, request, identifier, executionCtx = null) {
+  const status = await recordLockoutFailure({
+    env,
+    ip: getPublicClientIp(request),
+    identifier,
+    executionCtx,
   });
   if (status.unavailable) {
     return error('Public share protection unavailable', 503);
+  }
+  if (status.locked) {
+    return buildLockedResponse(status.retryAfter);
   }
   return null;
 }
@@ -133,8 +151,12 @@ export async function recordPublicPasswordFailure(env, request, identifier) {
 /**
  * 分享密码验证成功后清除失败记录
  */
-export async function clearPublicPasswordFailures(env, request, identifier) {
-  const kv = getRateLimitKv(env);
-  if (!kv && !env?.DB) return;
-  await clearLoginFailures(kv, getPublicClientIp(request), identifier, { db: env?.DB });
+export async function clearPublicPasswordFailures(env, request, identifier, executionCtx = null) {
+  if (!getRateLimitKv(env) && !env?.DB) return;
+  await clearLockoutFailures({
+    env,
+    ip: getPublicClientIp(request),
+    identifier,
+    executionCtx,
+  });
 }

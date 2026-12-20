@@ -6,6 +6,7 @@
  */
 import { ForbiddenError } from '../errors.js';
 import { getPolicyMetadata } from '../../authz/index.js';
+import { STORE_SCOPED_ROLES } from '../../authz/role-scope.js';
 
 export const ROLE_PRIORITY = [
   'admin',
@@ -19,7 +20,7 @@ export const ROLE_PRIORITY = [
 ];
 
 export const VALID_ROLES = new Set(ROLE_PRIORITY);
-export const STORE_SCOPED_ROLES = new Set(['store_manager', 'sales']);
+export { STORE_SCOPED_ROLES };
 
 const ADMIN_PORTAL_ROLES = new Set([
   'admin',

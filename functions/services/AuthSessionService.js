@@ -2,14 +2,16 @@ import {
   generateId,
   hashPassword,
   verifyPassword,
+  performDummyPasswordVerify,
   passwordHashNeedsMigration,
   now,
 } from '../api/utils/id.js';
+import { MSG } from '../api/utils/messages.js';
 import { timingSafeCompare } from '../api/utils/crypto.js';
 import { assertProductionSecret } from '../api/utils/secret-guard.js';
 import { parseJsonArray } from '../api/utils/json.js';
 import { generateJWT } from '../api/utils/auth.js';
-import { ForbiddenError } from '../lib/hono/errors.js';
+import { ForbiddenError, UnauthorizedError } from '../lib/hono/errors.js';
 import {
   deriveUserCapabilities,
   resolveDataScope,
@@ -275,47 +277,60 @@ export class AuthSessionService {
   }
 
   /**
-   * 统一账号密码认证（单次 PBKDF2 + 自动哈希/pepper 迁移 + First-Boot Bootstrap）
+   * 统一账号密码认证（恒时防枚举顺序：先验口令，缺用户执行等价迭代 dummy PBKDF2；
+   * 口令不匹配一律抛 UnauthorizedError 供路由记入 LoginLockoutService；仅验密通过后再校验 is_active）
    */
   async authenticateByPassword(identifier, password) {
     const normalized = String(identifier || '').trim();
-    if (!normalized || !password) return null;
+    const rawPassword = String(password || '');
+    const { primary, legacy } = resolvePasswordPeppers(this.env);
+
+    if (!normalized || !rawPassword) {
+      throw new UnauthorizedError(MSG.AUTH.INVALID_CREDENTIALS);
+    }
 
     let userRow = await this._findUserByLoginIdentifier(normalized);
     let verifiedViaBootstrap = false;
 
     if (!userRow) {
-      userRow = await this._tryBootstrapEnvAdmin(normalized, password);
-      if (!userRow) return null;
+      userRow = await this._tryBootstrapEnvAdmin(normalized, rawPassword);
+      if (!userRow) {
+        await performDummyPasswordVerify(rawPassword, primary);
+        throw new UnauthorizedError(MSG.AUTH.INVALID_CREDENTIALS);
+      }
       verifiedViaBootstrap = true;
     }
 
+    let needsPasswordMigration = false;
+    if (!verifiedViaBootstrap) {
+      const primaryOk = await verifyPassword(rawPassword, userRow.password_hash, primary);
+      let passwordMatched = primaryOk;
+      if (primaryOk) {
+        needsPasswordMigration = passwordHashNeedsMigration(userRow.password_hash);
+      } else if (legacy) {
+        const legacyOk = await verifyPassword(rawPassword, userRow.password_hash, legacy);
+        if (legacyOk) {
+          passwordMatched = true;
+          needsPasswordMigration = true;
+        }
+      }
+
+      if (!passwordMatched) {
+        throw new UnauthorizedError(MSG.AUTH.INVALID_CREDENTIALS);
+      }
+    }
+
+    // 仅在口令验证通过后才暴露禁用态 403，彻底消除未认证账号枚举与登录锁定旁路
     if (!userRow.is_active) {
       throw new ForbiddenError('账户已被禁用，请联系管理员');
     }
 
-    if (!verifiedViaBootstrap) {
-      const { primary, legacy } = resolvePasswordPeppers(this.env);
-      const primaryOk = await verifyPassword(String(password), userRow.password_hash, primary);
-      if (primaryOk) {
-        if (passwordHashNeedsMigration(userRow.password_hash)) {
-          const upgraded = await hashPassword(String(password), primary);
-          await this.db
-            .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-            .bind(upgraded, this.now(), userRow.id)
-            .run();
-        }
-      } else if (legacy) {
-        const legacyOk = await verifyPassword(String(password), userRow.password_hash, legacy);
-        if (!legacyOk) return null;
-        const upgraded = await hashPassword(String(password), primary);
-        await this.db
-          .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
-          .bind(upgraded, this.now(), userRow.id)
-          .run();
-      } else {
-        return null;
-      }
+    if (needsPasswordMigration && primary) {
+      const upgraded = await hashPassword(rawPassword, primary);
+      await this.db
+        .prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+        .bind(upgraded, this.now(), userRow.id)
+        .run();
     }
 
     return this._hydrateUserProfile(userRow);

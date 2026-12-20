@@ -23,7 +23,7 @@ import { evaluateActionPermission } from '../../../../lib/authz/index.js';
 import { getWeChatOpenid } from '../../../../services/WeChatService.js';
 import { loginRateLimitMiddleware } from '../../middleware/rateLimit.js';
 import { salesOriginGuardMiddleware } from '../../middleware/sales-auth.js';
-import { ForbiddenError } from '../../errors.js';
+import { ForbiddenError, UnauthorizedError } from '../../errors.js';
 import {
   SALES_REFRESH_COOKIE,
   checkAndRespondLockout,
@@ -180,9 +180,9 @@ const handlePasswordLogin = async (c) => {
 
   // 3. 优先尝试统一身份认证（支持 /admin/members 创建的统一销售账号、多门店与用户名登录）
   if (env?.DB && typeof env.DB.prepare === 'function') {
+    const authService = new AuthSessionService(env);
     let unifiedAccountExists = false;
     try {
-      const authService = new AuthSessionService(env);
       const unifiedUser = await authService.authenticateByPassword(normalizedIdentifier, password);
       if (unifiedUser) {
         const canSales = await evaluateActionPermission({
@@ -234,13 +234,14 @@ const handlePasswordLogin = async (c) => {
       }
       unifiedAccountExists = await authService.hasUnifiedUserForIdentifier(normalizedIdentifier);
     } catch (err) {
-      if (err instanceof ForbiddenError || err?.statusCode === 403) {
+      if (err instanceof UnauthorizedError || err?.statusCode === 401) {
+        unifiedAccountExists = await authService.hasUnifiedUserForIdentifier(normalizedIdentifier);
+      } else if (err instanceof ForbiddenError || err?.statusCode === 403) {
         return c.json({ success: false, error: err.message || MSG.SALESPERSON.DISABLED }, 403);
-      }
-      if (!isUnifiedSchemaMissingError(err)) {
+      } else if (!isUnifiedSchemaMissingError(err)) {
         throw err;
       }
-      // 仅在缺少统一用户表（旧 mock 测试库）时回退至传统 SalespersonRepository 路径
+      // 仅在缺少统一用户表（旧 mock 测试库）或账号未归属统一 users 表时回退至传统 SalespersonRepository 路径
     }
     if (unifiedAccountExists) {
       // 账号已归属统一 users 表但口令不匹配，严禁回退旧 salespersons 表以免命中历史残留口令哈希

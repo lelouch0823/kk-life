@@ -24,6 +24,7 @@ import {
   resolveEffectiveStoreFilter,
 } from '../lib/hono/_shared/data-scope.js';
 import { findUnknownPolicyActions } from '../lib/authz/index.js';
+import { validateRoleAssignments } from '../lib/authz/role-scope.js';
 import {
   buildActiveGlobalAdminInvariantStatement,
   buildActiveGlobalOwnerInvariantStatement,
@@ -62,52 +63,11 @@ function arePermissionSetsEqual(left = [], right = []) {
 }
 
 function normalizeAssignmentsInput(rawAssignments = [], fallbackStoreId = null) {
-  if (!Array.isArray(rawAssignments) || rawAssignments.length === 0) {
-    throw new BadRequestError('至少需要为成员分配一个角色');
+  const check = validateRoleAssignments(rawAssignments, { fallbackStoreId });
+  if (!check.ok) {
+    throw new BadRequestError(check.error);
   }
-
-  const deduped = new Map();
-  for (const item of rawAssignments) {
-    const role = String(item?.role || '').trim();
-    if (!VALID_ROLES.has(role)) {
-      throw new BadRequestError(`不支持的角色类型: ${role}`);
-    }
-    const rawScopeType = item?.scopeType ?? item?.scope_type;
-    const rawScopeId = item?.scopeId ?? item?.scope_id;
-    let scopeType = rawScopeType === 'store' ? 'store' : 'global';
-    let scopeId = scopeType === 'store' ? String(rawScopeId || '').trim() : '*';
-
-    if (role === 'store_manager') {
-      scopeType = 'store';
-      scopeId = scopeId && scopeId !== '*' ? scopeId : String(fallbackStoreId || '').trim();
-      if (!scopeId) {
-        throw new BadRequestError('门店店长角色必须绑定具体门店');
-      }
-    } else if (role === 'sales') {
-      if (scopeType === 'store' || (rawScopeId && rawScopeId !== '*')) {
-        scopeType = 'store';
-        scopeId = String(rawScopeId || fallbackStoreId || '').trim();
-        if (!scopeId) {
-          throw new BadRequestError('门店作用域销售角色必须指定门店');
-        }
-      } else if (fallbackStoreId) {
-        scopeType = 'store';
-        scopeId = String(fallbackStoreId).trim();
-      } else {
-        scopeType = 'global';
-        scopeId = '*';
-      }
-    } else {
-      // admin / manager / viewer / auditor / user 均为全局作用域
-      scopeType = 'global';
-      scopeId = '*';
-    }
-
-    const key = `${role}:${scopeType}:${scopeId}`;
-    deduped.set(key, { role, scope_type: scopeType, scope_id: scopeId });
-  }
-
-  return [...deduped.values()];
+  return check.assignments;
 }
 
 /**

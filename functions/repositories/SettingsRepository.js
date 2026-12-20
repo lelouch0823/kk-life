@@ -18,6 +18,12 @@ import {
   isSealedEnvelopeV2,
   isSealedEnvelopeV2Candidate,
 } from '../lib/crypto/secret-envelope.js';
+import {
+  AI_API_URL_KEY,
+  AI_API_KEY_KEY,
+  MASKED_AI_SECRET_PLACEHOLDER,
+  hasAiApiOriginChanged,
+} from '../services/_shared/ai-origin-credential.js';
 
 export const SETTINGS_ENCRYPTION_KEY_ENV_NAMES = [
   'SETTINGS_ENCRYPTION_KEY',
@@ -207,7 +213,25 @@ export class SettingsRepository {
   }
 
   /**
+   * 查询当前持久化在 DB 中的 AI_API_URL（供同事务源站变更判定使用）
+   * @private
+   */
+  async _getExistingAiApiUrlRaw() {
+    try {
+      const row = await this.db
+        .prepare('SELECT "value" FROM SystemSettings WHERE "key" = ? LIMIT 1')
+        .bind(AI_API_URL_KEY)
+        .first();
+      return row?.value ? String(row.value) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
    * 批量原子 upsert 设置（严格单批 executeAtomicBatch <= 100，严禁跨块撕裂成对配置）
+   * 不变量：若本批修改了 AI_API_URL 且发生 origin 变更，除非同批同时提供新的明文 AI_API_KEY，
+   * 否则在同一事务内自动将旧 DB AI_API_KEY 清空为空串。
    * @param {Array<{ key: string, value: string, category?: string, description?: string|null }>} settings 设置列表
    * @returns {Promise<number>} 写入条数
    */
@@ -215,20 +239,78 @@ export class SettingsRepository {
     if (!Array.isArray(settings) || settings.length === 0) {
       return 0;
     }
+
+    let nextAiApiUrlItem = null;
+    let hasExplicitClearAiApiKeyInBatch = false;
+    let hasPlaintextAiApiKeyInBatch = false;
+    for (const item of settings) {
+      if (item?.key === AI_API_URL_KEY) {
+        nextAiApiUrlItem = item;
+      } else if (item?.key === AI_API_KEY_KEY) {
+        const trimmed = String(item?.value ?? '').trim();
+        hasExplicitClearAiApiKeyInBatch = trimmed === '';
+        hasPlaintextAiApiKeyInBatch = Boolean(
+          trimmed && trimmed !== MASKED_AI_SECRET_PLACEHOLDER
+        );
+      }
+    }
+
     const statements = await Promise.all(
       settings.map((item) => this._buildUpsertStatement(item.key, item))
     );
+
+    if (nextAiApiUrlItem && !hasPlaintextAiApiKeyInBatch) {
+      const previousDbApiUrl = await this._getExistingAiApiUrlRaw();
+      const originChanged = hasAiApiOriginChanged({
+        previousDbApiUrl,
+        envApiUrl: this.env?.AI_API_URL,
+        nextApiUrl: nextAiApiUrlItem.value,
+      });
+      if (originChanged && !hasExplicitClearAiApiKeyInBatch) {
+        statements.push(
+          await this._buildUpsertStatement(AI_API_KEY_KEY, {
+            value: '',
+            category: 'ai',
+          })
+        );
+      }
+    }
+
     await executeAtomicBatch(this.db, statements);
     return settings.length;
   }
 
   /**
    * 单个 upsert 设置（完整支持并保留 category / description）
+   * 不变量：修改 AI_API_URL 导致 origin 变更时，同事务自动清空旧 DB AI_API_KEY。
    * @param {string} key 设置键
    * @param {{ value?: string, category?: string, description?: string|null }} data 设置数据
    */
   async upsert(key, data = {}) {
     const stmt = await this._buildUpsertStatement(key, data);
+
+    if (key === AI_API_URL_KEY) {
+      const previousDbApiUrl = await this._getExistingAiApiUrlRaw();
+      const originChanged = hasAiApiOriginChanged({
+        previousDbApiUrl,
+        envApiUrl: this.env?.AI_API_URL,
+        nextApiUrl: data.value,
+      });
+      if (originChanged) {
+        const clearKeyStmt = await this._buildUpsertStatement(AI_API_KEY_KEY, {
+          value: '',
+          category: 'ai',
+        });
+        if (typeof this.db.batch === 'function') {
+          await executeAtomicBatch(this.db, [stmt, clearKeyStmt]);
+        } else {
+          await stmt.run();
+          await clearKeyStmt.run();
+        }
+        return;
+      }
+    }
+
     await stmt.run();
   }
 }

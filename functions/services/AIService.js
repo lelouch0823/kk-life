@@ -18,7 +18,7 @@ import { PurchaseOrderService } from './PurchaseOrderService.js';
 import { callAIStream, callAI, parseSSEChunk } from '../utils/ai-utils.js';
 import { runAIStreamEngine } from '../ai/stream-engine.js';
 import { createAIActionService } from '../ai/action-service.js';
-import { resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import { scheduleCacheInvalidation } from '../lib/hono/_shared/route-helpers.js';
 import { getManageOrderCacheUrls } from './_shared/cache-urls.js';
 import { assertSalespersonInRequestScope } from '../lib/hono/routes/manage/orders/authz-helpers.js';
@@ -405,7 +405,7 @@ export class AIService {
       const tools =
         visionFirst || safetyCheck.disableTools ? [] : await filterAIToolsForUser(AI_TOOLS, user);
       const allowedToolNames = new Set(tools.map((t) => t?.function?.name).filter(Boolean));
-      const dataScope = c?.get?.('dataScope') || resolveDataScope(user);
+      const resolveToolActionScope = (action) => resolveActionScope(user, action);
       const maxToolRounds = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOL_ROUNDS, 3);
       const maxToolsPerRound = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOLS_PER_ROUND, 8);
 
@@ -454,10 +454,9 @@ export class AIService {
             {
               ...this.repos,
               authzUser: user,
-              dataScope,
               authzContext: {
                 user,
-                dataScope,
+                resolveActionScope: resolveToolActionScope,
                 allowedToolNames,
               },
             },
@@ -661,14 +660,13 @@ export class AIService {
       const tools =
         visionFirst || safetyCheck.disableTools ? [] : await filterAIToolsForUser(AI_TOOLS, user);
       const allowedToolNames = new Set(tools.map((t) => t?.function?.name).filter(Boolean));
-      const dataScope = c?.get?.('dataScope') || resolveDataScope(user);
+      const resolveToolActionScope = (action) => resolveActionScope(user, action);
       const executeTool = createStreamToolExecutor({
         ...this.repos,
         authzUser: user,
-        dataScope,
         authzContext: {
           user,
-          dataScope,
+          resolveActionScope: resolveToolActionScope,
           allowedToolNames,
         },
       });

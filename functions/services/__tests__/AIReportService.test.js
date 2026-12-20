@@ -76,7 +76,14 @@ describe('AIReportService security, RBAC, static SVG HTML, and telemetry', () =>
 
     const service = new AIReportService(db, {
       ...repos,
-      evaluatePermission: vi.fn(async ({ permission }) => permission === 'stats:read'),
+      evaluatePermission: vi.fn(
+        async ({ permission }) =>
+          permission === 'stats:read' ||
+          permission === 'orders:read' ||
+          permission === 'files:read' ||
+          permission === 'spaces:read' ||
+          permission === 'users:read'
+      ),
       callAIAuto,
     });
 
@@ -182,5 +189,79 @@ describe('AIReportService security, RBAC, static SVG HTML, and telemetry', () =>
     expect(usageRun).toBeDefined();
     // 确认 trace 与 spans 的 request_id 100% 关联
     expect(spanRuns.every((s) => s.params[1] === traceRun.params[0])).toBe(true);
+  });
+
+  it('prunes unauthorized subdomains for buyer(global) with direct stats:read and composite buyer(global)+store_manager(storeA) using real OPA + resolveActionScope', async () => {
+    const db = createTelemetryDbMock();
+    const repos = createBaseRepos();
+    const capturedMessages = [];
+    const callAIAuto = vi.fn(async ({ messages }) => {
+      capturedMessages.push(messages);
+      return {
+        model: 'model-a',
+        content: JSON.stringify({
+          summary: '仅汇总授权子域',
+          highlights: [],
+          risks: [],
+          recommendations: [],
+        }),
+      };
+    });
+
+    // 使用真实 OPA evaluateActionPermission（不 mock）
+    const service = new AIReportService(db, {
+      ...repos,
+      callAIAuto,
+    });
+
+    const runtimeEnv = {
+      AI_API_URL: 'https://api.example.com/v1',
+      AI_API_KEY: 'sk-1',
+      AI_MODELS: 'model-a',
+    };
+
+    // 1. buyer(global) 直授 stats:read（无 orders:read/orders:manage/users:read，有 files:read/spaces:read）
+    const buyerWithStats = {
+      id: 'buyer-1',
+      role: 'buyer',
+      assignments: [{ role: 'buyer', scope_type: 'global', scope_id: '*' }],
+      permissions: ['stats:read'],
+    };
+    const buyerHtml = await service.generateReport(runtimeEnv, { user: buyerWithStats });
+    expect(repos.orderStatsRepo.getAdminStats).not.toHaveBeenCalled();
+    expect(repos.orderStatsRepo.getRecentPending).not.toHaveBeenCalled();
+    expect(repos.systemStatsRepo.getCustomerStats).not.toHaveBeenCalled();
+    expect(repos.systemStatsRepo.getSalespersonStats).not.toHaveBeenCalled();
+    expect(repos.systemStatsRepo.getSpaceStats).toHaveBeenCalledTimes(1);
+    expect(repos.systemStatsRepo.getFileStats).toHaveBeenCalledTimes(1);
+    expect(buyerHtml).not.toContain('近30日订单');
+    expect(buyerHtml).not.toContain('客户总数');
+    expect(buyerHtml).not.toContain('销售业绩排行');
+    expect(buyerHtml).toContain('共享空间');
+    expect(buyerHtml).toContain('文件资产');
+    expect(JSON.stringify(capturedMessages[0])).not.toContain('orderStats');
+    expect(JSON.stringify(capturedMessages[0])).not.toContain('salespersonStats');
+
+    // 2. 组合角色 buyer(global) + store_manager(storeA) 直授 stats:read：
+    // orders:read / orders:manage / users:read 仅限 storeA（非 global），严禁在全网报告中越权聚合全站订单与销售员！
+    vi.clearAllMocks();
+    const compositeUser = {
+      id: 'buyer-sm-1',
+      role: 'buyer',
+      assignments: [
+        { role: 'buyer', scope_type: 'global', scope_id: '*' },
+        { role: 'store_manager', scope_type: 'store', scope_id: 'store-A' },
+      ],
+      permissions: ['stats:read'],
+    };
+    const compositeHtml = await service.generateReport(runtimeEnv, { user: compositeUser });
+    expect(repos.orderStatsRepo.getAdminStats).not.toHaveBeenCalled();
+    expect(repos.orderStatsRepo.getRecentPending).not.toHaveBeenCalled();
+    expect(repos.systemStatsRepo.getCustomerStats).not.toHaveBeenCalled();
+    expect(repos.systemStatsRepo.getSalespersonStats).not.toHaveBeenCalled();
+    expect(repos.systemStatsRepo.getSpaceStats).toHaveBeenCalledTimes(1);
+    expect(repos.systemStatsRepo.getFileStats).toHaveBeenCalledTimes(1);
+    expect(compositeHtml).not.toContain('近30日订单');
+    expect(compositeHtml).not.toContain('销售业绩排行');
   });
 });

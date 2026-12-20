@@ -194,6 +194,34 @@ export async function verifyPassword(password, encodedHash, pepper) {
   }
 }
 
+// 固定合法 PBKDF2 占位哈希（16 字节盐 + 32 字节摘要，100,000 次迭代，严格 ≤ Workers 硬上限）
+// 仅用于用户不存在路径执行等价 PBKDF2 计算，阻断用户名/手机号存在性时序侧信道
+const DUMMY_PBKDF2_SALT_BYTES = new Uint8Array([
+  0x4b, 0x4b, 0x2d, 0x64, 0x75, 0x6d, 0x6d, 0x79,
+  0x2d, 0x73, 0x61, 0x6c, 0x74, 0x2d, 0x30, 0x31,
+]);
+const DUMMY_PBKDF2_HASH_BYTES = new Uint8Array(32).fill(0x5a);
+
+/**
+ * 在账户不存在时执行与真实用户等价迭代（100,000 次）的 dummy PBKDF2 校验，
+ * 消除时序侧信道并恒返回 false。
+ * @param {string} password
+ * @param {string} [pepper]
+ * @returns {Promise<boolean>}
+ */
+export async function performDummyPasswordVerify(password, pepper) {
+  const effectivePepper = String(pepper || 'kk-dummy-pepper-constant');
+  const derived = await derivePasswordBytes(
+    String(password || ''),
+    effectivePepper,
+    DUMMY_PBKDF2_SALT_BYTES,
+    PASSWORD_ITERATIONS
+  );
+  // 保持与 verifyPassword 一致的常量时间比较开销，且固定返回 false
+  timingSafeEqual(derived, DUMMY_PBKDF2_HASH_BYTES);
+  return false;
+}
+
 /**
  * Prepare a public share password for storage.
  * Keeps existing PBKDF2 hash records unchanged and hashes plaintext with pepper.
