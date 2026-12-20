@@ -160,6 +160,10 @@ async function readCurrentDbAiSettings(repo) {
   return {};
 }
 
+function resolveCurrentEffectiveAiApiUrl(currentAiSettings, env) {
+  return normalizeAiApiUrl(currentAiSettings?.AI_API_URL) || normalizeAiApiUrl(env?.AI_API_URL);
+}
+
 async function resolveEffectiveAiApiKey(c, submittedApiKey, submittedApiUrl) {
   const trimmed = String(submittedApiKey || '').trim();
   if (trimmed && trimmed !== MASKED_SECRET_PLACEHOLDER) {
@@ -289,18 +293,31 @@ app.get('/', async (c) => {
 // 批量更新或创建设置
 app.post('/batch', zValidator('json', BatchSettingsSchema), async (c) => {
   const { settings } = c.req.valid('json');
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
+
+  const hasSubmittedAiApiUrl = settings.some((item) => item.key === AI_API_URL_KEY);
+  const currentAiSettings = hasSubmittedAiApiUrl ? await readCurrentDbAiSettings(repo) : null;
+  const currentEffectiveAiApiUrl = hasSubmittedAiApiUrl
+    ? resolveCurrentEffectiveAiApiUrl(currentAiSettings, c.env)
+    : null;
 
   const effectiveSettings = [];
   let touchedAiCategory = false;
   let mutatesOwnerOnlyAiSetting = false;
-  let submittedAiApiUrlItem = null;
+  const changedAiApiUrlItems = [];
   let submittedMaskedAiKeyPlaceholder = false;
   let submittedPlaintextAiKey = false;
 
   for (const item of settings) {
     assertSafeExternalUrlSettingIfApplicable(item.key, item.value);
     if (item.key === AI_API_URL_KEY) {
-      submittedAiApiUrlItem = item;
+      const normalizedSubmittedUrl = normalizeAiApiUrl(item.value);
+      if (normalizedSubmittedUrl === currentEffectiveAiApiUrl) {
+        // 前端保存常规 AI 设置（如 AI_MODELS）时会连带提交未修改的 AI_API_URL 原值，
+        // 归一化后与当前生效值完全相等时按“未变更跳过”语义处理，避免误触发 Owner 403
+        continue;
+      }
+      changedAiApiUrlItems.push(item);
     }
     if (isSensitiveSettingKey(item.key) && String(item.value || '').trim() === MASKED_SECRET_PLACEHOLDER) {
       if (item.key === AI_API_KEY_KEY) {
@@ -334,16 +351,15 @@ app.post('/batch', zValidator('json', BatchSettingsSchema), async (c) => {
     );
   }
 
-  const repo = new SettingsRepository(c.env.DB, { env: c.env });
-
   // 源站变更同批重填凭证守卫：修改 AI_API_URL 跨源站时禁止复用 "********" 占位符
-  if (submittedAiApiUrlItem && submittedMaskedAiKeyPlaceholder && !submittedPlaintextAiKey) {
-    const currentAiSettings = await readCurrentDbAiSettings(repo);
-    const originChanged = hasAiApiOriginChanged({
-      previousDbApiUrl: currentAiSettings?.AI_API_URL,
-      envApiUrl: c.env?.AI_API_URL,
-      nextApiUrl: submittedAiApiUrlItem.value,
-    });
+  if (changedAiApiUrlItems.length > 0 && submittedMaskedAiKeyPlaceholder && !submittedPlaintextAiKey) {
+    const originChanged = changedAiApiUrlItems.some((urlItem) =>
+      hasAiApiOriginChanged({
+        previousDbApiUrl: currentAiSettings?.AI_API_URL,
+        envApiUrl: c.env?.AI_API_URL,
+        nextApiUrl: urlItem.value,
+      })
+    );
     if (originChanged) {
       throw new BadRequestError(
         '修改 AI 服务地址源站时必须重新填写新的 AI_API_KEY，不能复用脱敏密钥占位符'
@@ -386,9 +402,18 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
   const isUnchangedPlaceholder =
     isSensitive && String(value || '').trim() === MASKED_SECRET_PLACEHOLDER;
 
+  const repo = new SettingsRepository(c.env.DB, { env: c.env });
+  let isUnchangedAiApiUrl = false;
+  if (key === AI_API_URL_KEY) {
+    const currentAiSettings = await readCurrentDbAiSettings(repo);
+    const currentEffectiveAiApiUrl = resolveCurrentEffectiveAiApiUrl(currentAiSettings, c.env);
+    isUnchangedAiApiUrl = normalizeAiApiUrl(value) === currentEffectiveAiApiUrl;
+  }
+  const isUnchanged = isUnchangedPlaceholder || isUnchangedAiApiUrl;
+
   let effectiveCategory = category;
   let touchedAiCategory = String(category || '').trim() === 'ai';
-  if (!isUnchangedPlaceholder) {
+  if (!isUnchanged) {
     if (OWNER_ONLY_SETTING_KEYS.has(key)) {
       await assertActorIsOwner(
         c.env,
@@ -401,7 +426,6 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
     if (aiNormalized.isAiSetting) {
       touchedAiCategory = true;
     }
-    const repo = new SettingsRepository(c.env.DB, { env: c.env });
     await repo.upsert(key, { value, category: effectiveCategory, description });
     if (touchedAiCategory) {
       invalidateAIConfigCache(c.env.DB);
@@ -431,7 +455,7 @@ app.put('/:key', zValidator('json', UpdateSettingSchema), async (c) => {
     data: {
       key,
       value: safeResponseValue,
-      skipped: isUnchangedPlaceholder,
+      skipped: isUnchanged,
       ...(isSensitive ? { hasSecret: hasSecretValue } : {}),
     },
   });

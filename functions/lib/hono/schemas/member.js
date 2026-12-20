@@ -18,25 +18,19 @@ export const RoleAssignmentSchema = z.object({
 
 function refineMemberRoleScopes(data, ctx, { allowMissingStoreFallback = false } = {}) {
   const fallbackStoreId = data?.primaryStoreId ?? null;
+  // 局部 PATCH 仅在省略 primaryStoreId（undefined）时允许延后至 MemberService.updateMember
+  // 结合库内存量 existingRow.primary_store_id 再次经 validateRoleAssignments 严格 Fail-Closed 校验；
+  // 显式传 primaryStoreId: null/''/'*' 或显式声明 scopeType='global'/scopeId='*' 仍在 Schema 层立拒 400
+  const deferMissingStore = allowMissingStoreFallback && data?.primaryStoreId === undefined;
 
   if (Array.isArray(data?.assignments)) {
     for (let i = 0; i < data.assignments.length; i += 1) {
       const item = data.assignments[i];
       if (!item || typeof item !== 'object') continue;
-      if (allowMissingStoreFallback && isStoreScopedRole(item.role)) {
-        // 更新接口在未显式传 primaryStoreId 时，若客户端显式写了 scopeType='global' 或 scopeId='*' 仍立拒 400；
-        // 若两者均未提供，也必须显式提供 scopeId 或 primaryStoreId（同源 Fail-Closed，防止落库 global/*）
-        const check = validateAndNormalizeRoleAssignment(item, { fallbackStoreId });
-        if (!check.ok) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['assignments', i],
-            message: check.error,
-          });
-        }
-        continue;
-      }
-      const check = validateAndNormalizeRoleAssignment(item, { fallbackStoreId });
+      const check = validateAndNormalizeRoleAssignment(item, {
+        fallbackStoreId,
+        deferMissingStore,
+      });
       if (!check.ok) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -45,7 +39,7 @@ function refineMemberRoleScopes(data, ctx, { allowMissingStoreFallback = false }
         });
       }
     }
-  } else if (Array.isArray(data?.roles)) {
+  } else if (Array.isArray(data?.roles) && !deferMissingStore) {
     for (let i = 0; i < data.roles.length; i += 1) {
       const role = data.roles[i];
       if (isStoreScopedRole(role) && !isValidStoreScopeId(fallbackStoreId)) {

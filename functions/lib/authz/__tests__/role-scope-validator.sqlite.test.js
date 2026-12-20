@@ -97,12 +97,8 @@ describe('OPA single-source role-scope validator (policy/metadata.json -> schema
       }).success
     ).toBe(true);
 
-    // 2. UpdateMemberSchema
-    expect(
-      UpdateMemberSchema.safeParse({
-        assignments: [{ role: 'sales' }],
-      }).success
-    ).toBe(false);
+    // 2. UpdateMemberSchema：显式非法值（global/* 或显式传 primaryStoreId: null/''）立拒 400；
+    // 省略 primaryStoreId 的局部 PATCH 放行至 MemberService.updateMember 结合库内存量 primary_store_id 校验
     expect(
       UpdateMemberSchema.safeParse({
         assignments: [{ role: 'store_manager', scopeType: 'global' }],
@@ -110,7 +106,34 @@ describe('OPA single-source role-scope validator (policy/metadata.json -> schema
     ).toBe(false);
     expect(
       UpdateMemberSchema.safeParse({
+        assignments: [{ role: 'sales', scopeType: 'store', scopeId: '*' }],
+      }).success
+    ).toBe(false);
+    expect(
+      UpdateMemberSchema.safeParse({
+        primaryStoreId: null,
+        assignments: [{ role: 'sales' }],
+      }).success
+    ).toBe(false);
+    expect(
+      UpdateMemberSchema.safeParse({
+        primaryStoreId: '',
+        roles: ['sales'],
+      }).success
+    ).toBe(false);
+    expect(
+      UpdateMemberSchema.safeParse({
         assignments: [{ role: 'sales', scopeType: 'store', scopeId: 'store-1' }],
+      }).success
+    ).toBe(true);
+    expect(
+      UpdateMemberSchema.safeParse({
+        roles: ['sales'],
+      }).success
+    ).toBe(true);
+    expect(
+      UpdateMemberSchema.safeParse({
+        assignments: [{ role: 'sales' }],
       }).success
     ).toBe(true);
 
@@ -219,6 +242,64 @@ describe('OPA single-source role-scope validator (policy/metadata.json -> schema
         { actor, scope }
       )
     ).rejects.toMatchObject({ statusCode: 400 });
+
+    // 存量已有 primary_store_id 的成员省略 primaryStoreId 局部 PATCH（roles 或 assignments）应复用存量门店成功更新
+    const partialRolesPatch = UpdateMemberSchema.parse({ roles: ['store_manager'] });
+    const upgradedStoreMgr = await memberService.updateMember(validSales.id, partialRolesPatch, {
+      actor,
+      scope,
+    });
+    expect(upgradedStoreMgr.primaryStoreId).toBe(storeA.id);
+    expect(upgradedStoreMgr.assignments).toEqual([
+      expect.objectContaining({ role: 'store_manager', scope_type: 'store', scope_id: storeA.id }),
+    ]);
+
+    const partialAssignmentsPatch = UpdateMemberSchema.parse({
+      assignments: [{ role: 'sales' }],
+    });
+    const downgradedSales = await memberService.updateMember(
+      validSales.id,
+      partialAssignmentsPatch,
+      { actor, scope }
+    );
+    expect(downgradedSales.primaryStoreId).toBe(storeA.id);
+    expect(downgradedSales.assignments).toEqual([
+      expect.objectContaining({ role: 'sales', scope_type: 'store', scope_id: storeA.id }),
+    ]);
+
+    // 存量无 primary_store_id（如全局 viewer）成员省略 primaryStoreId 局部 PATCH 切换门店角色必须 400 Fail-Closed 拦截
+    const globalViewer = await memberService.createMember(
+      {
+        username: 'global_viewer',
+        name: '全局访客',
+        password: 'Password#1',
+        assignments: [{ role: 'viewer', scopeType: 'global', scopeId: '*' }],
+      },
+      { actor, scope }
+    );
+    expect(globalViewer.primaryStoreId).toBeNull();
+
+    await expect(
+      memberService.updateMember(globalViewer.id, UpdateMemberSchema.parse({ roles: ['sales'] }), {
+        actor,
+        scope,
+      })
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    await expect(
+      memberService.updateMember(
+        globalViewer.id,
+        UpdateMemberSchema.parse({ assignments: [{ role: 'store_manager' }] }),
+        { actor, scope }
+      )
+    ).rejects.toMatchObject({ statusCode: 400 });
+
+    const stillNoGlobalStoreRole = await db
+      .prepare(
+        "SELECT * FROM user_role_assignments WHERE role IN ('sales', 'store_manager') AND scope_type = 'global'"
+      )
+      .all();
+    expect(stillNoGlobalStoreRole.results).toHaveLength(0);
 
     // 验证 validateRoleAssignments 直接返回 Fail-Closed 错误
     expect(validateRoleAssignments([{ role: 'sales' }]).ok).toBe(false);

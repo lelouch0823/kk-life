@@ -72,10 +72,15 @@ export function isValidStoreScopeId(storeId) {
  * 按 OPA `policy/metadata.json` 校验并规范化单条角色授权记录。
  *
  * @param {Object} item
- * @param {{ fallbackStoreId?: string|null }} [options]
- * @returns {{ ok: true, assignment: { role: string, scope_type: 'global'|'store', scope_id: string } } | { ok: false, error: string }}
+ * @param {{ fallbackStoreId?: string|null, deferMissingStore?: boolean }} [options]
+ *   - `deferMissingStore` 仅用于局部 PATCH Schema（省略 `primaryStoreId` 且未显式声明非法 scope）时放行至 Service 层结合库内存量 `primary_store_id` 再次严格校验；
+ *     所有 Service 层写入路径必须保持默认值 `false`（Fail-Closed）。
+ * @returns {{ ok: true, deferred?: boolean, assignment: { role: string, scope_type: 'global'|'store', scope_id: string } } | { ok: false, error: string }}
  */
-export function validateAndNormalizeRoleAssignment(item, { fallbackStoreId = null } = {}) {
+export function validateAndNormalizeRoleAssignment(
+  item,
+  { fallbackStoreId = null, deferMissingStore = false } = {}
+) {
   const role = String(item?.role || '').trim();
   const requiredScope = getRoleRequiredScope(role);
   if (!requiredScope) {
@@ -106,6 +111,17 @@ export function validateAndNormalizeRoleAssignment(item, { fallbackStoreId = nul
         ? trimmedFallbackStoreId
         : '';
     if (!resolvedStoreId) {
+      if (deferMissingStore) {
+        return {
+          ok: true,
+          deferred: true,
+          assignment: {
+            role,
+            scope_type: 'store',
+            scope_id: '',
+          },
+        };
+      }
       return {
         ok: false,
         error: `门店作用域角色（${role}）必须绑定具体门店（storeId）`,

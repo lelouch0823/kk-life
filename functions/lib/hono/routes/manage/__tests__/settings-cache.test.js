@@ -114,7 +114,8 @@ describe('manage settings cache policy', () => {
     expect(badSingle.status).toBe(400);
     expect(mocks.repoUpsert).not.toHaveBeenCalled();
 
-    const keepSecretBatch = await app.request(
+    // 当 AI_API_URL 与当前生效值一致且 AI_API_KEY 为占位符时，双双按“未变更跳过”处理
+    const noopBatch = await app.request(
       'http://localhost/api/manage/settings/batch',
       {
         method: 'POST',
@@ -128,9 +129,27 @@ describe('manage settings cache policy', () => {
       },
       { DB: {} }
     );
+    expect(noopBatch.status).toBe(200);
+    expect(mocks.repoBatchUpsert).not.toHaveBeenCalled();
+
+    // 当同源修改 AI_API_URL 路径且 AI_API_KEY 为占位符时，仅写入变更的 URL、保留原脱敏密钥
+    const keepSecretBatch = await app.request(
+      'http://localhost/api/manage/settings/batch',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          settings: [
+            { key: 'AI_API_URL', value: 'https://api.openai.com/v2', category: 'ai' },
+            { key: 'AI_API_KEY', value: '********', category: 'ai' },
+          ],
+        }),
+      },
+      { DB: {} }
+    );
     expect(keepSecretBatch.status).toBe(200);
     expect(mocks.repoBatchUpsert).toHaveBeenCalledWith([
-      { key: 'AI_API_URL', value: 'https://api.openai.com/v1', category: 'ai' },
+      { key: 'AI_API_URL', value: 'https://api.openai.com/v2', category: 'ai' },
     ]);
   });
 });

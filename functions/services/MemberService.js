@@ -24,7 +24,7 @@ import {
   resolveEffectiveStoreFilter,
 } from '../lib/hono/_shared/data-scope.js';
 import { findUnknownPolicyActions } from '../lib/authz/index.js';
-import { validateRoleAssignments } from '../lib/authz/role-scope.js';
+import { isStoreScopedRole, validateRoleAssignments } from '../lib/authz/role-scope.js';
 import {
   buildActiveGlobalAdminInvariantStatement,
   buildActiveGlobalOwnerInvariantStatement,
@@ -655,10 +655,10 @@ export class MemberService {
         : Array.isArray(input.roles) && input.roles.length > 0
           ? input.roles.map((r) => ({
               role: r,
-              scopeType: r === 'sales' || r === 'store_manager' ? 'store' : 'global',
-              scopeId: r === 'sales' || r === 'store_manager' ? primaryStoreId : '*',
+              scopeType: isStoreScopedRole(r) ? 'store' : 'global',
+              scopeId: isStoreScopedRole(r) ? primaryStoreId : '*',
             }))
-          : [{ role: 'sales', scopeType: primaryStoreId ? 'store' : 'global', scopeId: primaryStoreId || '*' }];
+          : [{ role: 'sales', scopeType: 'store', scopeId: primaryStoreId }];
 
     const assignments = normalizeAssignmentsInput(rawAssignments, primaryStoreId);
 
@@ -827,8 +827,8 @@ export class MemberService {
           ? input.assignments
           : (input.roles || []).map((r) => ({
               role: r,
-              scopeType: r === 'sales' || r === 'store_manager' ? 'store' : 'global',
-              scopeId: r === 'sales' || r === 'store_manager' ? nextPrimaryStoreId : '*',
+              scopeType: isStoreScopedRole(r) ? 'store' : 'global',
+              scopeId: isStoreScopedRole(r) ? nextPrimaryStoreId : '*',
             }));
       nextAssignments = normalizeAssignmentsInput(rawNext, nextPrimaryStoreId);
     }
