@@ -161,6 +161,8 @@
                   v-if="item.imageUrl"
                   :src="item.imageUrl"
                   :alt="item.productName"
+                  loading="lazy"
+                  decoding="async"
                   class="size-full object-contain"
                 />
                 <div v-else class="flex size-full items-center justify-center text-(--text-muted)">

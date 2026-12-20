@@ -232,7 +232,7 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import { matchTextWithPinyin } from '../../../shared/utils/pinyin-match.js';
+import { matchTextWithPinyinReactive } from '@/composables/usePinyinMatcher';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -310,7 +310,7 @@ const stockOptions = computed(() => [
 
 const matchesOption = (text) => {
   if (!normalizedQuery.value) return true;
-  return matchTextWithPinyin(String(text || ''), normalizedQuery.value).matched;
+  return matchTextWithPinyinReactive(String(text || ''), normalizedQuery.value).matched;
 };
 
 const filteredCategoryGroups = computed(() => {

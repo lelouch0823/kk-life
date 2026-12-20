@@ -187,7 +187,11 @@
               :columns="columns"
               :data="items"
               :loading="loading"
+              :aria-label="t('sidebar.goodsOverview')"
               :empty-text="t('goodsOverview.empty')"
+              virtual
+              virtual-height="640px"
+              :estimate-size="64"
               no-border
             >
               <!-- 复选框列头 -->

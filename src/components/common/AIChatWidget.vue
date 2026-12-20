@@ -146,6 +146,8 @@
                 <img
                   :src="attachedImage"
                   :alt="t('ai.attachedImage')"
+                  loading="lazy"
+                  decoding="async"
                   class="max-h-full max-w-full object-cover"
                 />
               </div>
@@ -699,12 +701,16 @@ watch([fullContent, streamContent, toolStatus], ([full, displayed]) => {
   }
 });
 
-watch(isOpen, async (val) => {
-  if (val) {
-    shouldAutoFollow.value = true;
-    await scrollToBottom();
-  }
-});
+watch(
+  isOpen,
+  async (val) => {
+    if (val) {
+      shouldAutoFollow.value = true;
+      await scrollToBottom();
+    }
+  },
+  { immediate: true }
+);
 
 const showClearConfirm = ref(false);
 const clearHistory = () => {

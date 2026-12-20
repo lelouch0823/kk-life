@@ -104,6 +104,7 @@
           </div>
 
           <PurchaseOrderDetailDrawer
+            v-if="mountedOverlays.detail || showDetail"
             :show="showDetail"
             :detail-loading="_detailLoading"
             :detail-error="detailError || ''"
@@ -137,6 +138,7 @@
           />
 
           <PurchaseOrderCreateDrawer
+            v-if="mountedOverlays.create || showCreateModal"
             :show="showCreateModal"
             :t="t"
             :create-form="createForm"
@@ -155,6 +157,7 @@
           />
 
           <PurchaseOrderShortageModal
+            v-if="mountedOverlays.shortage || showShortageClosureModal"
             :show="showShortageClosureModal"
             :t="t"
             :shortage-drafts="shortageDrafts"
@@ -170,6 +173,7 @@
           />
 
           <PurchaseOrderReceiptModal
+            v-if="mountedOverlays.receipt || showReceiptModal"
             :show="showReceiptModal"
             :t="t"
             :receipt-drafts="receiptDrafts"
@@ -185,6 +189,7 @@
           />
 
           <PurchaseOrderCostModal
+            v-if="mountedOverlays.cost || showCostModal"
             :show="showCostModal"
             :t="t"
             :cost-draft="costDraft"
@@ -200,6 +205,7 @@
           />
 
           <PurchaseOrderReceiptReversalModal
+            v-if="mountedOverlays.reversal || showReceiptReversalModal"
             :show="showReceiptReversalModal"
             :t="t"
             :active-receipt-for-reversal="activeReceiptForReversal"
@@ -213,6 +219,7 @@
           />
 
           <PurchaseOrderSupportOverlays
+            v-if="mountedOverlays.support || Boolean(viewProductId) || showOrderPicker || showProductPicker"
             :view-product-id="viewProductId"
             :show-order-picker="showOrderPicker"
             :exclude-order-ids="excludeOrderIds"
@@ -228,6 +235,7 @@
           />
 
           <PurchaseOrderSuggestionsDrawer
+            v-if="mountedOverlays.suggestions || showSuggestions"
             :show="showSuggestions"
             :t="t"
             :suggestions-loading="suggestionsLoading"
@@ -282,7 +290,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue';
+import { ref, reactive, computed, watch, defineAsyncComponent } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { usePurchaseOrders } from '@/composables/usePurchaseOrders';
@@ -313,17 +321,34 @@ import {
   isShortageDraftInvalid,
   normalizeReceiptQty,
 } from '@/views/purchase-orders/drafts';
-import PurchaseOrderCostModal from '@/components/purchase-order/PurchaseOrderCostModal.vue';
-import PurchaseOrderCreateDrawer from '@/components/purchase-order/PurchaseOrderCreateDrawer.vue';
+// 低频重型抽屉与弹窗按需异步代码分割，大幅压缩 PurchaseOrders 主视图首屏 chunk
+const PurchaseOrderCostModal = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderCostModal.vue')
+);
+const PurchaseOrderCreateDrawer = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderCreateDrawer.vue')
+);
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
-import PurchaseOrderDetailDrawer from '@/components/purchase-order/PurchaseOrderDetailDrawer.vue';
+const PurchaseOrderDetailDrawer = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderDetailDrawer.vue')
+);
 import PurchaseOrderOverviewBanner from '@/components/purchase-order/PurchaseOrderOverviewBanner.vue';
-import PurchaseOrderReceiptModal from '@/components/purchase-order/PurchaseOrderReceiptModal.vue';
-import PurchaseOrderReceiptReversalModal from '@/components/purchase-order/PurchaseOrderReceiptReversalModal.vue';
-import PurchaseOrderShortageModal from '@/components/purchase-order/PurchaseOrderShortageModal.vue';
+const PurchaseOrderReceiptModal = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderReceiptModal.vue')
+);
+const PurchaseOrderReceiptReversalModal = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderReceiptReversalModal.vue')
+);
+const PurchaseOrderShortageModal = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderShortageModal.vue')
+);
 import PurchaseOrderListTable from '@/components/purchase-order/PurchaseOrderListTable.vue';
-import PurchaseOrderSuggestionsDrawer from '@/components/purchase-order/PurchaseOrderSuggestionsDrawer.vue';
-import PurchaseOrderSupportOverlays from '@/components/purchase-order/PurchaseOrderSupportOverlays.vue';
+const PurchaseOrderSuggestionsDrawer = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderSuggestionsDrawer.vue')
+);
+const PurchaseOrderSupportOverlays = defineAsyncComponent(
+  () => import('@/components/purchase-order/PurchaseOrderSupportOverlays.vue')
+);
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import Pagination from '@/components/ui/Pagination.vue';
@@ -753,4 +778,38 @@ usePurchaseOrderPageLifecycle({
   resetCreateIdempotency,
   resetCreateFromOrdersIdempotency,
 });
+const mountedOverlays = reactive({
+  detail: false,
+  create: false,
+  shortage: false,
+  receipt: false,
+  cost: false,
+  reversal: false,
+  support: false,
+  suggestions: false,
+});
+
+watch(
+  [
+    showDetail,
+    showCreateModal,
+    showShortageClosureModal,
+    showReceiptModal,
+    showCostModal,
+    showReceiptReversalModal,
+    () => Boolean(viewProductId.value) || showOrderPicker.value || showProductPicker.value,
+    showSuggestions,
+  ],
+  ([detailOpen, createOpen, shortageOpen, receiptOpen, costOpen, reversalOpen, supportOpen, suggestionsOpen]) => {
+    if (detailOpen) mountedOverlays.detail = true;
+    if (createOpen) mountedOverlays.create = true;
+    if (shortageOpen) mountedOverlays.shortage = true;
+    if (receiptOpen) mountedOverlays.receipt = true;
+    if (costOpen) mountedOverlays.cost = true;
+    if (reversalOpen) mountedOverlays.reversal = true;
+    if (supportOpen) mountedOverlays.support = true;
+    if (suggestionsOpen) mountedOverlays.suggestions = true;
+  },
+  { immediate: true }
+);
 </script>

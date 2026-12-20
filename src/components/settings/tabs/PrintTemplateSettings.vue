@@ -67,6 +67,8 @@
                 <img
                   :src="form.PRINT_COMPANY_LOGO"
                   :alt="form.PRINT_COMPANY_NAME"
+                  loading="lazy"
+                  decoding="async"
                   class="h-12 w-12 rounded border border-(--border-color) object-contain"
                   @error="logoError = true"
                 />
@@ -154,6 +156,8 @@
                   v-if="form.PRINT_COMPANY_LOGO && !logoError"
                   :src="form.PRINT_COMPANY_LOGO"
                   :alt="t('settings.printTemplate.companyLogo', '公司 Logo')"
+                  loading="lazy"
+                  decoding="async"
                   class="h-8 w-8 rounded object-contain"
                   @error="logoError = true"
                 />

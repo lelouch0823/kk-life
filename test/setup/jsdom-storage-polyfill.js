@@ -49,3 +49,14 @@ function ensureStorage(name) {
 
 ensureStorage('localStorage');
 ensureStorage('sessionStorage');
+
+// 单元测试默认同步水合基准语言（zh-CN）全部门户词典，确保直接挂载管理端/销售端组件的单测
+// 无需经过 Vue Router 守卫即可解析完整文案（门户拆包专项单测可调用 resetLocaleScopesForTests 测冷启动）。
+import * as i18nModule from '../../src/composables/useI18n';
+import zhSalesBundle from '../../src/locales/zh-CN/sales-bundle.js';
+import zhAdminBundle from '../../src/locales/zh-CN/admin-bundle.js';
+
+if (typeof i18nModule.registerLocaleScopeMessages === 'function') {
+  i18nModule.registerLocaleScopeMessages('zh-CN', 'sales', zhSalesBundle);
+  i18nModule.registerLocaleScopeMessages('zh-CN', 'admin', zhAdminBundle);
+}

@@ -74,6 +74,9 @@
             :loading="loading"
             :aria-label="t('auditLogs.title')"
             :empty-text="t('auditLogs.empty')"
+            virtual
+            virtual-height="640px"
+            :estimate-size="56"
             clickable
             no-border
             @row-click="openDetailModal"

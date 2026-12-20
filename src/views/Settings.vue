@@ -36,7 +36,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onUnmounted } from 'vue';
+import { ref, computed, watch, onUnmounted, defineAsyncComponent } from 'vue';
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useKeepAliveRouteQuery } from '@/composables/useRouteQueryScope';
@@ -45,12 +45,26 @@ import { provideSettingsDirtyRegistry } from '@/composables/useSettingsForm';
 import SettingsLayout from '@/components/settings/SettingsLayout.vue';
 import SettingsSidebar from '@/components/settings/SettingsSidebar.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
-import BackupSettings from '@/components/settings/tabs/BackupSettings.vue';
-import AISettings from '@/components/settings/tabs/AISettings.vue';
-import WatermarkSettings from '@/components/settings/tabs/WatermarkSettings.vue';
-import PrintTemplateSettings from '@/components/settings/tabs/PrintTemplateSettings.vue';
-import NotificationSettings from '@/components/settings/tabs/NotificationSettings.vue';
-import WebhookSettings from '@/components/settings/tabs/WebhookSettings.vue';
+
+// 全部 6 个设置 Tab 按需异步代码分割，首进 /admin/settings 仅下载当前激活 Tab
+const BackupSettings = defineAsyncComponent(
+  () => import('@/components/settings/tabs/BackupSettings.vue')
+);
+const AISettings = defineAsyncComponent(
+  () => import('@/components/settings/tabs/AISettings.vue')
+);
+const WatermarkSettings = defineAsyncComponent(
+  () => import('@/components/settings/tabs/WatermarkSettings.vue')
+);
+const PrintTemplateSettings = defineAsyncComponent(
+  () => import('@/components/settings/tabs/PrintTemplateSettings.vue')
+);
+const NotificationSettings = defineAsyncComponent(
+  () => import('@/components/settings/tabs/NotificationSettings.vue')
+);
+const WebhookSettings = defineAsyncComponent(
+  () => import('@/components/settings/tabs/WebhookSettings.vue')
+);
 
 const { t } = useI18n();
 const route = useRoute();

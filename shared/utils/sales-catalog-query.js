@@ -14,9 +14,9 @@ import {
 } from './category-taxonomy.js';
 import {
   isPinyinCandidateQuery,
-  matchTextWithPinyin,
   sanitizePinyinInput,
-} from './pinyin-match.js';
+} from './pinyin-query-utils.js';
+import { matchTextWithPinyin } from './pinyin-match.js';
 import { normalizeLookupToken } from './upstream-code-normalizer.js';
 
 export function compareCaseInsensitive(a, b) {

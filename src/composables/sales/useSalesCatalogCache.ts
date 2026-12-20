@@ -24,6 +24,7 @@ import {
   buildSuggestionsFromSnapshot,
   queryCatalogFromSnapshot,
 } from '../../../shared/utils/sales-catalog-query.js';
+import { ensurePinyinForQuery } from '@/composables/usePinyinMatcher';
 import { normalizeLookupToken } from '../../../shared/utils/upstream-code-normalizer.js';
 
 const IDB_NAME = 'kk_sales_catalog_cache_v1';
@@ -762,6 +763,10 @@ export function useSalesCatalogCache() {
         }
       }
     }
+
+    // 仅当用户输入拉丁拼音候选词时按需动态加载 pinyin-vendor（首屏/中文/款号搜索零下载）
+    await ensurePinyinForQuery(trimmed);
+    if (options.signal?.aborted) return null;
 
     const localResult = buildSuggestionsFromSnapshot(snapshot, trimmed, limit, localCodeMatches);
     const hasLocalSuggestions =

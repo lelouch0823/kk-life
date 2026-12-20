@@ -12,6 +12,8 @@
           v-if="previewUrl"
           :src="previewUrl"
           :alt="t('sales.visualSearch.cropPreviewAlt', '待识别商品预览')"
+          loading="lazy"
+          decoding="async"
           class="size-full object-cover"
         />
         <div v-else class="flex size-full items-center justify-center text-(--text-muted)">

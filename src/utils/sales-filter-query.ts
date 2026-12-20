@@ -1,6 +1,6 @@
 import type { LocationQuery } from 'vue-router';
 import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
-import { matchTextWithPinyin } from '../../shared/utils/pinyin-match.js';
+import { matchTextWithPinyinReactive } from '@/composables/usePinyinMatcher';
 import type {
   SalesCategoryGroupItem,
   SalesProductFiltersMeta,
@@ -332,7 +332,7 @@ export function buildSearchFilterIntentSuggestions(
   for (const group of groups) {
     for (const child of group.children || []) {
       if (!child?.name || activeCatSet.has(child.name)) continue;
-      if (matchTextWithPinyin(child.name, rawKeyword).matched) {
+      if (matchTextWithPinyinReactive(child.name, rawKeyword).matched) {
         pushUnique({
           id: `cat:${child.name}`,
           kind: 'category',
@@ -348,7 +348,7 @@ export function buildSearchFilterIntentSuggestions(
   // 2. 再匹配一级大类（如搜「餐瓷」「cc」「香氛」「xf」）
   for (const group of groups) {
     if (!group?.name || activeCatSet.has(group.name)) continue;
-    if (matchTextWithPinyin(group.name, rawKeyword).matched) {
+    if (matchTextWithPinyinReactive(group.name, rawKeyword).matched) {
       pushUnique({
         id: `cat:${group.name}`,
         kind: 'category',
@@ -366,7 +366,7 @@ export function buildSearchFilterIntentSuggestions(
       : getUnmappedFlatCategories(options.categories || [], groups);
   for (const cat of flatCandidates) {
     if (!cat || activeCatSet.has(cat)) continue;
-    if (matchTextWithPinyin(cat, rawKeyword).matched) {
+    if (matchTextWithPinyinReactive(cat, rawKeyword).matched) {
       pushUnique({
         id: `cat:${cat}`,
         kind: 'category',
@@ -379,7 +379,7 @@ export function buildSearchFilterIntentSuggestions(
   // 4. 匹配品牌（如搜「Astier」「Trudon」）
   for (const brand of options.brands || []) {
     if (!brand || activeBrandSet.has(brand)) continue;
-    if (matchTextWithPinyin(brand, rawKeyword).matched) {
+    if (matchTextWithPinyinReactive(brand, rawKeyword).matched) {
       pushUnique({
         id: `brand:${brand}`,
         kind: 'brand',

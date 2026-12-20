@@ -6,6 +6,7 @@ import { API } from '@/utils/constants';
 import { classifyError, extractErrorMessage } from '@/utils/api-helpers';
 import { isAbortError, isAppError } from '@/utils/app-error';
 import { useSalesCatalogCache } from '@/composables/sales/useSalesCatalogCache';
+import { ensurePinyinForQuery } from '@/composables/usePinyinMatcher';
 import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
 
 /** 销售端脱敏上游查货款号项（绝不含供应商名称与采购价） */
@@ -398,7 +399,12 @@ export function useSalesProducts() {
         page: String(page || 1),
         limit: String(limit || 12),
       });
-      if (String(search || '').trim()) query.set('search', String(search).trim());
+      const trimmedSearch = String(search || '').trim();
+      if (trimmedSearch) {
+        query.set('search', trimmedSearch);
+        // 与检索请求并行按需预热拼音引擎（仅针对拉丁拼音候选词，首屏/中文/款号零加载）
+        void ensurePinyinForQuery(trimmedSearch);
+      }
       if (brands.length > 0) query.set('brand', brands.join(','));
       if (categories.length > 0) query.set('category', categories.join(','));
       if (series.length > 0) query.set('series', series.join(','));
@@ -539,7 +545,12 @@ export function useSalesProducts() {
         facetsOnly: '1',
         includeFilters: '1',
       });
-      if (String(search || '').trim()) query.set('search', String(search).trim());
+      const trimmedSearch = String(search || '').trim();
+      if (trimmedSearch) {
+        query.set('search', trimmedSearch);
+        // 与检索请求并行按需预热拼音引擎（仅针对拉丁拼音候选词，首屏/中文/款号零加载）
+        void ensurePinyinForQuery(trimmedSearch);
+      }
       if (brands.length > 0) query.set('brand', brands.join(','));
       if (categories.length > 0) query.set('category', categories.join(','));
       if (series.length > 0) query.set('series', series.join(','));

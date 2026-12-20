@@ -9,9 +9,27 @@
  * 4. Compute SHA-256 of final upload file (`hash`) for CAS storage
  */
 
-import imageCompression from 'browser-image-compression';
-
 import { useWatermarkSettings } from './useWatermarkSettings';
+
+type ImageCompressionFn = typeof import('browser-image-compression').default;
+
+let imageCompressionLoader: Promise<ImageCompressionFn> | null = null;
+
+/**
+ * 按需动态加载 browser-image-compression，避免将 ~50 kB 压缩库打入首屏 main.js；
+ * 加载失败时自动清空并发缓存，允许后续重试。
+ */
+async function loadImageCompression(): Promise<ImageCompressionFn> {
+  if (!imageCompressionLoader) {
+    imageCompressionLoader = import('browser-image-compression')
+      .then((mod) => (mod.default || mod) as ImageCompressionFn)
+      .catch((err) => {
+        imageCompressionLoader = null;
+        throw err;
+      });
+  }
+  return imageCompressionLoader;
+}
 
 interface CompressionOptions {
   maxSizeMB?: number;
@@ -299,6 +317,8 @@ export function useImageCompression(customOptions: CompressionOptions = {}) {
       ...options,
       ...(wmConfig ? { initialQuality: 0.95 } : {}),
     };
+
+    const imageCompression = await loadImageCompression();
 
     let compressedBlob: Blob;
     try {

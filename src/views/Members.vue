@@ -89,6 +89,10 @@
             :columns="tableColumns"
             :data="members"
             :loading="loading"
+            :aria-label="t('member.title', '成员管理')"
+            virtual
+            virtual-height="640px"
+            :estimate-size="64"
             no-border
             :empty-text="t('member.empty', '暂无匹配的成员记录')"
           >

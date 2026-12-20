@@ -254,12 +254,16 @@ router.beforeEach(async (to, from) => {
     nprogress.start();
   }
 
+  // 与认证/权限校验并行预载目标门户词典，不引入额外瀑布流且保障 0 键名闪烁（0 FOUC）
+  const localeReadyPromise = useI18n()?.ensureRouteLocaleReady?.(to.path);
+
   const requiresAuth = to.matched.some((record) => record.meta.requiresAuth);
   const isGuestRoute = to.matched.some((record) => record.meta.guest);
   const isRootNotFound = to.name === 'RootNotFound';
 
   // 公开分享页完全跳过认证检查
   if (!requiresAuth && !isGuestRoute && !isRootNotFound) {
+    if (localeReadyPromise) await localeReadyPromise;
     return true;
   }
 
@@ -325,6 +329,7 @@ router.beforeEach(async (to, from) => {
           // 未登录属于常规分支，静默留在登录页
         });
     }
+    if (localeReadyPromise) await localeReadyPromise;
     return true;
   }
 
@@ -381,6 +386,7 @@ router.beforeEach(async (to, from) => {
       if (!allowed) {
         // 网络/5xx 瞬态拉取权限失败时不误踢至 Forbidden，放行至页面/侧边栏展示可重试错误态
         if (permissionStatus?.value === 'error') {
+          if (localeReadyPromise) await localeReadyPromise;
           return true;
         }
         if (to.name === DASHBOARD_ROUTE_NAME) {
@@ -390,18 +396,21 @@ router.beforeEach(async (to, from) => {
         return { name: FORBIDDEN_ROUTE_NAME, query: { permission: requiredPermission } };
       }
     }
+    if (localeReadyPromise) await localeReadyPromise;
     return true;
   }
 
   // 2. 根级 404：已登录展示 404，未登录跳登录页
   if (isRootNotFound) {
     if (isAuth) {
+      if (localeReadyPromise) await localeReadyPromise;
       return true;
     }
     skipNextGuestBackgroundAuthCheck = true;
     return '/login';
   }
 
+  if (localeReadyPromise) await localeReadyPromise;
   return true;
 });
 

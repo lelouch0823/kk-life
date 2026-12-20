@@ -28,6 +28,8 @@
               v-else-if="part.type === 'image_url' && part.image_url?.url"
               :src="part.image_url.url"
               :alt="t('ai.attachedImage')"
+              loading="lazy"
+              decoding="async"
               class="max-h-48 max-w-full rounded-lg border border-(--text-inverse)/30 object-contain shadow-sm"
             />
           </template>

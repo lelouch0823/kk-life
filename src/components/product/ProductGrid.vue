@@ -386,8 +386,8 @@ import { formatProductStatusLabel } from '@/utils/display-labels';
 import { resolveDisplayStock, resolveAlertThreshold } from '@/utils/product-display';
 import {
   buildHighlightSegmentsFromIndices,
-  matchTextWithPinyin,
-} from '../../../shared/utils/pinyin-match.js';
+  matchTextWithPinyinReactive,
+} from '@/composables/usePinyinMatcher';
 
 const { t } = useI18n();
 const getCurrencySymbol = (currencyCode) => CURRENCY_SYMBOLS[currencyCode] ?? CURRENCY_SYMBOLS.CNY;
@@ -472,7 +472,7 @@ const getHighlightSegments = (rawText) => {
   const source = String(rawText || '');
   const q = String(props.searchQuery || '').trim();
   if (!source || !q) return [{ text: source, highlighted: false }];
-  const hit = matchTextWithPinyin(source, q);
+  const hit = matchTextWithPinyinReactive(source, q);
   if (hit.matched && hit.indices.length > 0) {
     return buildHighlightSegmentsFromIndices(source, hit.indices);
   }

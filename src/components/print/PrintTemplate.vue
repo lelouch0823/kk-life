@@ -11,6 +11,7 @@
           v-if="safeCompanyLogo"
           :src="safeCompanyLogo"
           :alt="settings.companyName"
+          decoding="async"
           class="print-logo"
         />
         <div>

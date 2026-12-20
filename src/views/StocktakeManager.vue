@@ -111,6 +111,10 @@
             v-else
             :columns="listColumns"
             :data="stocktakes"
+            :aria-label="t('stocktake.title')"
+            virtual
+            virtual-height="600px"
+            :estimate-size="56"
             clickable
             no-border
             row-key="id"
@@ -232,6 +236,10 @@
           <AppTable
             :columns="detailColumns"
             :data="selectedStocktake.items"
+            :aria-label="t('stocktake.detail.title')"
+            virtual
+            virtual-height="600px"
+            :estimate-size="60"
             no-border
             row-key="id"
             :min-rows="5"

@@ -95,9 +95,13 @@
                 :columns="lowStockColumns"
                 :data="data?.lowStockItems || []"
                 :loading="loading"
+                :aria-label="t('inventoryDashboard.lowStock.title')"
                 :empty-text="t('inventoryDashboard.lowStock.empty')"
                 :fill-sparse-space="false"
                 :min-rows="3"
+                virtual
+                virtual-height="420px"
+                :estimate-size="56"
               >
                 <template #cell-productName="{ row }">
                   <div class="min-w-0">
@@ -165,9 +169,13 @@
                 :columns="zeroStockColumns"
                 :data="displayedZeroStockItems"
                 :loading="loading"
+                :aria-label="t('inventoryDashboard.zeroStock.title')"
                 :empty-text="t('inventoryDashboard.zeroStock.empty')"
                 :fill-sparse-space="false"
                 :min-rows="3"
+                virtual
+                virtual-height="420px"
+                :estimate-size="56"
               >
                 <template #cell-productName="{ row }">
                   <div class="min-w-0">
@@ -218,9 +226,13 @@
                 :columns="movementColumns"
                 :data="data?.recentMovements || []"
                 :loading="loading"
+                :aria-label="t('inventoryDashboard.movements.title')"
                 :empty-text="t('inventoryDashboard.movements.empty')"
                 :fill-sparse-space="false"
                 :min-rows="3"
+                virtual
+                virtual-height="420px"
+                :estimate-size="56"
               >
                 <template #cell-productName="{ row }">
                   <div>
@@ -283,9 +295,13 @@
                 :columns="topMovingColumns"
                 :data="data?.topMovingItems || []"
                 :loading="loading"
+                :aria-label="t('inventoryDashboard.topMoving.title')"
                 :empty-text="t('inventoryDashboard.topMoving.empty')"
                 :fill-sparse-space="false"
                 :min-rows="3"
+                virtual
+                virtual-height="420px"
+                :estimate-size="56"
               >
                 <template #cell-productName="{ row }">
                   <div>

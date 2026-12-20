@@ -281,8 +281,14 @@ describe('ProductManager variant hydration', () => {
     expect(wrapper.vm.editingProduct.name).toBe('Second Product');
   });
 
-  it('renders product workflow modal instead of separate detail modal', () => {
+  it('lazily mounts product workflow modal on demand instead of eagerly rendering detail modal', async () => {
     const wrapper = createWrapper();
+
+    // 未打开详情前不挂载异步工作流弹窗，首屏零额外 chunk 下载
+    expect(wrapper.find('[data-testid="workflow-modal"]').exists()).toBe(false);
+
+    wrapper.vm.handleView({ id: 'p-1', name: 'Demo Product' });
+    await wrapper.vm.$nextTick();
 
     expect(wrapper.find('[data-testid="workflow-modal"]').exists()).toBe(true);
     expect(wrapper.html()).not.toContain('header-actions');

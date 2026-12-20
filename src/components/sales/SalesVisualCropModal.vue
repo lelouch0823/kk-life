@@ -34,6 +34,7 @@
           <img
             :src="sourcePreviewUrl"
             :alt="t('sales.visualSearch.cropPreviewAlt', '待识别商品预览')"
+            decoding="async"
             class="pointer-events-none block max-h-[50dvh] max-w-full rounded-lg object-contain select-none"
             draggable="false"
             @error="handlePreviewError"

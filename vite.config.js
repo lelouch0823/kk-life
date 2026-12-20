@@ -39,9 +39,36 @@ const EXCEL_VENDOR_PACKAGES = new Set(['write-excel-file', 'read-excel-file']);
 
 const PDF_CANVAS_VENDOR_PACKAGES = new Set(['html2canvas']);
 
-const PDF_VENDOR_PACKAGES = new Set([
-  'html2pdf.js',
-  'jspdf',
+const PDF_JSPDF_VENDOR_PACKAGES = new Set(['jspdf']);
+
+const LOCALE_SALES_MODULES = new Set([
+  'sales-bundle.js',
+  'sales.js',
+  'order.js',
+  'product.js',
+  'customer.js',
+  'salesperson.js',
+  'eventDisplay.js',
+]);
+
+const LOCALE_ADMIN_MODULES = new Set([
+  'admin-bundle.js',
+  'dashboard.js',
+  'stats.js',
+  'member.js',
+  'settings.js',
+  'fileManager.js',
+  'trash.js',
+  'goodsOverview.js',
+  'purchaseOrder.js',
+  'inventoryDashboard.js',
+  'stocktake.js',
+  'erpSync.js',
+  'oauth.js',
+  'audit.js',
+]);
+
+const PDF_SVG_VENDOR_PACKAGES = new Set([
   'canvg',
   'rgbcolor',
   'stackblur-canvas',
@@ -50,26 +77,86 @@ const PDF_VENDOR_PACKAGES = new Set([
   'performance-now',
 ]);
 
+const PDF_VENDOR_PACKAGES = new Set(['html2pdf.js']);
+
+const PINYIN_SYNC_ABS_PATH = resolve(__dirname, 'shared/utils/pinyin-match.js').replace(/\\/g, '/');
+const PINYIN_BROWSER_ABS_PATH = resolve(__dirname, 'shared/utils/pinyin-match-browser.js').replace(
+  /\\/g,
+  '/'
+);
+
+/**
+ * 浏览器端拼音懒加载重定向插件：
+ * 在 Vite 前端构建期将所有指向 `shared/utils/pinyin-match.js` 的相对/别名导入
+ * 自动重定向至零顶层 `pinyin-pro` 依赖的 `shared/utils/pinyin-match-browser.js`，
+ * 确保 `/sales` 与 `/admin/products` 首屏静态依赖链完全不包含 186 kB `pinyin-vendor`，
+ * 同时 Cloudflare Workers / Node 后端仍保持同步 API 100% 兼容。
+ */
+export function browserPinyinAliasPlugin() {
+  return {
+    name: 'kk-browser-pinyin-alias',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (!source || !importer || !source.includes('pinyin-match')) {
+        return null;
+      }
+      const normalizedImporter = importer.replace(/\\/g, '/');
+      if (
+        normalizedImporter === PINYIN_BROWSER_ABS_PATH ||
+        normalizedImporter === PINYIN_SYNC_ABS_PATH
+      ) {
+        return null;
+      }
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (!resolved) {
+        return null;
+      }
+      const resolvedId = resolved.id.split('?')[0].replace(/\\/g, '/');
+      if (resolvedId === PINYIN_SYNC_ABS_PATH) {
+        return { id: PINYIN_BROWSER_ABS_PATH, external: false };
+      }
+      return null;
+    },
+  };
+}
+
 /**
  * 函数式严格边界分包：
- * 1. 显式将 Rollup 共享虚拟 CJS helper（commonjsHelpers）锚定在已预载的 vue-vendor（仅 ~150B），
- *    彻底禁止 Rollup 将其塞入 pdf-vendor / pdf-canvas-vendor 等按需懒加载包，从而断绝首屏污染。
+ * 1. 显式将 Rollup 共享虚拟 helper（commonjsHelpers 与 vite/preload-helper）锚定在已预载的 vue-vendor，
+ *    彻底禁止 Rollup 将其塞入 pdf-jspdf-vendor / pdf-vendor 等按需懒加载包，断绝首屏反向静态污染。
  * 2. dompurify 独立归属调用方（如 AIChatWidget），禁止并入 pdf-vendor。
- * 3. 非默认英文词典按需动态导入归入具名 locale-en 分包。
+ * 3. PDF 链路按 html2pdf.js（pdf-vendor）/ jspdf（pdf-jspdf-vendor）/ html2canvas（pdf-canvas-vendor）
+ *    / canvg（pdf-svg-vendor）细粒度拆分，彻底消除 > 500 kB 单体 chunk 告警与冗余 polyfill。
+ * 4. 中英词典均按门户（core / sales / admin）精确分包，首屏仅同步载入 zh-CN/core。
  */
 export function resolveManualChunk(id) {
   const normalized = String(id || '').replace(/\\/g, '/');
   if (!normalized) {
     return undefined;
   }
-  if (normalized.includes('commonjsHelpers')) {
+  if (normalized.includes('commonjsHelpers') || normalized.includes('vite/preload-helper')) {
     return 'vue-vendor';
   }
-  if (normalized.startsWith('\0') || normalized.includes('vite/preload-helper')) {
+  if (normalized.startsWith('\0')) {
     return undefined;
   }
-  if (normalized.includes('/src/locales/en/')) {
+  const enLocaleMatch = normalized.match(/\/src\/locales\/en\/([^/]+)$/);
+  if (enLocaleMatch) {
+    const file = enLocaleMatch[1];
+    if (LOCALE_SALES_MODULES.has(file)) return 'locale-en-sales';
+    if (LOCALE_ADMIN_MODULES.has(file)) return 'locale-en-admin';
     return 'locale-en';
+  }
+  const zhLocaleMatch = normalized.match(/\/src\/locales\/zh-CN\/([^/]+)$/);
+  if (zhLocaleMatch) {
+    const file = zhLocaleMatch[1];
+    if (LOCALE_SALES_MODULES.has(file)) return 'locale-zh-sales';
+    if (LOCALE_ADMIN_MODULES.has(file)) return 'locale-zh-admin';
+    return undefined;
+  }
+
+  if (normalized.endsWith('/shared/utils/pinyin-pro-match-entry.js')) {
+    return 'pinyin-vendor';
   }
 
   const nmMarker = '/node_modules/';
@@ -87,8 +174,11 @@ export function resolveManualChunk(id) {
   if (CHART_VENDOR_PACKAGES.has(pkgName)) return 'chart-vendor';
   if (EXCEL_VENDOR_PACKAGES.has(pkgName)) return 'excel-vendor';
   if (PDF_CANVAS_VENDOR_PACKAGES.has(pkgName)) return 'pdf-canvas-vendor';
+  if (PDF_JSPDF_VENDOR_PACKAGES.has(pkgName)) return 'pdf-jspdf-vendor';
+  if (PDF_SVG_VENDOR_PACKAGES.has(pkgName)) return 'pdf-svg-vendor';
   if (PDF_VENDOR_PACKAGES.has(pkgName)) return 'pdf-vendor';
   if (pkgName === 'pinyin-pro') return 'pinyin-vendor';
+  if (pkgName === 'browser-image-compression') return 'image-compression-vendor';
   if (pkgName === 'jszip') return 'zip-vendor';
 
   return undefined;
@@ -96,6 +186,7 @@ export function resolveManualChunk(id) {
 
 export default defineConfig(({ command }) => ({
   plugins: [
+    browserPinyinAliasPlugin(),
     vue(),
     tailwindcss(),
     VitePWA({
@@ -222,9 +313,12 @@ export default defineConfig(({ command }) => ({
 
   // 路径解析
   resolve: {
-    alias: {
-      '@': resolve(__dirname, 'src'),
-      '~': resolve(__dirname)
-    }
-  }
+    alias: [
+      // 使用 html2pdf.js 原生 ESM 源码入口，避免打入 747 kB Webpack UMD 单体包，
+      // 让 jspdf / html2canvas / canvg 各自按需分包并彻底消除 > 500 kB chunk 告警
+      { find: /^html2pdf\.js$/, replacement: 'html2pdf.js/src/index.js' },
+      { find: '@', replacement: resolve(__dirname, 'src') },
+      { find: '~', replacement: resolve(__dirname) },
+    ],
+  },
 }));

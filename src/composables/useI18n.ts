@@ -1,9 +1,11 @@
 import { ref, computed, type Ref, type ComputedRef } from 'vue';
-// 仅同步打入默认基准语言（zh-CN），非默认语言（en-US）通过动态 import() 按需分包加载，
-// 避免首屏入口 main.js 强制承载全量双语词典。
-import zhCN from '@/locales/zh-CN/index';
+// 仅同步打入默认基准语言的核心首屏包（zh-CN/core）；
+// 销售与交易领域（sales）及管理后台运维领域（admin）在进入对应门户路由前由 router.beforeEach 并行预载，
+// 非默认语言（en-US）同样按门户分包按需加载，彻底瘦身首屏 main.js 且确保 0 键名闪烁（0 FOUC）。
+import zhCNCore from '@/locales/zh-CN/core';
 
 export type LocaleCode = 'zh-CN' | 'en-US';
+export type LocaleScope = 'core' | 'sales' | 'admin';
 type LocaleMessages = Record<string, unknown>;
 type LocaleLoader = () => Promise<LocaleMessages>;
 
@@ -17,24 +19,69 @@ const HTML_LANG: Record<LocaleCode, string> = {
   'en-US': 'en',
 };
 
-const LOCALE_LOADERS: Partial<Record<LocaleCode, LocaleLoader>> = {
-  'en-US': async () => {
-    const mod = await import('@/locales/en/index');
-    return (mod.default || mod) as LocaleMessages;
+const SCOPE_LOADERS: Record<LocaleCode, Partial<Record<LocaleScope, LocaleLoader>>> = {
+  'zh-CN': {
+    sales: async () => {
+      const mod = await import('@/locales/zh-CN/sales-bundle');
+      return (mod.default || mod) as LocaleMessages;
+    },
+    admin: async () => {
+      const mod = await import('@/locales/zh-CN/admin-bundle');
+      return (mod.default || mod) as LocaleMessages;
+    },
+  },
+  'en-US': {
+    core: async () => {
+      const mod = await import('@/locales/en/core');
+      return (mod.default || mod) as LocaleMessages;
+    },
+    sales: async () => {
+      const mod = await import('@/locales/en/sales-bundle');
+      return (mod.default || mod) as LocaleMessages;
+    },
+    admin: async () => {
+      const mod = await import('@/locales/en/admin-bundle');
+      return (mod.default || mod) as LocaleMessages;
+    },
   },
 };
 
-const loadedMessages: Partial<Record<LocaleCode, LocaleMessages>> = {
-  'zh-CN': zhCN as LocaleMessages,
+const loadedMessages: Record<LocaleCode, LocaleMessages> = {
+  'zh-CN': { ...(zhCNCore as LocaleMessages) },
+  'en-US': {},
 };
 
-const inflightLoads = new Map<LocaleCode, Promise<boolean>>();
+const loadedScopes: Record<LocaleCode, Set<LocaleScope>> = {
+  'zh-CN': new Set<LocaleScope>(['core']),
+  'en-US': new Set<LocaleScope>(),
+};
+
+// 记录当前会话已进入的门户作用域：切换语言时一并加载全部活跃作用域，确保零回退闪烁
+const activeScopes = new Set<LocaleScope>(['core']);
+const inflightScopeLoads = new Map<string, Promise<boolean>>();
 const localeRevision: Ref<number> = ref(0);
 const loadingLocale: Ref<LocaleCode | null> = ref(null);
 let switchSeq = 0;
 
 const isSupportedLocale = (lang: string): lang is LocaleCode =>
   (SUPPORTED_LOCALES as readonly string[]).includes(lang);
+
+/**
+ * 按路由路径解析需要就绪的词典门户作用域：
+ * - /admin* 需要 core + sales + admin
+ * - /sales* 需要 core + sales
+ * - 登录页、公开画廊/空间等仅需 core（已在 main.js 同步就绪）
+ */
+export function resolveLocaleScopesForPath(path: string = ''): LocaleScope[] {
+  const normalized = String(path || '').trim();
+  if (normalized === '/admin' || normalized.startsWith('/admin/')) {
+    return ['core', 'sales', 'admin'];
+  }
+  if (normalized === '/sales' || normalized.startsWith('/sales/')) {
+    return ['core', 'sales'];
+  }
+  return ['core'];
+}
 
 /** 读取持久化的语言选择（SSR/测试环境无 localStorage 时回退默认值） */
 const readPersistedLocale = (): LocaleCode => {
@@ -57,43 +104,145 @@ const applyDocumentLang = (locale: LocaleCode): void => {
 // 启动时同步 <html lang>（index.html 默认 zh）
 applyDocumentLang(currentLocale.value);
 
-/**
- * 按需加载指定语言词典（Single-Flight 去重，加载失败自动清理并发锁允许重试）
- */
-export async function ensureLocaleLoaded(lang: string): Promise<boolean> {
-  if (!isSupportedLocale(lang)) return false;
-  if (loadedMessages[lang]) return true;
+function mergeScopeMessages(lang: LocaleCode, scope: LocaleScope, dict: LocaleMessages): void {
+  Object.assign(loadedMessages[lang], dict);
+  loadedScopes[lang].add(scope);
+  localeRevision.value += 1;
+}
 
-  const existing = inflightLoads.get(lang);
+/**
+ * 按需加载指定语言的单个门户分包（Single-Flight 去重，加载失败自动清理并发锁允许重试）
+ */
+export async function ensureLocaleScopeLoaded(
+  scope: LocaleScope,
+  lang: string = currentLocale.value
+): Promise<boolean> {
+  if (!isSupportedLocale(lang)) return false;
+  activeScopes.add(scope);
+
+  if (loadedScopes[lang].has(scope)) {
+    return true;
+  }
+
+  const key = `${lang}:${scope}`;
+  const existing = inflightScopeLoads.get(key);
   if (existing) return existing;
 
-  const loader = LOCALE_LOADERS[lang];
-  if (!loader) return false;
+  const loader = SCOPE_LOADERS[lang]?.[scope];
+  if (!loader) {
+    return loadedScopes[lang].has(scope);
+  }
 
-  loadingLocale.value = lang;
   const promise = loader()
     .then((dict) => {
-      loadedMessages[lang] = dict;
-      localeRevision.value += 1;
+      mergeScopeMessages(lang, scope, dict);
       return true;
     })
     .catch((err) => {
-      console.warn(`[i18n] Failed to lazy-load locale "${lang}":`, err);
+      console.warn(`[i18n] Failed to lazy-load locale scope "${key}":`, err);
       return false;
     })
     .finally(() => {
-      inflightLoads.delete(lang);
-      if (loadingLocale.value === lang) {
-        loadingLocale.value = null;
-      }
+      inflightScopeLoads.delete(key);
     });
 
-  inflightLoads.set(lang, promise);
+  inflightScopeLoads.set(key, promise);
   return promise;
 }
 
+/**
+ * 按需加载指定语言的全部当前活跃门户分包（Single-Flight 去重，加载失败可重试）
+ */
+export async function ensureLocaleLoaded(lang: string): Promise<boolean> {
+  if (!isSupportedLocale(lang)) return false;
+  const requiredScopes = [...activeScopes];
+  const allLoaded = requiredScopes.every((scope) => loadedScopes[lang].has(scope));
+  if (allLoaded) return true;
+
+  loadingLocale.value = lang;
+  try {
+    const results = await Promise.all(
+      requiredScopes.map((scope) => ensureLocaleScopeLoaded(scope, lang))
+    );
+    return results.every(Boolean);
+  } finally {
+    if (loadingLocale.value === lang) {
+      loadingLocale.value = null;
+    }
+  }
+}
+
+/**
+ * 路由前置门户词典预载：进入 /sales 或 /admin 前并行确保基准语言（zh-CN）与当前活跃语言的
+ * 目标门户词典均已就绪，实现首屏瘦身与 0 键名闪烁（0 FOUC）。
+ */
+export async function ensureRouteLocaleReady(path: string): Promise<boolean> {
+  const scopes = resolveLocaleScopesForPath(path);
+  for (const scope of scopes) {
+    activeScopes.add(scope);
+  }
+
+  const activeLang = currentLocale.value;
+  const tasks: Array<Promise<boolean>> = [];
+
+  for (const scope of scopes) {
+    if (!loadedScopes[DEFAULT_LOCALE].has(scope)) {
+      tasks.push(ensureLocaleScopeLoaded(scope, DEFAULT_LOCALE));
+    }
+    if (activeLang !== DEFAULT_LOCALE && !loadedScopes[activeLang].has(scope)) {
+      tasks.push(ensureLocaleScopeLoaded(scope, activeLang));
+    }
+  }
+
+  if (tasks.length === 0) {
+    return true;
+  }
+
+  const results = await Promise.all(tasks);
+  return results.every(Boolean);
+}
+
+/**
+ * 测试辅助：在单元测试环境同步注册门户词典（避免未走路由导航的组件单测缺失作用域文案）
+ */
+export function registerLocaleScopeMessages(
+  lang: LocaleCode,
+  scope: LocaleScope,
+  messages: LocaleMessages
+): void {
+  if (!isSupportedLocale(lang)) return;
+  activeScopes.add(scope);
+  mergeScopeMessages(lang, scope, messages);
+}
+
+/**
+ * 测试辅助：将语言分包状态重置为冷启动 core-only 状态（供门户拆包与懒加载行为测试使用）
+ */
+export function resetLocaleScopesForTests(): void {
+  inflightScopeLoads.clear();
+  activeScopes.clear();
+  activeScopes.add('core');
+
+  loadedMessages['zh-CN'] = { ...(zhCNCore as LocaleMessages) };
+  loadedMessages['en-US'] = {};
+
+  loadedScopes['zh-CN'] = new Set<LocaleScope>(['core']);
+  loadedScopes['en-US'] = new Set<LocaleScope>();
+
+  currentLocale.value = DEFAULT_LOCALE;
+  loadingLocale.value = null;
+  localeRevision.value += 1;
+}
+
+/**
+ * 测试诊断辅助：读取当前已加载的门户作用域集合
+ */
+export function getLoadedLocaleScopesForTests(lang: LocaleCode = DEFAULT_LOCALE): LocaleScope[] {
+  return [...(loadedScopes[lang] || [])];
+}
+
 // 若用户持久化偏好为非默认语言，启动后立即后台水合对应语言分包（期间 t() 平滑回退 zh-CN）
-if (!loadedMessages[currentLocale.value]) {
+if (!loadedScopes[currentLocale.value].has('core')) {
   void ensureLocaleLoaded(currentLocale.value);
 }
 
@@ -174,13 +323,14 @@ export function useI18n() {
   };
 
   /**
-   * 切换当前语言：已加载词典同步提交，未加载词典异步按需拉取并带序列号防竞态覆盖
+   * 切换当前语言：已加载全部活跃作用域时同步提交，未加载时异步按需拉取并带序列号防竞态覆盖
    */
   const setLocale = (lang: string): Promise<boolean> => {
     if (!isSupportedLocale(lang)) return Promise.resolve(false);
 
     const mySeq = ++switchSeq;
-    if (loadedMessages[lang]) {
+    const allActiveLoaded = [...activeScopes].every((scope) => loadedScopes[lang].has(scope));
+    if (allActiveLoaded) {
       commitLocale(lang);
       return Promise.resolve(true);
     }
@@ -200,6 +350,8 @@ export function useI18n() {
     isLoadingLocale: computed((): boolean => loadingLocale.value !== null) as ComputedRef<boolean>,
     supportedLocales: [...SUPPORTED_LOCALES] as string[],
     loadLocale: ensureLocaleLoaded,
+    loadLocaleScope: ensureLocaleScopeLoaded,
+    ensureRouteLocaleReady,
     setLocale,
   };
 }

@@ -9,8 +9,8 @@
   <!-- 全局 Toast -->
   <ToastContainer />
 
-  <!-- 全局上传进度面板 -->
-  <UploadProgress />
+  <!-- 全局上传进度面板（仅当队列首次出现上传任务时按需懒加载挂载，避免首屏打包与初始化开销） -->
+  <UploadProgress v-if="hasActivatedUploadProgress" />
 
   <!-- 全局下载与导出进度浮卡（销售端与管理端共用） -->
   <DownloadProgressPanel />
@@ -24,8 +24,8 @@
   <!-- PWA 安装提示 -->
   <PwaInstallPrompt />
 
-  <!-- 管理端按需懒加载组件：AI 助手额外按 stats:read 权限门控，无权角色不下载/不挂载重型依赖 -->
-  <AIChatWidget v-if="canMountAIChat" />
+  <!-- 管理端按需懒加载组件：AI 助手按 stats:read 权限与首次点击唤起双重门控，管理端首屏直省 ~121 kB -->
+  <AIChatWidget v-if="canMountAIChat && hasActivatedAI" />
 
   <!-- 全局命令面板 (⌘K / Ctrl+K) -->
   <CommandPalette v-if="isAdminAuthenticated" />
@@ -38,22 +38,24 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue';
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import ToastContainer from '@/components/ui/ToastContainer.vue';
-import UploadProgress from '@/components/ui/UploadProgress.vue';
 import DownloadProgressPanel from '@/components/ui/DownloadProgressPanel.vue';
 import RouteLoadingPill from '@/components/ui/RouteLoadingPill.vue';
 import ReloadPrompt from '@/components/ReloadPrompt.vue';
 import PwaInstallPrompt from '@/components/PwaInstallPrompt.vue';
 import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
+import { useAI } from '@/composables/useAI';
+import { useUploadQueue } from '@/composables/useUploadQueue';
 import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useCommandPalette } from '@/composables/useCommandPalette';
 import { useI18n } from '@/composables/useI18n';
 import { setHttpTranslator } from '@/utils/http-core';
 
-// 按需懒加载重型全局浮层（避免将 marked / dompurify / browser-image-compression 打入首屏主包）
+// 按需懒加载重型全局浮层（避免将 marked / dompurify / browser-image-compression / UploadProgress 打入首屏主包）
+const UploadProgress = defineAsyncComponent(() => import('@/components/ui/UploadProgress.vue'));
 const AIChatWidget = defineAsyncComponent(() => import('@/components/common/AIChatWidget.vue'));
 const CommandPalette = defineAsyncComponent(() => import('@/components/ui/CommandPalette.vue'));
 const KeyboardShortcutsHelp = defineAsyncComponent(
@@ -63,6 +65,8 @@ const KeyboardShortcutsHelp = defineAsyncComponent(
 const route = useRoute();
 const { isAuthenticated } = useAuth();
 const { hasPermission, permissionsLoaded } = useAccessControl();
+const { isOpen: isAIOpen } = useAI();
+const { hasItems: hasUploadItems } = useUploadQueue();
 const { t } = useI18n();
 setHttpTranslator(t);
 const { register, unregister, attachListener, detachListener } = useKeyboardShortcuts();
@@ -73,9 +77,33 @@ const isAdminAuthenticated = computed(
   () => isAuthenticated.value && route.path.startsWith('/admin')
 );
 
-// AI 助手严格按后端 stats:read 权限门控，无权限用户不下载重型 Markdown/DOMPurify/压缩 chunk
+// AI 助手严格按后端 stats:read 权限门控，且仅在首次唤起（isOpen === true）后按需下载并挂载
 const canMountAIChat = computed(
   () => isAdminAuthenticated.value && permissionsLoaded.value && hasPermission('stats:read')
+);
+const hasActivatedAI = ref(false);
+watch(
+  [canMountAIChat, isAIOpen],
+  ([canMount, open]) => {
+    if (canMount && open) {
+      hasActivatedAI.value = true;
+    } else if (!isAuthenticated.value) {
+      hasActivatedAI.value = false;
+    }
+  },
+  { immediate: true }
+);
+
+// 上传进度面板仅在队列首次存在任务时懒加载，挂载后保活以维持收起/展开平滑动画
+const hasActivatedUploadProgress = ref(Boolean(hasUploadItems.value));
+watch(
+  hasUploadItems,
+  (active) => {
+    if (active) {
+      hasActivatedUploadProgress.value = true;
+    }
+  },
+  { immediate: true }
 );
 
 // 快捷键帮助弹窗状态

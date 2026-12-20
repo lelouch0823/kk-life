@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { ref, reactive, computed } from 'vue';
 import PurchaseOrders from '../PurchaseOrders.vue';
 
@@ -138,6 +138,11 @@ const appSelectStub = {
   `,
 };
 
+async function settleAsyncOverlays() {
+  await vi.dynamicImportSettled();
+  await flushPromises();
+}
+
 function mountPurchaseOrdersShell() {
   return mount(PurchaseOrders, {
     global: {
@@ -211,7 +216,7 @@ describe('PurchaseOrders detail shell', () => {
     mocks.createFromOrders.mockResolvedValue({ id: 'po-from-suggestions' });
   });
 
-  it('renders detail shell while purchase-order detail is still loading', () => {
+  it('renders detail shell while purchase-order detail is still loading', async () => {
     const wrapper = mount(PurchaseOrders, {
       global: {
         stubs: {
@@ -230,6 +235,7 @@ describe('PurchaseOrders detail shell', () => {
         },
       },
     });
+    await settleAsyncOverlays();
 
     expect(wrapper.find('[data-testid="purchase-order-detail-shell"]').exists()).toBe(true);
   });
@@ -280,6 +286,7 @@ describe('PurchaseOrders detail shell', () => {
         },
       },
     });
+    await settleAsyncOverlays();
 
     expect(wrapper.find('[data-testid="purchase-order-detail-retry"]').exists()).toBe(true);
   });
@@ -295,7 +302,7 @@ describe('PurchaseOrders detail shell', () => {
     expect(mocks.loadPurchaseOrderOverview).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps summary, progress, cost, and items regions visible once detail loads', () => {
+  it('keeps summary, progress, cost, and items regions visible once detail loads', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -350,15 +357,18 @@ describe('PurchaseOrders detail shell', () => {
       },
     });
 
+    await settleAsyncOverlays();
     expect(wrapper.find('[data-testid="purchase-order-detail-summary"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="purchase-order-detail-status-chip"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="purchase-order-detail-progress"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="purchase-order-detail-cost"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="purchase-order-detail-items"]').exists()).toBe(true);
+    await settleAsyncOverlays();
+
     expect(wrapper.find('[data-testid="purchase-order-detail-receipts"]').exists()).toBe(true);
   });
 
-  it('renders receipt progress and variant options for loaded purchase-order items', () => {
+  it('renders receipt progress and variant options for loaded purchase-order items', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -422,6 +432,8 @@ describe('PurchaseOrders detail shell', () => {
       },
     });
 
+    await settleAsyncOverlays();
+
     expect(wrapper.get('[data-testid="purchase-order-detail-progress-badge"]').text()).toContain(
       '部分到货'
     );
@@ -451,7 +463,7 @@ describe('PurchaseOrders detail shell', () => {
     ).toContain('Size: Large');
   });
 
-  it('renders receipt ledger history and reversal affordance from purchase-order detail payload', () => {
+  it('renders receipt ledger history and reversal affordance from purchase-order detail payload', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -526,6 +538,8 @@ describe('PurchaseOrders detail shell', () => {
         },
       },
     });
+
+    await settleAsyncOverlays();
 
     expect(wrapper.find('[data-testid="purchase-order-detail-receipts"]').exists()).toBe(true);
     expect(wrapper.get('[data-testid="purchase-order-receipt-card"]').text()).toContain(
@@ -609,7 +623,7 @@ describe('PurchaseOrders detail shell', () => {
     );
   });
 
-  it('does not offer arrived transition while outstanding quantity remains', () => {
+  it('does not offer arrived transition while outstanding quantity remains', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -627,13 +641,14 @@ describe('PurchaseOrders detail shell', () => {
     };
 
     const wrapper = mountPurchaseOrdersShell();
+    await settleAsyncOverlays();
 
     expect(wrapper.get('[data-testid="purchase-order-detail-footer"]').text()).not.toContain(
       'arrived'
     );
   });
 
-  it('offers arrived transition once outstanding quantity is zero', () => {
+  it('offers arrived transition once outstanding quantity is zero', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -651,11 +666,12 @@ describe('PurchaseOrders detail shell', () => {
     };
 
     const wrapper = mountPurchaseOrdersShell();
+    await settleAsyncOverlays();
 
     expect(wrapper.get('[data-testid="purchase-order-detail-footer"]').text()).toContain('Arrived');
   });
 
-  it('shows shortage-closure entry when ordered or shipping purchase orders still have receivable lines', () => {
+  it('shows shortage-closure entry when ordered or shipping purchase orders still have receivable lines', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -683,11 +699,12 @@ describe('PurchaseOrders detail shell', () => {
     };
 
     const wrapper = mountPurchaseOrdersShell();
+    await settleAsyncOverlays();
 
     expect(wrapper.find('[data-testid="purchase-order-open-shortage-modal"]').exists()).toBe(true);
   });
 
-  it('hides receipt reversal entry on completed purchase orders even when a receipt still has reversal quantity', () => {
+  it('hides receipt reversal entry on completed purchase orders even when a receipt still has reversal quantity', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -716,11 +733,12 @@ describe('PurchaseOrders detail shell', () => {
     };
 
     const wrapper = mountPurchaseOrdersShell();
+    await settleAsyncOverlays();
 
     expect(wrapper.find('[data-testid="purchase-order-open-reversal-modal"]').exists()).toBe(false);
   });
 
-  it('hides cancel action once an ordered purchase order already has received quantity', () => {
+  it('hides cancel action once an ordered purchase order already has received quantity', async () => {
     mocks.detailState.detailLoading = false;
     mocks.detailState.detail = {
       id: 'po-1',
@@ -748,6 +766,7 @@ describe('PurchaseOrders detail shell', () => {
     };
 
     const wrapper = mountPurchaseOrdersShell();
+    await settleAsyncOverlays();
 
     expect(
       wrapper.get('[data-testid="purchase-order-detail-footer"]').findAll('button')
@@ -784,7 +803,9 @@ describe('PurchaseOrders detail shell', () => {
     };
 
     const wrapper = mountPurchaseOrdersShell();
+    await settleAsyncOverlays();
     await wrapper.get('[data-testid="purchase-order-open-cost-modal"]').trigger('click');
+    await settleAsyncOverlays();
 
     expect(wrapper.get('[data-testid="purchase-order-cost-modal"]').exists()).toBe(true);
     expect(wrapper.text()).not.toContain('执行成本分摊');
@@ -829,7 +850,9 @@ describe('PurchaseOrders detail shell', () => {
     };
 
     const wrapper = mountPurchaseOrdersShell();
+    await settleAsyncOverlays();
     await wrapper.get('[data-testid="purchase-order-open-reversal-modal"]').trigger('click');
+    await settleAsyncOverlays();
     await wrapper.vm.submitReceiptReversal();
 
     expect(mocks.reverseReceipt).toHaveBeenCalledWith('po-1', 'receipt-1', { reason: undefined });

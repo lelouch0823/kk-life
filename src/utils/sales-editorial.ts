@@ -1,8 +1,8 @@
 import {
   buildHighlightSegmentsFromIndices,
   isPinyinCandidateQuery,
-  matchTextWithPinyin,
-} from '../../shared/utils/pinyin-match.js';
+  matchTextWithPinyinReactive,
+} from '@/composables/usePinyinMatcher';
 
 /**
  * 销售端 Editorial Ivory / Obsidian 辅助工具（纯函数，无框架耦合）
@@ -226,7 +226,7 @@ export function splitHighlightSegments(
   }
 
   if (!anyDirectHit && isPinyinCandidateQuery(keyword)) {
-    const pyHit = matchTextWithPinyin(source, keyword);
+    const pyHit = matchTextWithPinyinReactive(source, keyword);
     if (pyHit.matched && pyHit.indices.length > 0) {
       return buildHighlightSegmentsFromIndices(source, pyHit.indices);
     }

@@ -22,8 +22,9 @@
           type="button"
           variant="surface"
           size="sm"
+          shape="pill"
           data-testid="product-category-manage-trigger"
-          class="!h-9 !rounded-full !px-3 max-sm:!w-9 max-sm:!px-0"
+          class="h-9 max-sm:size-9 max-sm:px-0"
           :title="t('product.categoryTree.manageButton')"
           :aria-label="t('product.categoryTree.manageButton')"
           @click="showCategoryDrawer = true"
@@ -44,7 +45,9 @@
             data-testid="product-import-trigger"
             variant="ghost"
             size="sm"
-            class="!h-8 !w-8 !rounded-full !p-0 text-(--text-secondary) hover:text-info"
+            shape="circle"
+            icon-only
+            class="text-(--text-secondary) hover:text-info"
             :title="t('product.action.import')"
             :aria-label="t('product.action.import')"
             @click="showImportModal = true"
@@ -58,7 +61,9 @@
             data-testid="product-export-trigger"
             variant="ghost"
             size="sm"
-            class="!h-8 !w-8 !rounded-full !p-0 text-(--text-secondary) hover:text-info"
+            shape="circle"
+            icon-only
+            class="text-(--text-secondary) hover:text-info"
             :title="t('product.action.export')"
             :aria-label="t('product.action.export')"
             @click="handleExport"
@@ -70,7 +75,9 @@
             type="button"
             variant="ghost"
             size="sm"
-            class="!h-8 !w-8 !rounded-full !p-0 text-(--text-secondary) hover:text-(--color-primary-text)"
+            shape="circle"
+            icon-only
+            class="text-(--text-secondary) hover:text-(--color-primary-text)"
             :title="t('product.manager.stats_overview')"
             :aria-label="t('product.manager.stats_overview')"
             @click="showStatsModal = true"
@@ -86,7 +93,8 @@
           data-testid="product-create-trigger"
           variant="primary"
           size="sm"
-          class="!h-9 !rounded-full !px-4 whitespace-nowrap shadow-sm max-sm:!w-9 max-sm:!px-0"
+          shape="pill"
+          class="h-9 px-4 whitespace-nowrap shadow-sm max-sm:size-9 max-sm:px-0"
           :title="t('product.action.create')"
           :aria-label="t('product.action.create')"
           @click="handleCreate"
@@ -123,8 +131,9 @@
           <AppButton
             type="button"
             size="sm"
+            shape="pill"
             :variant="isAllQuickFilterActive ? 'primary' : 'surface'"
-            class="!h-8 shrink-0 !rounded-full !px-3.5 text-xs"
+            class="px-3.5"
             @click="handleSelectAllQuickFilter"
           >
             <span>{{ t('product.filters.status.all') }}</span>
@@ -139,8 +148,8 @@
           <AppButton
             type="button"
             size="sm"
+            shape="pill"
             :variant="filters.status === 'active' ? 'primary' : 'surface'"
-            class="!h-8 shrink-0 !rounded-full !px-3 text-xs"
             @click="toggleQuickStatus('active')"
           >
             {{ t('product.filters.status.active') }}
@@ -149,8 +158,8 @@
           <AppButton
             type="button"
             size="sm"
+            shape="pill"
             :variant="filters.status === 'archived' ? 'primary' : 'surface'"
-            class="!h-8 shrink-0 !rounded-full !px-3 text-xs"
             @click="toggleQuickStatus('archived')"
           >
             {{ t('product.filters.status.archived') }}
@@ -159,8 +168,8 @@
           <AppButton
             type="button"
             size="sm"
+            shape="pill"
             :variant="filters.hasStock === 'low_stock' ? 'primary' : 'surface'"
-            class="!h-8 shrink-0 !rounded-full !px-3 text-xs"
             @click="toggleQuickStock('low_stock')"
           >
             {{ t('product.stats.low_stock') }}
@@ -169,8 +178,8 @@
           <AppButton
             type="button"
             size="sm"
+            shape="pill"
             :variant="filters.hasStock === 'out_of_stock' ? 'primary' : 'surface'"
-            class="!h-8 shrink-0 !rounded-full !px-3 text-xs"
             @click="toggleQuickStock('out_of_stock')"
           >
             {{ t('product.filters.outOfStock') }}
@@ -187,8 +196,8 @@
             :key="node.id"
             type="button"
             size="sm"
+            shape="pill"
             :variant="activeRootCategory?.id === node.id ? 'primary' : 'surface'"
-            class="!h-8 shrink-0 !rounded-full !px-3 text-xs"
             @click="handleToggleRootCategory(node)"
           >
             <span>{{ node.name }}</span>
@@ -209,9 +218,9 @@
         >
           <AppButton
             type="button"
-            size="sm"
+            size="xs"
+            shape="pill"
             :variant="filters.category === activeRootCategory.name ? 'primary' : 'ghost'"
-            class="!h-7 !rounded-full !px-2.5 text-xs"
             @click="handleCategorySelect(activeRootCategory.id)"
           >
             {{ t('product.categoryTree.allInGroupShort', { name: activeRootCategory.name }) }}
@@ -221,9 +230,9 @@
             v-for="child in activeRootCategory.children"
             :key="child.id"
             type="button"
-            size="sm"
+            size="xs"
+            shape="pill"
             :variant="filters.category === child.name ? 'primary' : 'surface'"
-            class="!h-7 !rounded-full !px-2.5 text-xs"
             @click="handleCategorySelect(child.id)"
           >
             <span>{{ child.name }}</span>
@@ -247,6 +256,8 @@
               v-if="visualPreviewUrl"
               :src="visualPreviewUrl"
               :alt="t('product.search.visualBannerTitle')"
+              loading="lazy"
+              decoding="async"
               class="size-11 shrink-0 rounded-lg border border-(--border-color) bg-(--bg-card) object-cover"
             />
             <div class="min-w-0">
@@ -264,7 +275,7 @@
               type="button"
               variant="surface"
               size="sm"
-              class="!h-8 !rounded-full !px-3 text-xs"
+              shape="pill"
               @click="showVisualCropModal = true"
             >
               {{ t('product.search.visualRecrop') }}
@@ -273,7 +284,8 @@
               type="button"
               variant="ghost"
               size="sm"
-              class="!h-8 !rounded-full !px-3 text-xs text-(--text-secondary)"
+              shape="pill"
+              class="text-(--text-secondary)"
               @click="exitVisualSearch"
             >
               <template #icon-left>
@@ -303,8 +315,9 @@
               :key="chip.key"
               type="button"
               variant="surface"
-              size="sm"
-              class="!h-7 !gap-1 !rounded-full !border-primary/30 !bg-primary/5 !px-2.5 text-[11px] text-(--text-main)"
+              size="xs"
+              shape="pill"
+              class="gap-1 border-primary/30 bg-primary/5 text-[11px] text-(--text-main)"
               @click="removeFilterChip(chip.key)"
             >
               <span>{{ chip.label }}</span>
@@ -315,8 +328,8 @@
           <AppButton
             type="button"
             variant="link"
-            size="sm"
-            class="!h-7 !px-1 text-xs text-(--text-secondary) hover:text-(--color-primary-text)"
+            size="xs"
+            class="h-7 px-1 text-xs text-(--text-secondary) hover:text-(--color-primary-text)"
             @click="clearAllFilters"
           >
             {{ t('product.filterDrawer.clearAll') }}
@@ -325,13 +338,18 @@
       </div>
     </template>
 
-    <!-- Stats Modal (Popup) -->
+    <!-- Stats Modal (Popup，首次打开时按需加载统计 chunk) -->
     <Modal v-model="showStatsModal" :title="t('product.manager.stats_overview')">
-      <ProductStats :active="showStatsModal" :filters="filters" />
+      <ProductStats
+        v-if="mountedOverlays.stats || showStatsModal"
+        :active="showStatsModal"
+        :filters="filters"
+      />
     </Modal>
 
-    <!-- 全维筛选抽屉（销售端双栏抽屉） -->
+    <!-- 全维筛选抽屉（首次打开按需懒加载） -->
     <ProductFilterDrawer
+      v-if="mountedOverlays.filterDrawer || showFilterDrawer"
       v-model="showFilterDrawer"
       :category-tree="categoryTree"
       :category-options="categoryOptions"
@@ -340,9 +358,9 @@
       @apply="handleApplyDrawerFilters"
     />
 
-    <!-- 分类管理抽屉（按 products:manage 门控展开 CategoryTree） -->
+    <!-- 分类管理抽屉（按 products:manage 门控且首次打开按需懒加载） -->
     <ProductCategoryDrawer
-      v-if="canManageProducts"
+      v-if="canManageProducts && (mountedOverlays.categoryDrawer || showCategoryDrawer)"
       v-model="showCategoryDrawer"
       :nodes="categoryTree"
       :selected-id="selectedCategoryId"
@@ -364,11 +382,16 @@
       @repick="triggerVisualFilePick"
     />
 
-    <!-- Import Modal -->
-    <ProductImportModal v-model="showImportModal" @success="handleModalSuccess" />
+    <!-- Import Modal（首次打开按需懒加载，避免首屏下载 57 kB 导入引擎） -->
+    <ProductImportModal
+      v-if="mountedOverlays.importModal || showImportModal"
+      v-model="showImportModal"
+      @success="handleModalSuccess"
+    />
 
-    <!-- Export Modal -->
+    <!-- Export Modal（首次打开按需懒加载） -->
     <ProductExportModal
+      v-if="mountedOverlays.exportModal || showExportModal"
       v-model="showExportModal"
       :filters="filters"
       :selected-ids="selectedIds"
@@ -414,8 +437,9 @@
       </template>
     </Modal>
 
-    <!-- 删除商品：不可逆 + 级联，输入名称确认 -->
+    <!-- 删除商品：不可逆 + 级联，首次打开按需懒加载 -->
     <DestructiveConfirmModal
+      v-if="mountedOverlays.deleteModal || showDeleteModal"
       v-model="showDeleteModal"
       :title="t('common.delete')"
       :description="t('product.action.delete_confirm_message', { name: deleteTargetProduct?.name || '' })"
@@ -426,9 +450,9 @@
       @confirm="confirmDeleteProduct"
     />
 
-    <!-- Category Form Modal -->
+    <!-- Category Form Modal（首次打开按需懒加载） -->
     <CategoryFormModal
-      v-if="canManageProducts"
+      v-if="canManageProducts && (mountedOverlays.categoryFormModal || showCategoryFormModal)"
       v-model="showCategoryFormModal"
       :category="editingCategory"
       :default-parent-id="categoryFormParentId"
@@ -437,8 +461,9 @@
       @submit="handleCategoryFormSubmit"
     />
 
-    <!-- Create/Edit Modal -->
+    <!-- Create/Edit Modal（首次打开按需懒加载，大幅压缩 ProductManager 主 chunk） -->
     <ProductCreateModal
+      v-if="mountedOverlays.createModal || showCreateModal"
       v-model="showCreateModal"
       :edit-mode="isEditMode"
       :initial-data="editingProduct"
@@ -456,8 +481,9 @@
       @created="handleShareCreated"
     />
 
-    <!-- Detail Modal -->
+    <!-- Detail Workflow Modal（首次打开按需懒加载） -->
     <ProductWorkflowModal
+      v-if="mountedOverlays.workflowModal || showDetailModal"
       v-model:show="showDetailModal"
       :product="viewingProduct"
       :can-manage="canManageProducts"
@@ -622,7 +648,7 @@
     </template>
 
     <ProductBatchActions
-      v-if="canManageProducts"
+      v-if="canManageProducts && (mountedOverlays.batchActions || selectedIds.length > 0)"
       :selected-count="selectedIds.length"
       :processing="batchProcessing"
       @cancel="selectedIds = []"
@@ -664,23 +690,30 @@ import { useToast } from '@/composables/useToast';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useManagedListSelection } from '@/composables/useManagedListSelection';
 import { useConfirmDialog } from '@/composables/useConfirmDialog';
+// 低频重型弹窗与抽屉全部按需异步代码分割，压缩 ProductManager 主视图首屏 chunk
 const ProductStats = defineAsyncComponent(() => import('./product/ProductStats.vue'));
 const ProductImportModal = defineAsyncComponent(() => import('./product/ProductImportModal.vue'));
 const ProductExportModal = defineAsyncComponent(() => import('./product/ProductExportModal.vue'));
 const SalesVisualCropModal = defineAsyncComponent(() =>
   import('@/components/sales/SalesVisualCropModal.vue')
 );
+const ProductFilterDrawer = defineAsyncComponent(() => import('./product/ProductFilterDrawer.vue'));
+const ProductCategoryDrawer = defineAsyncComponent(() =>
+  import('./product/ProductCategoryDrawer.vue')
+);
+const ProductCreateModal = defineAsyncComponent(() => import('./product/ProductCreateModal.vue'));
+const ProductWorkflowModal = defineAsyncComponent(() =>
+  import('./product/ProductWorkflowModal.vue')
+);
+const ProductBatchActions = defineAsyncComponent(() => import('./product/ProductBatchActions.vue'));
+const SpaceCreateModal = defineAsyncComponent(() => import('@/components/SpaceCreateModal.vue'));
+const CategoryFormModal = defineAsyncComponent(() => import('@/components/CategoryFormModal.vue'));
+const DestructiveConfirmModal = defineAsyncComponent(() =>
+  import('@/components/common/DestructiveConfirmModal.vue')
+);
 import ProductSearchBar from './product/ProductSearchBar.vue';
-import ProductFilterDrawer from './product/ProductFilterDrawer.vue';
-import ProductCategoryDrawer from './product/ProductCategoryDrawer.vue';
 import ProductTable from './product/ProductTable.vue';
-import ProductCreateModal from './product/ProductCreateModal.vue';
-import ProductWorkflowModal from './product/ProductWorkflowModal.vue';
 import ProductGrid from './product/ProductGrid.vue';
-import ProductBatchActions from './product/ProductBatchActions.vue';
-import SpaceCreateModal from '@/components/SpaceCreateModal.vue';
-import CategoryFormModal from '@/components/CategoryFormModal.vue';
-import DestructiveConfirmModal from '@/components/common/DestructiveConfirmModal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -1836,5 +1869,57 @@ routeQueryScope.watchQueryParam(
     }
   },
   { immediate: true, ignoreEmpty: true }
+);
+// 低频弹窗首次打开锁存：首次打开前零下载，打开后保活以保留关闭离场动画
+const mountedOverlays = reactive({
+  stats: false,
+  filterDrawer: false,
+  categoryDrawer: false,
+  importModal: false,
+  exportModal: false,
+  deleteModal: false,
+  categoryFormModal: false,
+  createModal: false,
+  workflowModal: false,
+  batchActions: false,
+});
+
+watch(
+  [
+    showStatsModal,
+    showFilterDrawer,
+    showCategoryDrawer,
+    showImportModal,
+    showExportModal,
+    showDeleteModal,
+    showCategoryFormModal,
+    showCreateModal,
+    showDetailModal,
+    () => selectedIds.value.length > 0,
+  ],
+  ([
+    stats,
+    filterDrawer,
+    categoryDrawer,
+    importModal,
+    exportModal,
+    deleteModal,
+    categoryFormModal,
+    createModal,
+    workflowModal,
+    batchActions,
+  ]) => {
+    if (stats) mountedOverlays.stats = true;
+    if (filterDrawer) mountedOverlays.filterDrawer = true;
+    if (categoryDrawer) mountedOverlays.categoryDrawer = true;
+    if (importModal) mountedOverlays.importModal = true;
+    if (exportModal) mountedOverlays.exportModal = true;
+    if (deleteModal) mountedOverlays.deleteModal = true;
+    if (categoryFormModal) mountedOverlays.categoryFormModal = true;
+    if (createModal) mountedOverlays.createModal = true;
+    if (workflowModal) mountedOverlays.workflowModal = true;
+    if (batchActions) mountedOverlays.batchActions = true;
+  },
+  { immediate: true }
 );
 </script>

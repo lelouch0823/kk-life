@@ -16,6 +16,7 @@
           v-if="flight.imageUrl"
           :src="flight.imageUrl"
           alt=""
+          decoding="async"
           class="size-full rounded-full object-contain p-0.5"
         />
         <AppIcon

@@ -317,4 +317,44 @@ describe('ErpSync display labels', () => {
     expect(directionSelect.props('modelValue')).toBe('bidirectional');
     expect(wrapper.find('[data-testid="erp-sync-unsupported-capability-hint"]').exists()).toBe(true);
   });
+
+  it('reuses aggregated conn.stats from connection list response and skips N+1 /stats requests', async () => {
+    mocks.request.mockImplementation((url) => {
+      if (url === '/api/manage/erp-sync/connections') {
+        return Promise.resolve(
+          jsonResponse({
+            data: [
+              {
+                id: 'conn-agg-1',
+                name: 'Aggregated ERP 1',
+                adapterType: 'generic',
+                syncDirection: 'push',
+                enabled: true,
+                baseUrl: 'https://erp-1.example.test',
+                stats: { total: 42, success: 39, failed: 2, pending: 1 },
+              },
+              {
+                id: 'conn-agg-2',
+                name: 'Aggregated ERP 2',
+                adapterType: 'generic',
+                syncDirection: 'push',
+                enabled: true,
+                baseUrl: 'https://erp-2.example.test',
+                stats: { total: 10, success: 10, failed: 0, pending: 0 },
+              },
+            ],
+          })
+        );
+      }
+      throw new Error(`Unexpected N+1 stats request: ${url}`);
+    });
+
+    const wrapper = createWrapper();
+    await flushPromises();
+
+    expect(mocks.request).toHaveBeenCalledTimes(1);
+    expect(wrapper.text()).toContain('42');
+    expect(wrapper.text()).toContain('39');
+    expect(wrapper.text()).toContain('10');
+  });
 });

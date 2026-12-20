@@ -581,6 +581,18 @@ function abortBackgroundLoads() {
   }
 }
 
+function hasValidConnectionStats(value) {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Number.isFinite(Number(value.total)) &&
+    Number.isFinite(Number(value.success)) &&
+    Number.isFinite(Number(value.failed)) &&
+    Number.isFinite(Number(value.pending))
+  );
+}
+
 async function loadConnections() {
   const reqId = ++loadReqId;
   if (connectionsAbortController) {
@@ -609,7 +621,17 @@ async function loadConnections() {
       }
     }
     for (const conn of connections.value) {
-      void loadStats(conn.id);
+      // 若列表响应已聚合附带 conn.stats，直接复用以消除 N+1 统计请求；缺失时平滑回退单连接查询
+      if (hasValidConnectionStats(conn?.stats)) {
+        stats.value[conn.id] = {
+          total: Number(conn.stats.total),
+          success: Number(conn.stats.success),
+          failed: Number(conn.stats.failed),
+          pending: Number(conn.stats.pending),
+        };
+      } else {
+        void loadStats(conn.id);
+      }
     }
   } catch (err) {
     if (reqId !== loadReqId || isAbortError(err)) return;

@@ -59,6 +59,8 @@
               <img
                 :src="line.snapshotImageUrl"
                 :alt="line.snapshotName || t('order.form.productName')"
+                loading="lazy"
+                decoding="async"
                 class="size-full object-contain"
               />
             </div>
