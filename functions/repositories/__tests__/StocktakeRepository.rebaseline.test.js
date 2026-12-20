@@ -147,10 +147,13 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
 
     expect(result).toMatchObject({ adjustedCount: 1, totalDelta: 0 });
     expect(inventoryService.buildMutationStatements).not.toHaveBeenCalled();
-    // 仅标记语句 + changes()=1 断言，无库存写入
-    expect(calls.batches[0]).toHaveLength(2);
+    // 常规小规模盘点（总语句 <= 100）：项级标记 + 终态推进 + Outbox 同批原子提交，且无库存写入
+    expect(calls.batches).toHaveLength(1);
     expect(calls.batches[0][0].sql).toContain('UPDATE stocktake_items SET adjusted_at');
     expect(calls.batches[0][1].sql).toContain('guard_ok');
+    expect(calls.batches[0].some((s) => s.sql.includes("SET status = 'adjusted'"))).toBe(true);
+    expect(calls.batches[0].some((s) => s.sql.includes('INSERT INTO domain_outbox'))).toBe(true);
+    expect(calls.batches[0].some((s) => s.sql.includes('UPDATE product_variants'))).toBe(false);
   });
 
   it('posts rebased delta and records baseline in ledger metadata', async () => {

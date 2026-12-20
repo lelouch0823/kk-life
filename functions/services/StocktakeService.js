@@ -482,14 +482,98 @@ export class StocktakeService {
       let chunkOutboxEmittedCount = 0;
       const chunkOutboxStatementCount =
         1 + (getDomainEventDefinition('stocktake_adjusted')?.consumers?.length || 0);
+      const finalizeStatementCount = 2 + chunkOutboxStatementCount;
       const totalItemStatementCount = itemGroups.reduce(
         (sum, group) => sum + group.statements.length,
         0
       );
-      const usePerChunkOutbox = totalItemStatementCount > D1_MAX_BATCH_SIZE;
-      const maxChunkPayloadStatements = usePerChunkOutbox
-        ? D1_MAX_BATCH_SIZE - chunkOutboxStatementCount
-        : D1_MAX_BATCH_SIZE;
+
+      // P2-1 彻底根治尾块 409 零 Outbox 盲区：
+      // 1) 当明细 + 终态推进 + 完整 stocktake_adjusted Outbox 总语句 <= 100 时，合并进唯一单次 executeAtomicBatch，
+      //    彻底消除“第 1 批改库存成功、第 2 批 finalize 409 导致零缓存失效事件”的窗口；
+      // 2) 当总语句 > 100 必须分批时，强制开启 usePerChunkOutbox = true，每一块独立提交的明细批均自带事务性 Outbox 失效事件！
+      if (totalItemStatementCount + finalizeStatementCount <= D1_MAX_BATCH_SIZE) {
+        const completedAt = this.now();
+        const singleBatchItemStatements = [];
+        let singleBatchDelta = 0;
+        const singleBatchVariantIds = [];
+        const singleBatchProductIdSet = new Set();
+
+        for (const group of itemGroups) {
+          singleBatchItemStatements.push(...group.statements);
+          singleBatchDelta += Number(group.absDelta || 0);
+          if (group.variantWritten && group.item.variant_id) {
+            singleBatchVariantIds.push(group.item.variant_id);
+            if (group.productId) singleBatchProductIdSet.add(group.productId);
+          }
+        }
+
+        const affectedProductIds =
+          singleBatchProductIdSet.size > 0
+            ? [...singleBatchProductIdSet]
+            : await this.repo.findAffectedProductIds(stocktakeId);
+
+        const singleFinalizeStatements = [
+          this.repo.buildFinalizeAdjustedStatement({
+            stocktakeId,
+            completedAt,
+            claimTimestamp,
+          }),
+          buildPreviousWriteAssertionStatement(this.db),
+          ...this._buildStocktakeAdjustedOutboxStatements({
+            stocktakeId,
+            adjustedBy: options.adjustedBy || null,
+            adjustedCount: processedItemCount,
+            totalDelta: singleBatchDelta,
+            variantIds: singleBatchVariantIds,
+            productIds: affectedProductIds,
+            partial: false,
+            commandId: options.commandId || null,
+            correlationId: options.correlationId || null,
+            occurredAt: completedAt,
+          }),
+        ];
+
+        try {
+          await executeAtomicBatch(this.db, [
+            ...singleBatchItemStatements,
+            ...singleFinalizeStatements,
+          ]);
+        } catch (error) {
+          await this.repo.clearAdjustingClaim(stocktakeId, claimTimestamp);
+          const baselineDrifted = isPreviousWriteAssertionError(error);
+          const conflictError = new ConflictError(
+            `盘点调整部分完成（0/${itemGroups.length} 项）：` +
+              (baselineDrifted
+                ? '盘点调整期间库存已变动，请重试（重试将按最新库存重基线）。'
+                : `${error?.message || error}。`) +
+              '重试将从剩余未调整项继续，已调整项不会重复计入'
+          );
+          conflictError.appliedVariantIds = [];
+          conflictError.affectedProductIds = [];
+          throw conflictError;
+        }
+
+        try {
+          await inventoryService.refreshProjections(singleBatchVariantIds);
+        } catch (refreshError) {
+          console.error(
+            '[StocktakeService.adjustInventory] post-commit projection refresh failed:',
+            refreshError
+          );
+        }
+
+        return {
+          adjustedCount: processedItemCount,
+          skippedMissingCount,
+          totalDelta: singleBatchDelta,
+          appliedVariantIds: singleBatchVariantIds,
+          affectedProductIds,
+        };
+      }
+
+      const usePerChunkOutbox = true;
+      const maxChunkPayloadStatements = D1_MAX_BATCH_SIZE - chunkOutboxStatementCount;
 
       try {
         let chunk = [];
@@ -505,8 +589,8 @@ export class StocktakeService {
           let batchStatements = chunk;
           let emittedChunkOutbox = false;
 
-          // P2-1：多块提交时，每块自带事务性 stocktake_adjusted Outbox 失效事件，
-          // 即使进程在后续块崩溃退出也能保证已提交块的边缘缓存与看板即时失效。
+          // P2-1：必须分批提交时，每一块自带事务性 stocktake_adjusted Outbox 失效事件，
+          // 即使后续块或末尾 finalize 遭遇 409/崩溃，已提交块的边缘缓存与看板仍保证即时失效。
           if (usePerChunkOutbox && chunkVariantIds.length > 0) {
             const uniqueChunkProducts = [...new Set(chunkProductIds.filter(Boolean))];
             const chunkOutboxStmts = this._buildStocktakeAdjustedOutboxStatements({
@@ -643,6 +727,7 @@ export class StocktakeService {
     try {
       await executeAtomicBatch(this.db, finalizeStatements);
     } catch (error) {
+      await this.repo.clearAdjustingClaim(stocktakeId, claimTimestamp);
       if (isPreviousWriteAssertionError(error)) {
         throw new ConflictError('盘点单状态在调整过程中被并发修改，请核对明细后重试');
       }

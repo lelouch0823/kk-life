@@ -206,10 +206,12 @@ export class PurchaseOrderRepository {
       throw new Error('failed to create purchase order');
     }
 
-    // 超 98 明细回退：先建草稿头 + 分块加明细（带 confirmed 守卫）+ 失败清理草稿
+    // 超 98 明细回退：先建草稿头 + 分块加明细（透传 requireConfirmedPreOrder 守卫）+ 失败原子清理草稿明细与草稿头
     const po = await this.create(data);
     try {
-      await this.addItems(po.id, hydratedItems);
+      await this.addItems(po.id, hydratedItems, {
+        requireConfirmedPreOrder: uniqueConfirmedIds.length > 0,
+      });
       if (uniqueConfirmedIds.length > 0 && typeof this.db?.batch === 'function') {
         await executeAtomicBatch(this.db, [
           buildBooleanAssertionStatement(
@@ -222,7 +224,7 @@ export class PurchaseOrderRepository {
       return po;
     } catch (error) {
       try {
-        await this.deleteIfEmptyDraft(po.id);
+        await this.deleteDraftWithItems(po.id);
       } catch (cleanupError) {
         console.error('Purchase-order draft cleanup failed:', cleanupError);
       }
@@ -231,6 +233,44 @@ export class PurchaseOrderRepository {
       }
       throw error;
     }
+  }
+
+  /**
+   * 仅限草稿状态（status = 'draft'）：同 batch 原子清理新建失败的半成品采购单明细与草稿头，
+   * 防止超 98 明细回退失败后残留半成品草稿锁死预订单绑定校验。
+   */
+  async deleteDraftWithItems(id) {
+    if (!id) return false;
+    const deleteItemsStatement = this.db
+      .prepare(
+        `DELETE FROM purchase_order_items
+         WHERE po_id = ?
+           AND EXISTS (
+             SELECT 1
+             FROM purchase_orders
+             WHERE id = ?
+               AND status = 'draft'
+           )`
+      )
+      .bind(id, id);
+    const deleteHeaderStatement = this.db
+      .prepare(
+        `DELETE FROM purchase_orders
+         WHERE id = ?
+           AND status = 'draft'`
+      )
+      .bind(id);
+
+    if (typeof this.db?.batch === 'function') {
+      const results = await executeAtomicBatch(this.db, [
+        deleteItemsStatement,
+        deleteHeaderStatement,
+      ]);
+      return hasChanges(results?.[1]);
+    }
+    await deleteItemsStatement.run();
+    const result = await deleteHeaderStatement.run();
+    return hasChanges(result);
   }
 
   async deleteIfEmptyDraft(id) {
@@ -391,9 +431,15 @@ export class PurchaseOrderRepository {
    * 批量添加明细
    * @param {string} poId
    * @param {Array<{product_id, pre_order_id, quantity, unit_cost}>} items
+   * @param {{ requireConfirmedPreOrder?: boolean }} [options]
    */
-  async addItems(poId, items, _options = undefined) {
-    return addPurchaseOrderItems({ db: this.db, poId, items });
+  async addItems(poId, items, options = undefined) {
+    return addPurchaseOrderItems({
+      db: this.db,
+      poId,
+      items,
+      requireConfirmedPreOrder: Boolean(options?.requireConfirmedPreOrder),
+    });
   }
 
   /**

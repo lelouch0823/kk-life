@@ -104,7 +104,12 @@ async function resolveAddItemsAssertionError(db, poId) {
   return new ConflictError('采购单明细写入冲突（状态变更或预订单行已绑定），请刷新后重试');
 }
 
-export async function addPurchaseOrderItems({ db, poId, items }) {
+export async function addPurchaseOrderItems({
+  db,
+  poId,
+  items,
+  requireConfirmedPreOrder = false,
+}) {
   if (!items || items.length === 0) return [];
 
   const now = Date.now();
@@ -123,7 +128,13 @@ export async function addPurchaseOrderItems({ db, poId, items }) {
     createdIds.push(id);
     preparedEntries.push({
       id,
-      statement: buildInsertPurchaseOrderItemStatement(db, { id, poId, item, now }),
+      statement: buildInsertPurchaseOrderItemStatement(db, {
+        id,
+        poId,
+        item,
+        now,
+        requireConfirmedPreOrder: Boolean(requireConfirmedPreOrder),
+      }),
     });
   }
 

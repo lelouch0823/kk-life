@@ -757,15 +757,217 @@ export class DemandService {
       shipmentDelta: effect.consumesReservation ? -quantity : 0,
     };
 
-    if (typeof this.db?.prepare === 'function' && payload?.variantId && reservationDelta !== 0) {
+    const hasMultiLineDeltas =
+      Array.isArray(payload?.lineDeltas) &&
+      payload.lineDeltas.length > 0 &&
+      Boolean(payload?.orderId);
+
+    if (
+      typeof this.db?.prepare === 'function' &&
+      payload?.variantId &&
+      (reservationDelta !== 0 || hasMultiLineDeltas)
+    ) {
       const timestamp = Date.now();
-      const orderLineId = await this.resolveOrderLineId(payload);
       const sourceId = payload.orderId || payload.variantId;
       const reservationMetadata = JSON.stringify({
         fromStatus: payload.fromStatus || null,
         toStatus: payload.toStatus || null,
         ...(payload.reason ? { reason: payload.reason } : {}),
       });
+
+      // 多行同变体路径（如 OrderCreationService / syncOrderDemandTransitionsByLines）：
+      // 跳过单行 resolveOrderLineId，按每行 lineDeltas 批量维护 order_line_reservations 与逐行 inventory_events，
+      // 与变体级 inventory_balances + inventory_ledger 同 batch 原子落盘。
+      if (hasMultiLineDeltas) {
+        const mergedLineDeltas = new Map();
+        for (const entry of payload.lineDeltas) {
+          const lid = entry?.orderLineId ? String(entry.orderLineId) : null;
+          const delta = Math.trunc(Number(entry?.reservedDelta ?? entry?.delta) || 0);
+          if (!lid || delta === 0) continue;
+          mergedLineDeltas.set(lid, (mergedLineDeltas.get(lid) || 0) + delta);
+        }
+
+        if (mergedLineDeltas.size > 0) {
+          const existingReservationsByLine = new Map();
+          let hasReservationTable = true;
+          try {
+            const byOrder = await this.queryOrderLineReservationsByOrderIds([payload.orderId]);
+            const rows = byOrder.get(payload.orderId) || [];
+            for (const row of rows) {
+              if (row?.order_line_id) {
+                existingReservationsByLine.set(String(row.order_line_id), row);
+              }
+            }
+          } catch (queryErr) {
+            const msg = String(queryErr?.message || queryErr || '').toLowerCase();
+            if (msg.includes('no such table') || msg.includes('unexpected sql')) {
+              hasReservationTable = false;
+            } else {
+              throw queryErr;
+            }
+          }
+
+          const lineReservationStatements = [];
+          const lineEventStatements = [];
+          let effectiveVariantDelta = 0;
+
+          for (const [lineId, rawDelta] of mergedLineDeltas.entries()) {
+            if (rawDelta === 0) continue;
+            const existingRow = existingReservationsByLine.get(lineId) || null;
+            let effectiveLineDelta = rawDelta;
+
+            if (hasReservationTable) {
+              if (rawDelta > 0) {
+                lineReservationStatements.push(
+                  ...buildOrderLineReservationDeltaStatements(this.db, {
+                    orderLineId: lineId,
+                    orderId: payload.orderId,
+                    variantId: payload.variantId,
+                    reservedDelta: rawDelta,
+                    expectedHeldQty: existingRow ? toNonNegativeInt(existingRow.held_qty) : null,
+                    expectedVersion: existingRow ? toNonNegativeInt(existingRow.version) : null,
+                    timestamp,
+                  })
+                );
+              } else {
+                const currentHeld = existingRow ? toNonNegativeInt(existingRow.held_qty) : 0;
+                const boundedRelease = Math.min(Math.abs(rawDelta), currentHeld);
+                effectiveLineDelta = -boundedRelease;
+                if (boundedRelease > 0) {
+                  lineReservationStatements.push(
+                    ...buildOrderLineReservationDeltaStatements(this.db, {
+                      orderLineId: lineId,
+                      orderId: payload.orderId,
+                      variantId: payload.variantId,
+                      reservedDelta: -boundedRelease,
+                      expectedHeldQty: currentHeld,
+                      expectedVersion: toNonNegativeInt(existingRow.version),
+                      timestamp,
+                    })
+                  );
+                }
+              }
+            }
+
+            if (effectiveLineDelta !== 0) {
+              effectiveVariantDelta += effectiveLineDelta;
+              const lineEventType =
+                effectiveLineDelta > 0 ? 'reservation_hold' : 'reservation_release';
+              lineEventStatements.push(
+                this.db
+                  .prepare(
+                    `INSERT INTO inventory_events (
+                      id, variant_id, order_line_id, purchase_receipt_id, event_type, quantity_delta,
+                      source_type, source_id, metadata, occurred_at, created_at
+                    ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+                  )
+                  .bind(
+                    generateId(),
+                    payload.variantId,
+                    lineId,
+                    lineEventType,
+                    effectiveLineDelta,
+                    'order',
+                    sourceId,
+                    reservationMetadata,
+                    timestamp,
+                    timestamp
+                  )
+              );
+            }
+          }
+
+          if (effectiveVariantDelta !== 0 || lineReservationStatements.length > 0) {
+            try {
+              const isRelease = effectiveVariantDelta < 0;
+              const variantEventType =
+                effectiveVariantDelta > 0 ? 'reservation_hold' : 'reservation_release';
+              const readReservedBefore = this.db
+                .prepare('SELECT reserved FROM inventory_balances WHERE variant_id = ?')
+                .bind(payload.variantId);
+              const balanceStatement =
+                effectiveVariantDelta !== 0
+                  ? hasExplicitDelta
+                    ? buildBalanceReservedNetDeltaStatement(this.db, {
+                        variantId: payload.variantId,
+                        reservedDelta: effectiveVariantDelta,
+                        timestamp,
+                      })
+                    : isRelease
+                      ? buildBalanceReservedClampedReleaseStatement(this.db, {
+                          variantId: payload.variantId,
+                          reservedDelta: effectiveVariantDelta,
+                          timestamp,
+                        })
+                      : buildBalanceDeltaUpsertStatement(this.db, {
+                          variantId: payload.variantId,
+                          onHandDelta: 0,
+                          reservedDelta: effectiveVariantDelta,
+                          timestamp,
+                        })
+                  : null;
+              const readReservedAfter = this.db
+                .prepare('SELECT reserved FROM inventory_balances WHERE variant_id = ?')
+                .bind(payload.variantId);
+
+              const batchStatements = [
+                ...(isRelease ? [readReservedBefore] : []),
+                ...lineReservationStatements,
+                ...(balanceStatement ? [balanceStatement] : []),
+                ...(effectiveVariantDelta !== 0
+                  ? [
+                      this.db
+                        .prepare(
+                          `INSERT INTO inventory_ledger (id, variant_id, event_type, quantity_delta, reference_type, reference_id, occurred_at, metadata, created_at)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                        )
+                        .bind(
+                          generateId(),
+                          payload.variantId,
+                          variantEventType,
+                          effectiveVariantDelta,
+                          'order',
+                          sourceId,
+                          timestamp,
+                          reservationMetadata,
+                          timestamp
+                        ),
+                    ]
+                  : []),
+                ...lineEventStatements,
+                ...(isRelease ? [readReservedAfter] : []),
+              ];
+
+              const batchResults = await this.db.batch(batchStatements);
+              if (isRelease) {
+                const reservedBefore = Number(batchResults?.[0]?.results?.[0]?.reserved ?? 0);
+                const reservedAfter = Number(
+                  batchResults?.[batchResults.length - 1]?.results?.[0]?.reserved ?? 0
+                );
+                const actualDelta = reservedAfter - reservedBefore;
+                if (actualDelta !== effectiveVariantDelta) {
+                  console.warn(
+                    `[DemandService] reservation release clamped: variant=${payload.variantId} ` +
+                      `order=${sourceId} requested=${effectiveVariantDelta} actual=${actualDelta} ` +
+                      `(pool ${reservedBefore} -> ${reservedAfter}); ` +
+                      `reservation ledger drift detected — needs reconciliation`
+                  );
+                }
+              }
+            } catch (error) {
+              throw normalizeInventoryWriteError(error, '库存预留越限，操作已回滚');
+            }
+          }
+
+          await this.refreshProjectionsByVariantIds([payload.variantId]);
+          return {
+            ...result,
+            reservationDelta: effectiveVariantDelta,
+          };
+        }
+      }
+
+      const orderLineId = await this.resolveOrderLineId(payload);
       const eventType = reservationDelta > 0 ? 'reservation_hold' : 'reservation_release';
 
       // 若存在 orderLineId 与 orderId，优先同步更新 order_line_reservations（兼容无该表的轻量单测）

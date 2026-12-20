@@ -6,6 +6,8 @@ import { createRealSqliteD1 } from '../../../test/helpers/real-sqlite-d1.js';
 import { AppError, BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import { executeAtomicBatch } from '../../lib/db/batch.js';
 import { InventoryService } from '../InventoryService.js';
+import { DemandService } from '../DemandService.js';
+import { syncOrderDemandTransitionsByLines } from '../../api/utils/order-demand-sync.js';
 import {
   detectReservationLedgerAnomalies,
   projectInventoryBalances,
@@ -1018,6 +1020,361 @@ describe('Wave 2A Domain SOTA Invariants & Concurrency Suite (Real SQLite)', () 
       expect(goneAfter.resolutionStatus).toBe('skipped_missing_variant');
       expect(goneAfter.difference).toBe(0);
       expect(goneAfter.adjustedAt).toBe(1740000102000);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('Verifier #33-1: DemandService.syncOrderTransition consumes payload.lineDeltas for multi-line same-variant orders without BadRequestError', async () => {
+    const db = createMigratedDb();
+    try {
+      await seedCatalog(db, { variantId: 'var-ml', stock: 20 });
+      await seedOrderWithLines(db, {
+        orderId: 'ord-ml',
+        status: 'confirmed',
+        lines: [
+          { id: 'line-ml-1', variantId: 'var-ml', orderedQty: 2 },
+          { id: 'line-ml-2', variantId: 'var-ml', orderedQty: 3 },
+        ],
+      });
+
+      const demandService = new DemandService(db);
+      // 1) 新建/确认多行同变体订单进入活跃预留（此前会因单行 resolveOrderLineId 抛 400）
+      await syncOrderDemandTransitionsByLines(demandService, {
+        orderId: 'ord-ml',
+        previousStatus: 'pending',
+        nextStatus: 'confirmed',
+        previousLines: [],
+        nextLines: [
+          { id: 'line-ml-1', variant_id: 'var-ml', ordered_qty: 2, shipped_qty: 0, cancelled_qty: 0 },
+          { id: 'line-ml-2', variant_id: 'var-ml', ordered_qty: 3, shipped_qty: 0, cancelled_qty: 0 },
+        ],
+      });
+
+      const balAfterConfirm = await db
+        .prepare("SELECT on_hand, reserved, available FROM inventory_balances WHERE variant_id = 'var-ml'")
+        .first();
+      expect(balAfterConfirm).toEqual({ on_hand: 20, reserved: 5, available: 15 });
+
+      const { results: lineResAfterConfirm } = await db
+        .prepare("SELECT order_line_id, held_qty FROM order_line_reservations WHERE order_id = 'ord-ml' ORDER BY order_line_id ASC")
+        .all();
+      expect(lineResAfterConfirm).toEqual([
+        { order_line_id: 'line-ml-1', held_qty: 2 },
+        { order_line_id: 'line-ml-2', held_qty: 3 },
+      ]);
+
+      const { results: confirmEvents } = await db
+        .prepare(
+          "SELECT order_line_id, event_type, quantity_delta FROM inventory_events WHERE source_id = 'ord-ml' ORDER BY order_line_id ASC"
+        )
+        .all();
+      expect(confirmEvents).toEqual([
+        { order_line_id: 'line-ml-1', event_type: 'reservation_hold', quantity_delta: 2 },
+        { order_line_id: 'line-ml-2', event_type: 'reservation_hold', quantity_delta: 3 },
+      ]);
+
+      // 2) 同变体两行之间零净额重分配（line-ml-1: 2->4 [+2], line-ml-2: 3->1 [-2]，总变体差额=0）
+      await syncOrderDemandTransitionsByLines(demandService, {
+        orderId: 'ord-ml',
+        previousStatus: 'confirmed',
+        nextStatus: 'confirmed',
+        previousLines: [
+          { id: 'line-ml-1', variant_id: 'var-ml', ordered_qty: 2, shipped_qty: 0, cancelled_qty: 0 },
+          { id: 'line-ml-2', variant_id: 'var-ml', ordered_qty: 3, shipped_qty: 0, cancelled_qty: 0 },
+        ],
+        nextLines: [
+          { id: 'line-ml-1', variant_id: 'var-ml', ordered_qty: 4, shipped_qty: 0, cancelled_qty: 0 },
+          { id: 'line-ml-2', variant_id: 'var-ml', ordered_qty: 1, shipped_qty: 0, cancelled_qty: 0 },
+        ],
+      });
+
+      const { results: lineResAfterSwap } = await db
+        .prepare("SELECT order_line_id, held_qty FROM order_line_reservations WHERE order_id = 'ord-ml' ORDER BY order_line_id ASC")
+        .all();
+      expect(lineResAfterSwap).toEqual([
+        { order_line_id: 'line-ml-1', held_qty: 4 },
+        { order_line_id: 'line-ml-2', held_qty: 1 },
+      ]);
+      const balAfterSwap = await db
+        .prepare("SELECT on_hand, reserved, available FROM inventory_balances WHERE variant_id = 'var-ml'")
+        .first();
+      expect(balAfterSwap).toEqual({ on_hand: 20, reserved: 5, available: 15 });
+
+      // 3) 多行同变体回退 pending 释放全部行级预留，事件投影 100% 对齐无异常
+      await syncOrderDemandTransitionsByLines(demandService, {
+        orderId: 'ord-ml',
+        previousStatus: 'confirmed',
+        nextStatus: 'pending',
+        previousLines: [
+          { id: 'line-ml-1', variant_id: 'var-ml', ordered_qty: 4, shipped_qty: 0, cancelled_qty: 0 },
+          { id: 'line-ml-2', variant_id: 'var-ml', ordered_qty: 1, shipped_qty: 0, cancelled_qty: 0 },
+        ],
+        nextLines: [
+          { id: 'line-ml-1', variant_id: 'var-ml', ordered_qty: 4, shipped_qty: 0, cancelled_qty: 0 },
+          { id: 'line-ml-2', variant_id: 'var-ml', ordered_qty: 1, shipped_qty: 0, cancelled_qty: 0 },
+        ],
+      });
+
+      const { results: lineResAfterRelease } = await db
+        .prepare("SELECT order_line_id, held_qty FROM order_line_reservations WHERE order_id = 'ord-ml' ORDER BY order_line_id ASC")
+        .all();
+      expect(lineResAfterRelease).toEqual([
+        { order_line_id: 'line-ml-1', held_qty: 0 },
+        { order_line_id: 'line-ml-2', held_qty: 0 },
+      ]);
+      const balAfterRelease = await db
+        .prepare("SELECT on_hand, reserved, available FROM inventory_balances WHERE variant_id = 'var-ml'")
+        .first();
+      expect(balAfterRelease).toEqual({ on_hand: 20, reserved: 0, available: 20 });
+
+      const { results: allEvents } = await db
+        .prepare("SELECT * FROM inventory_events WHERE variant_id = 'var-ml' ORDER BY rowid ASC")
+        .all();
+      expect(projectInventoryBalances(allEvents)).toEqual({
+        on_hand: 20,
+        reserved: 0,
+        available: 20,
+      });
+      expect(projectOrderLineReservations(allEvents)).toEqual({
+        byLine: { 'line-ml-1': 0, 'line-ml-2': 0 },
+        totalReserved: 0,
+      });
+      expect(detectReservationLedgerAnomalies(allEvents)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('Verifier #33-2: StocktakeService merges single-chunk finalize+Outbox into ONE atomic batch and forces per-chunk Outbox when >100 statements', async () => {
+    // Case A: 小规模盘点（2 变体 <= 100 语句）单批原子提交 + 并发失败 0 脏写
+    const dbSmall = createMigratedDb();
+    try {
+      await seedCatalog(dbSmall, { variantId: 'var-st-1', sku: 'SKU-ST-1', stock: 10 });
+      await seedCatalog(dbSmall, { variantId: 'var-st-2', sku: 'SKU-ST-2', stock: 8 });
+
+      let clock = 1740000200000;
+      const stSvc = new StocktakeService(dbSmall, { now: () => clock });
+      const created = await stSvc.create({ createdBy: 'admin-1', notes: 'single batch atomic' });
+      const detail = await stSvc.findById(created.id);
+      await stSvc.updateItems(
+        created.id,
+        detail.items.map((item) => ({ itemId: item.id, actualQty: item.systemQty + 2 }))
+      );
+
+      // 先测试单批原子失败：在执行主批前并发篡改盘点单状态为 cancelled，验证 0 库存落盘、0 Outbox、租约释放
+      const origBatchFail = dbSmall.batch.bind(dbSmall);
+      let tampered = false;
+      const failSpy = vi.spyOn(dbSmall, 'batch').mockImplementation(async (stmts) => {
+        if (!tampered) {
+          tampered = true;
+          await dbSmall
+            .prepare("UPDATE stocktakes SET status = 'cancelled' WHERE id = ?")
+            .bind(created.id)
+            .run();
+        }
+        return origBatchFail(stmts);
+      });
+
+      clock = 1740000201000;
+      await expect(stSvc.adjustInventory(created.id, { adjustedBy: 'admin-1' })).rejects.toThrow(
+        ConflictError
+      );
+      failSpy.mockRestore();
+
+      const bal1AfterFail = await dbSmall
+        .prepare("SELECT on_hand FROM inventory_balances WHERE variant_id = 'var-st-1'")
+        .first();
+      const bal2AfterFail = await dbSmall
+        .prepare("SELECT on_hand FROM inventory_balances WHERE variant_id = 'var-st-2'")
+        .first();
+      expect(bal1AfterFail.on_hand).toBe(10);
+      expect(bal2AfterFail.on_hand).toBe(8);
+      const outboxAfterFail = await dbSmall
+        .prepare("SELECT COUNT(*) AS cnt FROM domain_outbox WHERE event_type = 'stocktake_adjusted'")
+        .first();
+      expect(outboxAfterFail.cnt).toBe(0);
+
+      // 恢复为 counting 并执行正常单批原子提交，断言仅调用 1 次主写入 db.batch（不含后续投影刷新）
+      await dbSmall
+        .prepare("UPDATE stocktakes SET status = 'counting', adjusting_at = NULL WHERE id = ?")
+        .bind(created.id)
+        .run();
+      const stmtSqlMap = new WeakMap();
+      const origPrepareOk = dbSmall.prepare.bind(dbSmall);
+      const prepSpy = vi.spyOn(dbSmall, 'prepare').mockImplementation((sql) => {
+        const stmt = origPrepareOk(sql);
+        stmtSqlMap.set(stmt, sql);
+        const origBind = stmt.bind.bind(stmt);
+        stmt.bind = (...args) => {
+          const bound = origBind(...args);
+          stmtSqlMap.set(bound, sql);
+          return bound;
+        };
+        return stmt;
+      });
+      const batchSqlGroups = [];
+      const origBatchOk = dbSmall.batch.bind(dbSmall);
+      const okSpy = vi.spyOn(dbSmall, 'batch').mockImplementation(async (stmts) => {
+        batchSqlGroups.push(stmts.map((s) => String(stmtSqlMap.get(s) || '')));
+        return origBatchOk(stmts);
+      });
+
+      clock = 1740000202000;
+      const res = await stSvc.adjustInventory(created.id, { adjustedBy: 'admin-1' });
+      okSpy.mockRestore();
+      prepSpy.mockRestore();
+
+      expect(res.adjustedCount).toBe(2);
+      expect(res.totalDelta).toBe(4);
+      // 唯一一次主写批同时包含项级调整、终态推进与 stocktake_adjusted Outbox（第 2 批仅为主批后的投影刷新）
+      const mainWriteBatches = batchSqlGroups.filter(
+        (sqls) =>
+          sqls.some((s) => s.includes('UPDATE stocktake_items')) ||
+          sqls.some((s) => s.includes("SET status = 'adjusted'")) ||
+          sqls.some((s) => s.includes('INSERT INTO domain_outbox'))
+      );
+      expect(mainWriteBatches).toHaveLength(1);
+      expect(mainWriteBatches[0].some((s) => s.includes('UPDATE stocktake_items'))).toBe(true);
+      expect(mainWriteBatches[0].some((s) => s.includes("SET status = 'adjusted'"))).toBe(true);
+      expect(mainWriteBatches[0].some((s) => s.includes('INSERT INTO domain_outbox'))).toBe(true);
+      const outboxAfterOk = await dbSmall
+        .prepare("SELECT payload_json FROM domain_outbox WHERE event_type = 'stocktake_adjusted'")
+        .all();
+      expect(outboxAfterOk.results).toHaveLength(1);
+      expect(JSON.parse(outboxAfterOk.results[0].payload_json).partial).toBe(false);
+    } finally {
+      dbSmall.close();
+    }
+
+    // Case B: 超大盘点（15 变体 > 100 语句触发分块）每块强制携带事务性 Outbox，即使末尾 finalize 409 也零缓存失效盲区
+    const dbLarge = createMigratedDb();
+    try {
+      const variantCount = 15;
+      for (let i = 1; i <= variantCount; i += 1) {
+        await seedCatalog(dbLarge, {
+          productId: 'prod-st-lg',
+          variantId: `var-lg-${i}`,
+          sku: `SKU-LG-${i}`,
+          stock: 10,
+        });
+      }
+
+      let clock = 1740000300000;
+      const stSvc = new StocktakeService(dbLarge, { now: () => clock });
+      const created = await stSvc.create({ createdBy: 'admin-1', notes: 'multi chunk outbox' });
+      const detail = await stSvc.findById(created.id);
+      await stSvc.updateItems(
+        created.id,
+        detail.items.map((item) => ({ itemId: item.id, actualQty: item.systemQty + 1 }))
+      );
+
+      // 在所有分块完成后、执行最终 finalizeStatements 前并发篡改状态触发 409
+      const origFinalize = stSvc.repo.buildFinalizeAdjustedStatement.bind(stSvc.repo);
+      const finalizeSpy = vi
+        .spyOn(stSvc.repo, 'buildFinalizeAdjustedStatement')
+        .mockImplementationOnce((args) => {
+          dbLarge.sqlite
+            .prepare("UPDATE stocktakes SET status = 'cancelled' WHERE id = ?")
+            .run(created.id);
+          return origFinalize(args);
+        });
+
+      clock = 1740000301000;
+      await expect(stSvc.adjustInventory(created.id, { adjustedBy: 'admin-1' })).rejects.toThrow(
+        ConflictError
+      );
+      finalizeSpy.mockRestore();
+
+      // 验证：即使 finalize 409，前面已提交的所有分块均已原子落盘 partial stocktake_adjusted Outbox，覆盖全部 15 个变体
+      const { results: outboxRows } = await dbLarge
+        .prepare("SELECT payload_json FROM domain_outbox WHERE event_type = 'stocktake_adjusted'")
+        .all();
+      expect(outboxRows.length).toBeGreaterThanOrEqual(2);
+      const coveredVariants = new Set();
+      for (const row of outboxRows) {
+        const payload = JSON.parse(row.payload_json);
+        expect(payload.partial).toBe(true);
+        for (const vid of payload.variantIds || []) {
+          coveredVariants.add(vid);
+        }
+      }
+      expect(coveredVariants.size).toBe(variantCount);
+
+      // 验证租约已释放
+      const stRow = await dbLarge
+        .prepare('SELECT adjusting_at FROM stocktakes WHERE id = ?')
+        .bind(created.id)
+        .first();
+      expect(stRow.adjusting_at).toBeNull();
+    } finally {
+      dbLarge.close();
+    }
+  });
+
+  it('Verifier #33-3: PurchaseOrderRepository.createWithItemsAtomic >98 fallback enforces requireConfirmedPreOrder and atomically cleans draft PO+items on failure', async () => {
+    const db = createMigratedDb();
+    try {
+      await seedCatalog(db, { productId: 'prod-po-lg', variantId: 'var-po-lg', sku: 'SKU-PO-LG', stock: 0 });
+      const totalItems = 105;
+      const items = [];
+      const orderIds = [];
+
+      for (let i = 1; i <= totalItems; i += 1) {
+        const orderId = `ord-lg-${i}`;
+        const lineId = `line-lg-${i}`;
+        orderIds.push(orderId);
+        await seedOrderWithLines(db, {
+          orderId,
+          orderNo: `ORD-LG-${String(i).padStart(3, '0')}`,
+          status: 'confirmed',
+          lines: [{ id: lineId, productId: 'prod-po-lg', variantId: 'var-po-lg', orderedQty: 1 }],
+        });
+        items.push({
+          product_id: 'prod-po-lg',
+          variant_id: 'var-po-lg',
+          pre_order_id: orderId,
+          order_line_id: lineId,
+          quantity: 1,
+          unit_cost: 10,
+        });
+      }
+
+      const poRepo = new PurchaseOrderRepository(db);
+
+      // 场景 A：第 2 块（第 102 条）对应的预订单在落库前已被并发作废 -> addItems 透传 requireConfirmedPreOrder 拦截 + 原子删草稿头与第 1 块明细
+      await db.prepare("UPDATE orders SET status = 'void' WHERE id = 'ord-lg-102'").run();
+      await expect(
+        poRepo.createWithItemsAtomic({ remark: 'big po fail chunk2' }, items, {
+          requiredConfirmedOrderIds: orderIds,
+        })
+      ).rejects.toThrow(ConflictError);
+
+      expect((await db.prepare('SELECT COUNT(*) AS cnt FROM purchase_orders').first()).cnt).toBe(0);
+      expect(
+        (await db.prepare('SELECT COUNT(*) AS cnt FROM purchase_order_items').first()).cnt
+      ).toBe(0);
+
+      // 场景 B：全部 105 条通过 addItems 后、最终确认态断言前某关联订单被并发作废 -> deleteDraftWithItems 原子清理 105 条明细 + 草稿头
+      await db.prepare("UPDATE orders SET status = 'confirmed' WHERE id = 'ord-lg-102'").run();
+      const origAddItems = poRepo.addItems.bind(poRepo);
+      const spyAddItems = vi.spyOn(poRepo, 'addItems').mockImplementationOnce(async (...args) => {
+        const res = await origAddItems(...args);
+        await db.prepare("UPDATE orders SET status = 'void' WHERE id = 'ord-lg-1'").run();
+        return res;
+      });
+
+      await expect(
+        poRepo.createWithItemsAtomic({ remark: 'big po fail final assert' }, items, {
+          requiredConfirmedOrderIds: orderIds,
+        })
+      ).rejects.toThrow(ConflictError);
+      spyAddItems.mockRestore();
+
+      expect((await db.prepare('SELECT COUNT(*) AS cnt FROM purchase_orders').first()).cnt).toBe(0);
+      expect(
+        (await db.prepare('SELECT COUNT(*) AS cnt FROM purchase_order_items').first()).cnt
+      ).toBe(0);
     } finally {
       db.close();
     }
