@@ -1,15 +1,13 @@
 <template>
-  <Modal v-model="isVisible" size="6xl" @close="handleClose">
-    <template #header="{ titleId }">
-      <div class="flex flex-1 items-center justify-between gap-4">
-        <h3 :id="titleId" class="text-lg font-bold text-(--text-main)">
-          {{ t('product.manager.detail_title') }}
-        </h3>
-        <div class="flex items-center gap-2">
-          <!-- 预留动作插槽 -->
-          <slot name="header-actions" :product="currentProduct"></slot>
-        </div>
-      </div>
+  <OverlayScaffold
+    v-model="isVisible"
+    size="6xl"
+    placement="bottom-sheet"
+    :title="t('product.manager.detail_title')"
+    @close="handleClose"
+  >
+    <template v-if="$slots['header-actions']" #headerActions>
+      <slot name="header-actions" :product="currentProduct"></slot>
     </template>
 
     <div class="relative min-h-[300px]">
@@ -30,13 +28,13 @@
         <p class="text-sm font-medium">{{ error }}</p>
       </div>
     </div>
-  </Modal>
+  </OverlayScaffold>
 </template>
 
 <script setup>
 import { ref, watch, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
-import Modal from '@/components/ui/Modal.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import ProductDetail from '@/components/product/ProductDetail.vue';
 import { useProducts } from '@/composables/useProducts';
 import AppIcon from '@/components/ui/AppIcon.vue';

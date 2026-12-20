@@ -200,7 +200,12 @@
 
           <SurfaceSection :title="t('stats.largeFiles')" body-class="p-0">
             <div v-if="stats.storage?.largeFiles?.length > 0" class="p-4 sm:p-5">
-              <AppTable :columns="largeFilesColumns" :data="stats.storage?.largeFiles">
+              <AppTable
+            :columns="largeFilesColumns"
+            :data="stats.storage?.largeFiles"
+            :aria-label="t('stats.largeFiles')"
+            table-min-width="560px"
+          >
                 <template #cell-name="{ row, index }">
                   <div class="flex items-center gap-2">
                     <span class="line-clamp-1 max-w-[200px] md:max-w-md">{{ row.name }}</span>

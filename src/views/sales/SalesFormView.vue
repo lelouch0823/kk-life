@@ -10,9 +10,11 @@
       <template #left>
         <AppButton
           variant="ghost"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           :aria-label="t('common.back')"
-          class="sales-spring-press min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press size-11 min-h-11 min-w-11 text-(--text-main)"
           @click="handleCancel"
         >
           <template #icon-left>
@@ -36,7 +38,7 @@
           variant="ghost"
           size="sm"
           :disabled="bagItemCount === 0 || bagRefreshingStock"
-          class="sales-spring-press !min-h-11 !rounded-lg px-2.5 text-xs font-medium text-(--text-secondary)"
+          class="sales-spring-press min-h-11 px-2.5 text-xs font-medium text-(--text-secondary)"
           @click="handleRefreshBagStocks"
         >
           {{ t('sales.bag.refreshStockShort', '刷新现货') }}
@@ -46,7 +48,7 @@
           variant="ghost"
           size="sm"
           :disabled="!canResetForm"
-          class="sales-spring-press !min-h-11 !rounded-lg px-2.5 text-xs font-medium text-(--text-secondary)"
+          class="sales-spring-press min-h-11 px-2.5 text-xs font-medium text-(--text-secondary)"
           @click="handleResetAll"
         >
           {{ t('sales.filter.reset', '重置') }}
@@ -63,8 +65,7 @@
       <div class="flex items-center gap-2 text-xs font-medium text-(--text-main)">
         <AppIcon
           name="building-storefront"
-          class="size-4 shrink-0"
-          style="color: var(--sales-gold-deep)"
+          class="size-4 shrink-0 text-(--sales-gold-deep)"
         />
         <span>{{ t('sales.preorder.orderStoreLabel', '下单归属门店') }}</span>
       </div>
@@ -91,7 +92,7 @@
               <AppButton
                 variant="primary"
                 size="md"
-                class="sales-spring-press !min-h-11 !rounded-lg px-4"
+                class="sales-spring-press min-h-11 px-4"
                 @click="navigateSalesWithMotion(router, '/sales', 'backward')"
               >
                 {{ t('sales.bag.goBrowse', '去选品目录看看') }}
@@ -99,7 +100,7 @@
               <AppButton
                 variant="surface"
                 size="md"
-                class="sales-spring-press !min-h-11 !rounded-lg px-4"
+                class="sales-spring-press min-h-11 px-4"
                 @click="router.replace('/sales/create')"
               >
                 {{ t('sales.preorder.switchToSingle', '改用单品 / 自由填报') }}
@@ -121,8 +122,7 @@
         >
           <AppIcon
             name="information-circle"
-            class="mt-0.5 size-4 shrink-0"
-            style="color: var(--sales-gold-deep)"
+            class="mt-0.5 size-4 shrink-0 text-(--sales-gold-deep)"
           />
           <p>
             {{
@@ -138,8 +138,7 @@
         <Transition name="sales-fade">
           <div
             v-if="bagUndoSnapshot"
-            class="flex items-center justify-between gap-2 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-2 text-xs"
-            style="box-shadow: var(--shadow-card)"
+            class="flex items-center justify-between gap-2 rounded-xl border border-(--border-color) bg-(--bg-card) px-3.5 py-2 text-xs shadow-card"
             role="status"
             aria-live="polite"
           >
@@ -149,8 +148,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-3 text-xs font-semibold"
-              style="color: var(--sales-gold-deep)"
+              class="sales-spring-press min-h-11 px-3 text-xs font-semibold text-(--sales-gold-deep)"
               @click="handleUndoRemoveBagItem"
             >
               {{ t('sales.bag.undo', '撤销') }}
@@ -175,8 +173,7 @@
           <div class="flex items-center justify-between gap-2 px-0.5">
             <div class="flex min-w-0 items-center gap-2">
               <span
-                class="sales-editorial-mono inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
-                style="background-color: var(--sales-gold-soft); color: var(--sales-gold-deep)"
+                class="sales-editorial-mono inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-(--sales-gold-soft) text-[11px] font-semibold text-(--sales-gold-deep)"
               >
                 01
               </span>
@@ -190,8 +187,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-2.5 text-xs font-medium"
-              style="color: var(--sales-gold-deep)"
+              class="sales-spring-press min-h-11 px-2.5 text-xs font-medium text-(--sales-gold-deep)"
               @click="navigateSalesWithMotion(router, '/sales', 'backward')"
             >
               + {{ t('sales.preorder.addMoreItems', '继续挑款') }}
@@ -202,23 +198,23 @@
             <article
               v-for="item in bagItems"
               :key="item.key"
-              class="rounded-xl border bg-(--bg-card) p-3.5 transition-colors sm:p-4"
+              class="rounded-xl border bg-(--bg-card) p-3.5 shadow-card transition-colors sm:p-4"
               :class="
                 item.unavailable
                   ? 'border-(--border-danger) opacity-75'
                   : 'border-(--border-color)'
               "
-              style="box-shadow: var(--shadow-card)"
             >
               <div class="flex gap-3">
                 <div
-                  class="aspect-square size-16 shrink-0 overflow-hidden rounded-md border border-(--border-subtle) p-1"
-                  style="background-color: var(--sales-photo-bg)"
+                  class="aspect-square size-16 shrink-0 overflow-hidden rounded-md border border-(--border-subtle) bg-(--sales-photo-bg) p-1"
                 >
                   <img
                     v-if="item.imageUrl"
                     :src="item.imageUrl"
                     :alt="item.productName"
+                    loading="lazy"
+                    decoding="async"
                     class="size-full object-contain"
                   />
                   <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
@@ -242,9 +238,11 @@
 
                     <AppButton
                       variant="ghost"
-                      size="sm"
+                      size="md"
+                      icon-only
+                      shape="pill"
                       :aria-label="t('common.delete')"
-                      class="sales-spring-press -mt-1.5 -mr-1.5 min-h-11 min-w-11 !size-11 shrink-0 !rounded-full !p-0 text-(--text-muted) hover:text-(--color-danger-text)"
+                      class="sales-spring-press -mt-1.5 -mr-1.5 size-11 min-h-11 min-w-11 text-(--text-muted) hover:text-(--color-danger-text)"
                       @click="handleRemoveBagItem(item.key)"
                     >
                       <template #icon-left>
@@ -265,8 +263,7 @@
                     </span>
                     <span
                       v-if="formatBagItemPrice(item)"
-                      class="sales-editorial-mono font-medium"
-                      style="color: var(--sales-gold-deep)"
+                      class="sales-editorial-mono font-medium text-(--sales-gold-deep)"
                     >
                       {{ formatBagItemPrice(item) }}
                     </span>
@@ -351,7 +348,7 @@
                   <AppButton
                     variant="ghost"
                     size="sm"
-                    class="sales-spring-press !min-h-11 -ml-2 !rounded-lg px-2 text-xs text-(--text-secondary)"
+                    class="sales-spring-press -ml-2 min-h-11 px-2 text-xs text-(--text-secondary)"
                     @click="toggleRemarkOpen(item.key)"
                   >
                     <template #icon-left>
@@ -369,7 +366,7 @@
                       v-if="!item.remark"
                       variant="ghost"
                       size="sm"
-                      class="!min-h-11 !min-w-11 !rounded-md px-2 text-[11px] text-(--text-muted)"
+                      class="min-h-11 min-w-11 rounded-md px-2 text-[11px] text-(--text-muted)"
                       @click="toggleRemarkOpen(item.key)"
                     >
                       {{ t('sales.filter.collapse', '收起') }}
@@ -396,8 +393,7 @@
         <section class="space-y-4 rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5">
           <div class="flex items-center gap-2">
             <span
-              class="sales-editorial-mono inline-flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
-              style="background-color: var(--sales-gold-soft); color: var(--sales-gold-deep)"
+              class="sales-editorial-mono inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-(--sales-gold-soft) text-[11px] font-semibold text-(--sales-gold-deep)"
             >
               02
             </span>
@@ -479,8 +475,7 @@
               <span
                 v-if="bagSubtotalsText"
                 data-testid="bag-form-subtotal"
-                class="sales-editorial-mono shrink-0 font-semibold"
-                style="color: var(--sales-gold-deep)"
+                class="sales-editorial-mono shrink-0 font-semibold text-(--sales-gold-deep)"
               >
                 {{ t('sales.bag.estimatedSubtotal', '参考标价合计') }} {{ bagSubtotalsText }}
               </span>
@@ -491,8 +486,7 @@
                     total: bagSubmittableTotalQty,
                   })
                 "
-                class="sales-editorial-mono shrink-0 font-medium"
-                style="color: var(--sales-gold-deep)"
+                class="sales-editorial-mono shrink-0 font-medium text-(--sales-gold-deep)"
               />
             </div>
 
@@ -502,7 +496,7 @@
                 variant="surface"
                 size="md"
                 :disabled="bagSubmitting"
-                class="sales-spring-press !h-auto min-h-12 shrink-0 !rounded-lg px-3 py-2 text-xs min-[380px]:px-3.5 min-[380px]:text-sm"
+                class="sales-spring-press h-auto min-h-12 px-3 py-2 text-xs min-[380px]:px-3.5 min-[380px]:text-sm"
                 @click="navigateSalesWithMotion(router, '/sales', 'backward')"
               >
                 {{ t('sales.preorder.addMoreItems', '继续挑款') }}
@@ -515,7 +509,7 @@
                 :disabled="bagSubmitting || bagRefreshingStock || bagSubmittableItems.length === 0"
                 :loading="bagSubmitting"
                 :loading-text="bagProgressLabel"
-                class="sales-spring-press !h-auto min-h-12 min-w-0 flex-1 !rounded-lg px-2.5 py-2 text-xs min-[380px]:px-3 min-[380px]:text-sm"
+                class="sales-spring-press h-auto min-h-12 min-w-0 flex-1 px-2.5 py-2 text-xs min-[380px]:px-3 min-[380px]:text-sm"
                 data-testid="submit-bag-preorder"
               >
                 <span class="truncate">
@@ -545,8 +539,7 @@
         <AppButton
           variant="ghost"
           size="sm"
-          class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-2.5 text-xs font-medium"
-          style="color: var(--sales-gold-deep)"
+          class="sales-spring-press min-h-11 px-2.5 text-xs font-medium text-(--sales-gold-deep)"
           @click="router.replace({ name: 'SalesCreate', query: { source: 'bag' } })"
         >
           {{ t('sales.preorder.switchToBag', '改为预订袋合单') }} ›
@@ -568,7 +561,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="sales-spring-press !min-h-11 !rounded-lg px-2 text-xs font-medium text-(--text-secondary)"
+              class="sales-spring-press min-h-11 px-2 text-xs font-medium text-(--text-secondary)"
               @click="moveSingleBoundToBag"
             >
               + {{ t('sales.preorder.putIntoBagContinue', '放进预订袋继续挑') }}
@@ -576,8 +569,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="sales-spring-press !min-h-11 !rounded-lg px-2 text-xs font-medium"
-              style="color: var(--sales-gold-deep)"
+              class="sales-spring-press min-h-11 px-2 text-xs font-medium text-(--sales-gold-deep)"
               @click="showBindingEditor = true"
             >
               {{ t('sales.preorder.changeSpec', '更换规格') }} ›
@@ -587,13 +579,14 @@
 
         <div class="flex gap-3.5 p-4">
           <div
-            class="aspect-square size-20 shrink-0 overflow-hidden rounded-md border border-(--border-color) p-1.5"
-            style="background-color: var(--sales-photo-bg)"
+            class="aspect-square size-20 shrink-0 overflow-hidden rounded-md border border-(--border-color) bg-(--sales-photo-bg) p-1.5"
           >
             <img
               v-if="boundProduct.mainImage"
               :src="boundProduct.mainImage"
               :alt="boundProduct.name"
+              loading="lazy"
+              decoding="async"
               class="size-full object-contain"
             />
             <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
@@ -674,7 +667,7 @@
           type="button"
           variant="primary"
           size="sm"
-          class="sales-spring-press mt-2 !min-h-11 !rounded-lg px-4"
+          class="sales-spring-press mt-2 min-h-11 px-4"
           data-testid="product-fetch-retry"
           @click="retryProductFetch"
         >

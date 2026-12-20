@@ -56,5 +56,64 @@ describe('OverlayScaffold', () => {
     expect(wrapper.get('[data-overlay-header]').text()).toContain('采购建议');
     expect(wrapper.get('[data-overlay-body]').text()).toContain('Body');
     expect(wrapper.get('[data-overlay-footer]').text()).toContain('Confirm');
+    wrapper.unmount();
+  });
+
+  it('supports bottom-sheet placement with mobile safe-area padding and custom #header titleId binding', () => {
+    const wrapper = mount(OverlayScaffold, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        placement: 'bottom-sheet',
+        description: '底部抽屉说明',
+      },
+      slots: {
+        header:
+          '<template #header="{ titleId }"><h2 :id="titleId" data-testid="custom-header">自定义标题</h2></template>',
+        default: '<div data-testid="sheet-body">Sheet Content</div>',
+      },
+      global: {
+        stubs: {
+          Teleport: { template: '<div><slot /></div>' },
+        },
+      },
+    });
+
+    const dialog = wrapper.get('[role="dialog"]');
+    const heading = wrapper.get('[data-testid="custom-header"]');
+    expect(dialog.attributes('aria-labelledby')).toBe(heading.attributes('id'));
+    expect(wrapper.get('[data-overlay-scaffold]').attributes('data-overlay-placement')).toBe(
+      'bottom-sheet'
+    );
+    // 无 footer 的底抽屉自动为主体补充 safe-area 底部安全区内边距
+    expect(wrapper.get('[data-overlay-body]').classes()).toContain(
+      'pb-[max(1rem,env(safe-area-inset-bottom))]'
+    );
+    wrapper.unmount();
+  });
+
+  it('omits header chrome cleanly when hideHeader is true and falls back to ariaLabel without dangling aria-labelledby', () => {
+    const wrapper = mount(OverlayScaffold, {
+      attachTo: document.body,
+      props: {
+        modelValue: true,
+        hideHeader: true,
+        ariaLabel: '客户详情弹窗',
+      },
+      slots: {
+        default: '<div>Detail</div>',
+      },
+      global: {
+        stubs: {
+          Teleport: { template: '<div><slot /></div>' },
+        },
+      },
+    });
+
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(wrapper.find('[data-overlay-header]').exists()).toBe(false);
+    expect(dialog.attributes('aria-labelledby')).toBeUndefined();
+    expect(dialog.attributes('aria-label')).toBe('客户详情弹窗');
+    wrapper.unmount();
   });
 });

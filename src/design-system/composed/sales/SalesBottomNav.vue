@@ -1,8 +1,7 @@
 <template>
   <nav
     :aria-label="t('sales.nav.ariaLabel', '销售端主导航')"
-    class="sales-bottom-nav-pinned fixed right-0 bottom-0 left-0 z-40 border-t border-(--border-color) pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] backdrop-blur-md"
-    style="background-color: var(--sales-frosted-nav); box-shadow: var(--shadow-bottom-bar)"
+    class="sales-bottom-nav-pinned fixed right-0 bottom-0 left-0 z-40 border-t border-(--border-color) bg-(--sales-frosted-nav) pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] [box-shadow:var(--shadow-bottom-bar)] backdrop-blur-md"
   >
     <div class="mx-auto flex h-16 max-w-3xl items-center px-2 sm:px-4">
       <div class="relative grid w-full items-center" :style="gridStyle">

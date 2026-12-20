@@ -10,6 +10,7 @@
     row-key="id"
     :empty-text="t('product.table.empty')"
     :aria-label="t('product.manager.title', '商品列表')"
+    table-min-width="960px"
     :virtual="products.length > 50"
     :estimate-size="64"
     :sticky-first-column="true"
@@ -197,7 +198,8 @@
           v-if="canManage && row.status === 'active'"
           variant="ghost"
           size="sm"
-          class="!h-8 !w-8 !px-0 text-warning hover:!bg-warning-bg hover:!text-warning"
+          icon-only
+          class="text-warning hover:bg-(--color-warning-bg) hover:text-(--color-warning-text)"
           :title="t('product.action.deactivate')"
           :aria-label="t('product.action.deactivate')"
           data-testid="product-action-deactivate"
@@ -209,7 +211,8 @@
           v-else-if="canManage && (row.status === 'archived' || row.status === 'draft')"
           variant="ghost"
           size="sm"
-          class="!h-8 !w-8 !px-0 text-success hover:!bg-success-bg hover:!text-success"
+          icon-only
+          class="text-success hover:bg-(--color-success-bg) hover:text-(--color-success-text)"
           :title="t('product.action.activate')"
           :aria-label="t('product.action.activate')"
           data-testid="product-action-activate"
@@ -222,7 +225,8 @@
           v-if="canShare"
           variant="ghost"
           size="sm"
-          class="!h-8 !w-8 !px-0 text-(--color-primary-text) hover:!bg-primary/10 hover:!text-(--color-primary-text)"
+          icon-only
+          class="text-(--color-primary-text) hover:bg-primary/10 hover:text-(--color-primary-text)"
           :title="t('spaceManager.quickShare')"
           :aria-label="t('spaceManager.quickShare')"
           @click.stop="$emit('share', row)"
@@ -233,7 +237,8 @@
           v-if="canManage"
           variant="ghost"
           size="sm"
-          class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-info-bg hover:!text-info"
+          icon-only
+          class="text-(--text-muted) hover:bg-(--color-info-bg) hover:text-(--color-info-text)"
           :title="t('common.edit')"
           :aria-label="t('common.edit')"
           @click.stop="$emit('edit', row)"
@@ -244,7 +249,8 @@
           v-if="canManage"
           variant="ghost"
           size="sm"
-          class="!h-8 !w-8 !px-0 text-(--text-muted) hover:!bg-danger-bg hover:!text-danger"
+          icon-only
+          class="text-(--text-muted) hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)"
           :title="t('common.delete')"
           :aria-label="t('common.delete')"
           @click.stop="$emit('delete', row)"

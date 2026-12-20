@@ -4,8 +4,8 @@
 
     <!-- 安全会话与设备治理面板（双令牌有状态会话） -->
     <section
-      class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
-      style="box-shadow: var(--shadow-card); --sales-stagger-idx: 3"
+      class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card sm:p-5"
+      style="--sales-stagger-idx: 3"
     >
       <div
         class="flex flex-col gap-3 border-b border-(--border-subtle) pb-4 sm:flex-row sm:items-start sm:justify-between"
@@ -41,7 +41,7 @@
             variant="surface"
             size="sm"
             :disabled="busyGlobal"
-            class="sales-spring-press !min-h-11 !rounded-lg px-3.5"
+            class="sales-spring-press min-h-11 px-3.5"
             @click="salesContext.openAccountSecurity()"
           >
             {{ t('auth.tabChangePassword', '修改密码') }}
@@ -52,7 +52,7 @@
             :loading="loggingOut"
             :loading-text="t('common.submitting', '处理中...')"
             :disabled="busyGlobal && !loggingOut"
-            class="sales-spring-press !min-h-11 !rounded-lg px-3.5"
+            class="sales-spring-press min-h-11 px-3.5"
             @click="handleLogoutCurrent"
           >
             {{ t('sales.sessions.logoutCurrent', '退出登录') }}
@@ -63,7 +63,7 @@
             :loading="loggingOutAll"
             :loading-text="t('common.submitting', '处理中...')"
             :disabled="busyGlobal && !loggingOutAll"
-            class="sales-spring-press !min-h-11 !rounded-lg px-3.5"
+            class="sales-spring-press min-h-11 px-3.5"
             @click="confirmLogoutAllOpen = true"
           >
             {{ t('sales.sessions.logoutAll', '全设备下线') }}
@@ -125,7 +125,7 @@
             :loading="revokingId === session.id"
             :loading-text="t('common.submitting', '处理中...')"
             :disabled="busyGlobal || (Boolean(revokingId) && revokingId !== session.id)"
-            class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-3"
+            class="sales-spring-press min-h-11 px-3"
             @click="requestRevokeSession(session)"
           >
             {{ t('sales.sessions.revoke', '下线') }}

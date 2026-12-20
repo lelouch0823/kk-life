@@ -1,8 +1,7 @@
 <template>
   <section
     data-testid="visual-search-banner"
-    class="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border bg-(--bg-card) p-3"
-    style="border-color: var(--sales-gold-border); box-shadow: var(--shadow-card)"
+    class="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-(--sales-gold-border) bg-(--bg-card) p-3 shadow-card"
   >
     <div class="flex min-w-0 items-center gap-3">
       <div
@@ -28,22 +27,10 @@
         >
           <div class="sales-visual-scan-beam" />
           <div class="sales-visual-reticle">
-            <span
-              class="absolute top-0 left-0 size-2.5 border-t-2 border-l-2"
-              style="border-color: var(--sales-gold)"
-            />
-            <span
-              class="absolute top-0 right-0 size-2.5 border-t-2 border-r-2"
-              style="border-color: var(--sales-gold)"
-            />
-            <span
-              class="absolute bottom-0 left-0 size-2.5 border-b-2 border-l-2"
-              style="border-color: var(--sales-gold)"
-            />
-            <span
-              class="absolute right-0 bottom-0 size-2.5 border-r-2 border-b-2"
-              style="border-color: var(--sales-gold)"
-            />
+            <span class="absolute top-0 left-0 size-2.5 border-t-2 border-l-2 border-(--sales-gold)" />
+            <span class="absolute top-0 right-0 size-2.5 border-t-2 border-r-2 border-(--sales-gold)" />
+            <span class="absolute bottom-0 left-0 size-2.5 border-b-2 border-l-2 border-(--sales-gold)" />
+            <span class="absolute right-0 bottom-0 size-2.5 border-r-2 border-b-2 border-(--sales-gold)" />
           </div>
         </div>
       </div>
@@ -61,12 +48,7 @@
           <span
             v-else-if="cacheHit"
             data-testid="visual-cache-hit-badge"
-            class="rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium"
-            style="
-              background-color: var(--sales-gold-soft);
-              color: var(--sales-gold-deep);
-              border-color: var(--sales-gold-border);
-            "
+            class="rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-1.5 py-0.5 text-[10px] leading-none font-medium text-(--sales-gold-deep)"
           >
             {{ t('sales.visualSearch.cacheHitTag', '秒级缓存命中') }}
           </span>
@@ -86,8 +68,9 @@
         v-if="canRecrop"
         variant="surface"
         size="sm"
+        shape="pill"
         data-testid="visual-recrop-btn"
-        class="relative !min-h-9 !rounded-full !border-(--border-color) px-3 text-[11px] after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+        class="relative min-h-9 px-3 text-[11px] after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
         @click="emit('recrop')"
       >
         {{ t('sales.visualSearch.recropBtn', '重框选') }}
@@ -95,8 +78,9 @@
       <AppButton
         variant="surface"
         size="sm"
+        shape="pill"
         data-testid="visual-change-btn"
-        class="relative !min-h-9 !rounded-full !border-(--border-color) px-3 text-[11px] after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+        class="relative min-h-9 px-3 text-[11px] after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
         @click="emit('change')"
       >
         {{ t('sales.visualSearch.changePhotoBtn', '换图') }}
@@ -104,8 +88,9 @@
       <AppButton
         variant="ghost"
         size="sm"
+        shape="pill"
         data-testid="visual-exit-btn"
-        class="relative !min-h-9 !rounded-full px-2.5 text-[11px] text-(--text-muted) hover:text-(--text-main) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+        class="relative min-h-9 px-2.5 text-[11px] text-(--text-muted) hover:text-(--text-main) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
         @click="emit('exit')"
       >
         {{ t('sales.visualSearch.exitVisualBtn', '退出图搜') }}

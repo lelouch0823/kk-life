@@ -1,7 +1,7 @@
 <template>
   <button
     :type="type"
-    class="items-center justify-center gap-2 font-medium transition-[color,background-color,border-color,box-shadow,transform,opacity] duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:transform-none"
+    class="font-medium transition-[color,background-color,border-color,box-shadow,transform,opacity] duration-150 ease-out-expo focus-visible:ring-2 focus-visible:ring-offset-1 focus:outline-none active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:transform-none"
     :class="[
       baseLayoutClasses,
       touchHitClass,
@@ -229,10 +229,22 @@ const WRAP_OVERRIDE_TOKENS = new Set([
 
 const SHRINK_OVERRIDE_TOKENS = new Set(['shrink', '!shrink', 'flex-shrink']);
 
-// Tailwind v4 产出的 .relative/.inline-flex 在样式表中可能晚于调用方传入类，
-// 仅在调用方未显式传入定位、显隐或换行/缩放类时附加默认值
+const hasTokenPrefix = (tokens, prefixes) => {
+  for (const token of tokens) {
+    const clean = token.startsWith('!') ? token.slice(1) : token;
+    if (prefixes.some((prefix) => clean === prefix || clean.startsWith(`${prefix}-`))) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const callerClassTokens = computed(() => collectClassTokens(attrs.class));
+
+// Tailwind v4 产出的默认工具类在样式表中可能晚于调用方传入类，
+// 仅在调用方未显式传入定位、显隐、对齐、间距、圆角或尺寸覆盖类时附加默认值，根除 !important 依赖
 const baseLayoutClasses = computed(() => {
-  const callerTokens = collectClassTokens(attrs.class);
+  const callerTokens = callerClassTokens.value;
   let hasPosition = false;
   let hasDisplay = false;
   let hasWrapOverride = false;
@@ -243,9 +255,15 @@ const baseLayoutClasses = computed(() => {
     if (WRAP_OVERRIDE_TOKENS.has(token)) hasWrapOverride = true;
     if (SHRINK_OVERRIDE_TOKENS.has(token)) hasShrinkOverride = true;
   }
+  const hasJustify = hasTokenPrefix(callerTokens, ['justify']);
+  const hasItems = hasTokenPrefix(callerTokens, ['items']);
+  const hasGap = hasTokenPrefix(callerTokens, ['gap', 'gap-x', 'gap-y']);
   return {
     relative: !hasPosition,
     'inline-flex': !hasDisplay,
+    'items-center': !hasItems,
+    'justify-center': !hasJustify,
+    'gap-2': !hasGap,
     'whitespace-nowrap': !hasWrapOverride,
     'shrink-0': !hasShrinkOverride,
   };
@@ -253,6 +271,7 @@ const baseLayoutClasses = computed(() => {
 
 const shapeClasses = computed(() => {
   if (props.shape === 'circle' || props.shape === 'pill') return 'rounded-full';
+  if (hasTokenPrefix(callerClassTokens.value, ['rounded'])) return '';
   return 'rounded-lg';
 });
 
@@ -271,30 +290,114 @@ const isFullWidthInner = computed(
   () => props.block && !slots['icon-left'] && !slots['icon-right'] && !props.loading
 );
 
-const SURFACE_CLASSES =
-  'border border-(--border-color) bg-(--bg-card) text-(--text-main) hover:bg-(--bg-hover) focus-visible:ring-primary/20';
-
 const OVERLAY_CLASSES =
   'border border-(--lightbox-border) bg-(--lightbox-pill-bg) text-(--lightbox-ink) hover:bg-(--lightbox-pill-hover) focus-visible:ring-(--lightbox-ink)/70 backdrop-blur-md';
+
+const NON_TEXT_COLOR_RE =
+  /^text-(?:xs|sm|base|lg|xl|2xl|3xl|4xl|left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip|\[\d)/;
+const NON_BORDER_COLOR_RE =
+  /^border-(?:0|2|4|8|t|b|l|r|x|y|s|e|solid|dashed|dotted|double|hidden|none|collapse|separate|spacing)(?:-|$)/;
 
 const variantClasses = computed(() => {
   if (props.tone === 'overlay') {
     return OVERLAY_CLASSES;
   }
+
+  const tokens = callerClassTokens.value;
+  let hasBgOverride = false;
+  let hasTextColorOverride = false;
+  let hasBorderColorOverride = false;
+  let hasHoverBgOverride = false;
+  let hasHoverTextOverride = false;
+  let hasHoverBorderOverride = false;
+
+  for (const raw of tokens) {
+    if (raw.startsWith('hover:')) {
+      const hoverClean = raw.slice(6).replace(/^!/, '');
+      if (hoverClean.startsWith('bg-')) hasHoverBgOverride = true;
+      else if (hoverClean.startsWith('text-') && !NON_TEXT_COLOR_RE.test(hoverClean)) {
+        hasHoverTextOverride = true;
+      } else if (hoverClean.startsWith('border-') && !NON_BORDER_COLOR_RE.test(hoverClean)) {
+        hasHoverBorderOverride = true;
+      }
+      continue;
+    }
+    if (raw.includes(':')) continue;
+    const clean = raw.startsWith('!') ? raw.slice(1) : raw;
+    if (clean.startsWith('bg-')) hasBgOverride = true;
+    else if (clean.startsWith('text-') && !NON_TEXT_COLOR_RE.test(clean)) hasTextColorOverride = true;
+    else if (clean.startsWith('border-') && !NON_BORDER_COLOR_RE.test(clean)) {
+      hasBorderColorOverride = true;
+    }
+  }
+
+  const surfaceCls = [
+    'border',
+    hasBorderColorOverride ? '' : 'border-(--border-color)',
+    hasBgOverride ? '' : 'bg-(--bg-card)',
+    hasTextColorOverride ? '' : 'text-(--text-main)',
+    hasHoverBgOverride ? '' : 'hover:bg-(--bg-hover)',
+    'focus-visible:ring-primary/20',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   const variants = {
-    primary:
-      'bg-primary text-(--text-inverse) hover:bg-(--color-primary-hover) focus-visible:ring-primary/40 shadow-sm hover:shadow-md',
-    secondary:
-      'bg-(--bg-muted) text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-primary/20',
-    danger: 'bg-danger text-(--text-inverse) hover:opacity-90 focus-visible:ring-danger/40',
-    ghost:
-      'bg-transparent text-(--text-secondary) hover:bg-(--bg-muted) hover:text-(--text-main) focus-visible:ring-primary/15',
-    link: 'bg-transparent text-(--color-primary-text) hover:underline p-0 h-auto',
-    outline:
-      'border border-(--border-control) bg-transparent text-(--text-secondary) hover:border-(--text-secondary) hover:text-(--text-main)',
+    primary: [
+      hasBgOverride ? '' : 'bg-primary',
+      hasTextColorOverride ? '' : 'text-(--text-inverse)',
+      hasHoverBgOverride ? '' : 'hover:bg-(--color-primary-hover)',
+      'focus-visible:ring-primary/40 shadow-sm hover:shadow-md',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    secondary: [
+      hasBgOverride ? '' : 'bg-(--bg-muted)',
+      hasTextColorOverride ? '' : 'text-(--text-secondary)',
+      hasHoverBgOverride ? '' : 'hover:bg-(--bg-hover)',
+      hasHoverTextOverride ? '' : 'hover:text-(--text-main)',
+      'focus-visible:ring-primary/20',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    danger: [
+      hasBgOverride ? '' : 'bg-danger',
+      hasTextColorOverride ? '' : 'text-(--text-inverse)',
+      'hover:opacity-90 focus-visible:ring-danger/40',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    ghost: [
+      hasBgOverride ? '' : 'bg-transparent',
+      hasTextColorOverride ? '' : 'text-(--text-secondary)',
+      hasHoverBgOverride ? '' : 'hover:bg-(--bg-muted)',
+      hasHoverTextOverride ? '' : 'hover:text-(--text-main)',
+      'focus-visible:ring-primary/15',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    link: [
+      hasBgOverride ? '' : 'bg-transparent',
+      hasTextColorOverride ? '' : 'text-(--color-primary-text)',
+      'hover:underline',
+      hasTokenPrefix(tokens, ['p', 'px', 'py']) ? '' : 'p-0',
+      hasTokenPrefix(tokens, ['h', 'size']) ? '' : 'h-auto',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    outline: [
+      'border',
+      hasBorderColorOverride ? '' : 'border-(--border-control)',
+      hasBgOverride ? '' : 'bg-transparent',
+      hasTextColorOverride ? '' : 'text-(--text-secondary)',
+      hasHoverBorderOverride ? '' : 'hover:border-(--text-secondary)',
+      hasHoverTextOverride ? '' : 'hover:text-(--text-main)',
+    ]
+      .filter(Boolean)
+      .join(' '),
     // white 为 surface 的历史别名，保持同一份样式避免漂移
-    white: SURFACE_CLASSES,
-    surface: SURFACE_CLASSES,
+    white: surfaceCls,
+    surface: surfaceCls,
   };
   return variants[props.variant];
 });
@@ -302,25 +405,46 @@ const variantClasses = computed(() => {
 const sizeClasses = computed(() => {
   if (props.variant === 'link') return '';
 
+  const tokens = callerClassTokens.value;
+  const hasHeightOverride = hasTokenPrefix(tokens, ['h', 'size']);
+  const hasAnyPaddingOverride = hasTokenPrefix(tokens, ['p', 'px', 'py']);
+  const hasHorizontalPaddingOverride = hasTokenPrefix(tokens, ['p', 'px']);
+  const hasTextSizeOverride = [...tokens].some((raw) => {
+    const clean = raw.startsWith('!') ? raw.slice(1) : raw;
+    return /^text-(?:xs|sm|base|lg|xl|2xl|\[)/.test(clean);
+  });
+
   if (props.iconOnly) {
-    const iconSizes = {
-      xs: 'size-7 p-0',
-      sm: 'size-8 p-0',
-      md: 'size-10 p-0',
-      lg: 'size-12 p-0',
-      xl: 'size-14 p-0',
+    const iconDims = {
+      xs: 'size-7',
+      sm: 'size-8',
+      md: 'size-10',
+      lg: 'size-12',
+      xl: 'size-14',
     };
-    return iconSizes[props.size];
+    return [
+      hasHeightOverride ? '' : iconDims[props.size],
+      hasAnyPaddingOverride ? '' : 'p-0',
+    ]
+      .filter(Boolean)
+      .join(' ');
   }
 
-  const sizes = {
-    xs: 'h-7 px-2.5 text-xs',
-    sm: 'h-8 px-3 text-xs',
-    md: 'h-10 px-4 text-sm',
-    lg: 'h-12 px-6 text-base',
-    xl: 'h-14 px-8 text-lg',
-  };
-  return sizes[props.size];
+  const sizeTokens = {
+    xs: { h: 'h-7', px: 'px-2.5', text: 'text-xs' },
+    sm: { h: 'h-8', px: 'px-3', text: 'text-xs' },
+    md: { h: 'h-10', px: 'px-4', text: 'text-sm' },
+    lg: { h: 'h-12', px: 'px-6', text: 'text-base' },
+    xl: { h: 'h-14', px: 'px-8', text: 'text-lg' },
+  }[props.size];
+
+  return [
+    hasHeightOverride ? '' : sizeTokens.h,
+    hasHorizontalPaddingOverride ? '' : sizeTokens.px,
+    hasTextSizeOverride ? '' : sizeTokens.text,
+  ]
+    .filter(Boolean)
+    .join(' ');
 });
 
 const iconSizeClasses = computed(() => {

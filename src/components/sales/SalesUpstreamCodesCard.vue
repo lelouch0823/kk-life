@@ -3,8 +3,8 @@
     v-if="normalizedCodes.length > 0"
     data-testid="sales-upstream-codes-card"
     :aria-label="t('sales.upstreamCodes.subtitle', '点击任一款号单独复制，可前往上游库存系统查询')"
-    class="sales-detail-stagger overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card)"
-    style="box-shadow: var(--shadow-card); --sales-detail-step: 0.5"
+    class="sales-detail-stagger overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) shadow-card"
+    style="--sales-detail-step: 0.5"
   >
     <!-- 顶部栏 -->
     <header class="flex items-center justify-between gap-3 border-b border-(--border-subtle) px-4 py-3">
@@ -22,12 +22,7 @@
 
         <span
           v-else-if="normalizedCodes.length > 1"
-          class="sales-editorial-mono rounded-full border px-2 py-0.5 text-[10px] font-medium"
-          style="
-            background-color: var(--sales-gold-soft);
-            color: var(--sales-gold-deep);
-            border-color: var(--sales-gold-border);
-          "
+          class="sales-editorial-mono rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-2 py-0.5 text-[10px] font-medium text-(--sales-gold-deep)"
         >
           {{ t('sales.upstreamCodes.cardCountBadge', { count: normalizedCodes.length }) }}
         </span>
@@ -55,8 +50,7 @@
       >
         <span class="inline-flex items-center gap-1.5 font-medium text-(--text-secondary)">
           <span
-            class="size-1.5 rounded-full"
-            style="background-color: var(--sales-gold-deep)"
+            class="size-1.5 rounded-full bg-(--sales-gold-deep)"
           />
           <span>
             {{ t('sales.upstreamCodes.groupIndex', { index: idx + 1 }) }}
@@ -76,7 +70,7 @@
           :disabled="cell.disabled"
           :data-testid="cell.testId"
           :aria-label="cell.ariaLabel"
-          class="upstream-code-btn group !flex !h-auto !min-h-[64px] !w-full !rounded-none !border-0 !px-4 !py-3 text-left transition-colors duration-150 active:!scale-100"
+          class="upstream-code-btn group flex h-auto min-h-[64px] w-full rounded-none border-0 px-4 py-3 text-left transition-colors duration-150 active:scale-100"
           :class="getCellSurfaceClass(cell.btnKey, cell.isMatched, cell.disabled)"
           @click="cell.code && handleCopy(cell.code, cell.btnKey)"
         >
@@ -164,7 +158,7 @@
               :disabled="cell.disabled"
               :data-testid="cell.testId"
               :aria-label="cell.ariaLabel"
-              class="upstream-code-btn group !flex !h-auto !min-h-[60px] !w-full !rounded-none !border-0 !px-4 !py-3 text-left transition-colors duration-150 active:!scale-100"
+              class="upstream-code-btn group flex h-auto min-h-[60px] w-full rounded-none border-0 px-4 py-3 text-left transition-colors duration-150 active:scale-100"
               :class="getCellSurfaceClass(cell.btnKey, cell.isMatched, cell.disabled)"
               @click="cell.code && handleCopy(cell.code, cell.btnKey)"
             >
@@ -226,7 +220,7 @@
         data-testid="toggle-more-upstream-codes"
         :aria-expanded="isExpanded"
         :aria-controls="foldedPanelId"
-        class="!flex !h-auto !min-h-11 !w-full !rounded-none !border-0 !bg-(--bg-page)/60 !text-xs font-medium text-(--text-secondary) transition-colors hover:!bg-(--bg-hover) hover:!text-(--text-main) active:!scale-100"
+        class="flex h-auto min-h-11 w-full rounded-none border-0 bg-(--bg-page)/60 text-xs font-medium text-(--text-secondary) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) active:scale-100"
         @click="isExpanded = !isExpanded"
       >
         <span class="inline-flex items-center gap-1.5">

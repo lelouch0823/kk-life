@@ -22,10 +22,12 @@
       <template #right>
         <AppButton
           variant="ghost"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           data-sales-bag-target="true"
           :aria-label="t('sales.bag.title', '预订袋')"
-          class="sales-spring-press relative min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press relative size-11 min-h-11 min-w-11 text-(--text-main)"
           :class="{ 'kk-bag-catching': bagCatching }"
           @click="openPreorderBag"
         >
@@ -43,12 +45,14 @@
 
         <AppButton
           variant="ghost"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           data-sales-notification-trigger="true"
           aria-haspopup="dialog"
           :aria-expanded="showNotifications ? 'true' : 'false'"
           :aria-label="t('notification.title')"
-          class="sales-spring-press relative min-h-11 min-w-11 !size-11 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press relative size-11 min-h-11 min-w-11 text-(--text-main)"
           @click="toggleNotifications($event)"
         >
           <template #icon-left>
@@ -57,8 +61,7 @@
           <template #default>
             <span
               v-if="notificationUnreadCount > 0"
-              class="absolute top-2.5 right-2.5 size-2 rounded-full border border-(--bg-page)"
-              style="background-color: var(--sales-gold)"
+              class="absolute top-2.5 right-2.5 size-2 rounded-full border border-(--bg-page) bg-(--sales-gold)"
             />
           </template>
         </AppButton>
@@ -66,7 +69,7 @@
         <AppButton
           variant="primary"
           size="sm"
-          class="sales-spring-press !min-h-11 !rounded-lg px-3.5 whitespace-nowrap"
+          class="sales-spring-press min-h-11 px-3.5 whitespace-nowrap"
           @click="navigateSalesWithMotion(router, '/sales/create', 'forward')"
         >
           <template #icon-left>
@@ -79,8 +82,8 @@
 
     <!-- Compact 3-Column Editorial Summary Strip + Stats Shortcut -->
     <section
-      class="sales-stagger-item overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card)"
-      style="box-shadow: var(--shadow-card); --sales-stagger-idx: 0"
+      class="sales-stagger-item overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) shadow-card"
+      style="--sales-stagger-idx: 0"
     >
       <div class="grid grid-cols-3 divide-x divide-(--border-color) py-3 text-center">
         <div class="px-2">
@@ -111,8 +114,7 @@
             />
             <p
               v-else
-              class="sales-editorial-serif text-xl font-medium tabular-nums"
-              style="color: var(--sales-gold-deep)"
+              class="sales-editorial-serif text-xl font-medium text-(--sales-gold-deep) tabular-nums"
             >
               <RollingNumber :value="summaryMetrics.pending" />
             </p>
@@ -141,12 +143,12 @@
         <AppButton
           variant="ghost"
           size="sm"
-          class="sales-spring-press !min-h-11 !rounded-lg px-2.5 text-xs font-medium text-(--text-secondary) hover:text-(--text-main)"
+          class="sales-spring-press min-h-11 px-2.5 text-xs font-medium text-(--text-secondary) hover:text-(--text-main)"
           data-testid="orders-view-stats-btn"
           @click="navigateSalesWithMotion(router, '/sales/stats', 'forward')"
         >
           <template #icon-left>
-            <AppIcon name="chart-bar" class="size-4" style="color: var(--sales-gold-deep)" />
+            <AppIcon name="chart-bar" class="size-4 text-(--sales-gold-deep)" />
           </template>
           {{ t('sales.orders.viewStats', '业绩统计') }}
           <template #icon-right>
@@ -196,8 +198,7 @@
           <AppButton
             variant="ghost"
             size="sm"
-            class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-2.5 text-xs font-medium"
-            style="color: var(--sales-gold-deep)"
+            class="sales-spring-press min-h-11 px-2.5 text-xs font-medium text-(--sales-gold-deep)"
             @click="handleClearFilters"
           >
             {{ t('sales.filter.clearAll', '清除筛选') }}

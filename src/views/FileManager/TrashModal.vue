@@ -1,15 +1,16 @@
 <template>
-  <Modal
+  <OverlayScaffold
     v-model="visible"
     :title="t('trash.title')"
     size="5xl"
+    placement="bottom-sheet"
     :close-on-backdrop="!actionLoading"
-    body-class="p-0 flex flex-col h-[70dvh]"
+    body-class="flex h-[70dvh] flex-col overflow-hidden !p-0"
   >
     <div class="flex h-full flex-col bg-(--bg-page)">
       <!-- 头部工具栏 -->
       <div
-        class="flex h-16 shrink-0 items-center justify-between border-b border-(--border-color) px-6"
+        class="flex h-16 shrink-0 items-center justify-between border-b border-(--border-color) px-5 sm:px-6"
       >
         <div class="flex items-center gap-3">
           <div v-if="trashItems.length > 0" class="text-sm text-(--text-muted)">
@@ -26,9 +27,9 @@
               </span>
               <AppButton
                 v-if="canRestore"
-                variant="outline"
+                variant="secondary"
                 size="sm"
-                class="text-primary hover:bg-(--color-primary-bg) hover:text-primary"
+                class="text-(--color-primary-text) hover:bg-(--color-primary-bg)"
                 :loading="actionLoading"
                 :disabled="loading || actionLoading"
                 @click="handleRestoreSelected"
@@ -75,7 +76,7 @@
       </div>
 
       <!-- 主要内容区域 -->
-      <div class="flex-1 overflow-hidden p-6">
+      <div class="min-h-0 flex-1 overflow-hidden p-5 sm:p-6">
         <!-- Loading 状态 -->
         <div v-if="loading" class="flex h-full items-center justify-center">
           <AppIcon name="spinner" class="text-primary size-10 animate-spin" />
@@ -131,6 +132,7 @@
             :data="trashItems"
             :row-class="getRowClass"
             :aria-label="t('trash.title')"
+            table-min-width="1080px"
             table-layout="fixed"
             clickable
             @row-click="toggleSelection"
@@ -190,7 +192,8 @@
                   v-if="canRestore"
                   variant="ghost"
                   size="sm"
-                  class="!h-8 !w-8 !px-0 text-success hover:bg-success/10 hover:text-success"
+                  icon-only
+                  class="text-success hover:bg-success/10 hover:text-success"
                   :title="t('trash.restore')"
                   :aria-label="t('trash.restore')"
                   :disabled="actionLoading"
@@ -204,7 +207,8 @@
                   v-if="canPermanentDelete"
                   variant="ghost"
                   size="sm"
-                  class="!h-8 !w-8 !px-0 text-danger hover:bg-danger/10 hover:text-danger"
+                  icon-only
+                  class="text-danger hover:bg-danger/10 hover:text-danger"
                   :title="t('trash.deleteForever')"
                   :aria-label="t('trash.deleteForever')"
                   :disabled="actionLoading"
@@ -240,7 +244,13 @@
         @confirm="handleDeleteConfirmed"
       />
     </div>
-  </Modal>
+
+    <template #footer>
+      <AppButton variant="secondary" :disabled="actionLoading" @click="visible = false">
+        {{ t('common.close') }}
+      </AppButton>
+    </template>
+  </OverlayScaffold>
 </template>
 
 <script setup>
@@ -250,7 +260,7 @@ import { useAccessControl } from '@/composables/useAccessControl';
 import { useI18n } from '@/composables/useI18n';
 import { normalizeTrashItem } from '@/adapters/files-ops';
 import { ErrorCode } from '@/utils/error-codes';
-import Modal from '@/components/ui/Modal.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';

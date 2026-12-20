@@ -6,8 +6,7 @@
       <!-- Editorial Brand Masthead -->
       <header class="sales-stagger-item mb-8 text-center" style="--sales-stagger-idx: 0">
         <p
-          class="sales-editorial-mono mb-2.5 text-[11px] font-medium tracking-[0.22em] uppercase"
-          style="color: var(--sales-gold-deep)"
+          class="sales-editorial-mono mb-2.5 text-[11px] font-medium tracking-[0.22em] text-(--sales-gold-deep) uppercase"
         >
           {{ t('auth.brandEyebrow', 'UNIFIED WORKSPACE · B1OCK INDEX') }}
         </p>
@@ -27,8 +26,8 @@
 
       <!-- Editorial Ivory / Obsidian Unified Login Card -->
       <section
-        class="sales-stagger-item overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card)"
-        style="box-shadow: var(--shadow-card); --sales-stagger-idx: 1"
+        class="sales-stagger-item overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card"
+        style="--sales-stagger-idx: 1"
       >
         <div class="relative overflow-hidden">
           <transition name="fade-slide-up" mode="out-in">
@@ -95,8 +94,9 @@
                     <AppButton
                       variant="ghost"
                       size="sm"
+                      icon-only
                       :aria-label="showPassword ? t('auth.hidePassword') : t('auth.showPassword')"
-                      class="sales-spring-press !size-9 !gap-0 !rounded-lg !p-0 text-(--text-muted) hover:bg-(--bg-hover) hover:text-(--text-main) [&_span]:hidden"
+                      class="sales-spring-press size-9 gap-0 rounded-lg text-(--text-muted) hover:bg-(--bg-hover) hover:text-(--text-main)"
                       @click="showPassword = !showPassword"
                     >
                       <template #icon-left>
@@ -141,7 +141,7 @@
                 variant="primary"
                 block
                 size="lg"
-                class="sales-spring-press !h-12 !rounded-xl tracking-wide"
+                class="sales-spring-press rounded-xl tracking-wide"
                 :loading="loading"
                 :disabled="loading || isWaitingForTurnstile"
                 :text="
@@ -178,8 +178,7 @@
             >
               <div class="relative mb-6">
                 <div
-                  class="absolute inset-0 size-16 animate-ping rounded-full opacity-25"
-                  style="background-color: var(--sales-gold)"
+                  class="absolute inset-0 size-16 animate-ping rounded-full bg-(--sales-gold) opacity-25"
                 ></div>
                 <div
                   class="relative flex size-16 items-center justify-center rounded-full bg-(--color-primary) text-(--text-inverse) shadow-lg"

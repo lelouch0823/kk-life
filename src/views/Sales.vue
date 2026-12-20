@@ -46,9 +46,8 @@
         <!-- 次级页面统一 Editorial 顶栏 -->
         <header
           v-if="showShellHeader"
-          class="sticky top-0 z-40 border-b border-(--border-color) pt-[env(safe-area-inset-top)] backdrop-blur-md transition-shadow duration-200"
+          class="sticky top-0 z-40 border-b border-(--border-color) bg-(--sales-frosted-nav) pt-[env(safe-area-inset-top)] backdrop-blur-md transition-shadow duration-200"
           :class="shellScrolled ? 'shadow-sm' : ''"
-          style="background-color: var(--sales-frosted-nav)"
         >
           <div
             class="mx-auto flex h-14 items-center justify-between pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]"
@@ -58,9 +57,11 @@
               <AppButton
                 v-if="!isSpacesRoot"
                 variant="ghost"
-                size="sm"
+                size="md"
+                icon-only
+                shape="pill"
                 :aria-label="t('common.back')"
-                class="sales-spring-press !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+                class="sales-spring-press size-11 text-(--text-main)"
                 @click="handleShellBack"
               >
                 <template #icon-left>
@@ -86,7 +87,8 @@
                 v-if="salesperson?.canAccessAdmin || unifiedCanAccessAdmin"
                 variant="ghost"
                 size="sm"
-                class="sales-spring-press !min-h-11 shrink-0 !rounded-full px-2.5 text-xs font-medium text-(--text-secondary) hover:text-(--text-main)"
+                shape="pill"
+                class="sales-spring-press min-h-11 px-2.5 text-xs font-medium text-(--text-secondary) hover:text-(--text-main)"
                 :aria-label="t('sidebar.backToAdmin', '返回管理后台')"
                 @click="router.push('/admin/dashboard')"
               >
@@ -98,9 +100,11 @@
 
               <AppButton
                 variant="ghost"
-                size="sm"
+                size="md"
+                icon-only
+                shape="pill"
                 data-sales-bag-target="true"
-                class="sales-spring-press relative !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+                class="sales-spring-press relative size-11 text-(--text-main)"
                 :class="{ 'kk-bag-catching': bagCatching }"
                 :aria-label="t('sales.bag.title', '预订袋')"
                 @click="openPreorderBag"
@@ -119,11 +123,13 @@
 
               <AppButton
                 variant="ghost"
-                size="sm"
+                size="md"
+                icon-only
+                shape="pill"
                 data-sales-notification-trigger="true"
                 aria-haspopup="dialog"
                 :aria-expanded="showNotifications ? 'true' : 'false'"
-                class="sales-spring-press relative !size-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+                class="sales-spring-press relative size-11 text-(--text-main)"
                 :aria-label="t('notification.title')"
                 @click="toggleNotifications($event)"
               >
@@ -133,8 +139,7 @@
                 <template #default>
                   <span
                     v-if="notificationUnreadCount > 0"
-                    class="absolute top-2 right-2 size-2 rounded-full border border-(--bg-page)"
-                    style="background-color: var(--sales-gold)"
+                    class="absolute top-2 right-2 size-2 rounded-full border border-(--bg-page) bg-(--sales-gold)"
                   />
                 </template>
               </AppButton>
@@ -143,7 +148,7 @@
                 v-if="isSpacesRoot"
                 variant="primary"
                 size="sm"
-                class="sales-spring-press !min-h-11 !rounded-lg px-3.5 whitespace-nowrap"
+                class="sales-spring-press min-h-11 px-3.5 whitespace-nowrap"
                 @click="navigateSalesWithMotion(router, '/sales/create', 'forward')"
               >
                 <template #icon-left>
@@ -178,7 +183,8 @@
               <AppButton
                 variant="surface"
                 size="sm"
-                class="sales-spring-press !min-h-9 shrink-0 !rounded-full px-3 text-xs font-medium"
+                shape="pill"
+                class="sales-spring-press min-h-9 px-3 text-xs font-medium"
                 data-testid="sales-enable-push-btn"
                 @click="handleEnablePushNotifications"
               >

@@ -16,22 +16,24 @@
     :tabindex="!isDesktop && isOpen ? -1 : undefined"
     :style="!isDesktop && isOpen ? { zIndex: drawerZIndex } : undefined"
     :class="[
-      'flex shrink-0 flex-col border-r border-(--border-color) bg-(--bg-card) transition-transform duration-250 ease-out-expo focus:outline-none lg:transition-none motion-reduce:transition-none',
-      // 桌面端：移除 z-50 防止压住 FloatingSelectionBar，按折叠态切换列宽（无 60fps Reflow 动画）
+      'flex shrink-0 flex-col border-r border-(--border-color) bg-(--bg-card) transition-transform duration-250 ease-out-expo focus:outline-none lg:transition-none lg:[contain:layout_style] motion-reduce:transition-none',
+      // 桌面端：由 AdminLayout CSS Grid 轨道承接零重排折叠，同时保留宽度类兼容独立挂载
       isCollapsed ? 'lg:w-[72px]' : 'lg:w-(--sidebar-width)',
       'lg:relative lg:z-auto lg:translate-x-0',
       // 移动端：抽屉式，默认隐藏，由 useModalStack 动态注入 drawerZIndex
       'fixed inset-y-0 left-0 w-72 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] lg:pt-0 lg:pb-0',
       isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
     ]"
+    :data-collapsed="isCollapsed ? 'true' : 'false'"
     :inert="!isOpen && !isDesktop ? true : undefined"
   >
     <!-- Logo -->
     <div
-      class="flex h-(--header-height) items-center justify-between border-b border-(--border-color) px-4"
+      class="flex h-(--header-height) items-center justify-between border-b border-(--border-color)"
+      :class="isCollapsed ? 'px-2' : 'px-4'"
     >
-      <div class="flex items-center overflow-hidden">
-        <BrandLogo variant="tile" size="sm" :decorative="!isCollapsed" class="shadow-sm" />
+      <div class="flex min-w-0 items-center overflow-hidden">
+        <BrandLogo variant="tile" size="sm" :decorative="!isCollapsed" class="shrink-0 shadow-sm" />
         <transition name="fade-slide">
           <span
             v-if="!isCollapsed"
@@ -45,25 +47,35 @@
           </span>
         </transition>
       </div>
-      <div class="flex items-center gap-1">
-        <!-- 桌面端折叠按钮 -->
-        <AppButton
-          variant="ghost"
-          size="sm"
-          icon-only
-          :aria-label="isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')"
-          class="hidden text-(--text-secondary) hover:text-(--color-primary-text) lg:flex"
-          :title="isCollapsed ? t('sidebar.expand') : t('sidebar.collapse')"
-          @click="toggleCollapse"
+      <div class="flex shrink-0 items-center gap-1">
+        <!-- 桌面端折叠按钮（支持 [ 快捷键一键折叠，带右侧 Tooltip 与快捷键提示） -->
+        <Tooltip
+          :content="collapseActionLabel"
+          shortcut="["
+          position="right"
+          :delay="150"
+          class="hidden lg:inline-flex"
         >
-          <template #icon-left>
-            <AppIcon
-              name="chevron-double-left"
-              class="size-5 transition-transform duration-200 motion-reduce:transition-none"
-              :class="isCollapsed ? 'rotate-180' : ''"
-            />
-          </template>
-        </AppButton>
+          <AppButton
+            variant="ghost"
+            :size="isCollapsed ? 'xs' : 'sm'"
+            icon-only
+            data-testid="sidebar-collapse-toggle"
+            :aria-label="collapseActionLabel"
+            :aria-expanded="(!isCollapsed).toString()"
+            aria-keyshortcuts="["
+            class="text-(--text-secondary) hover:text-(--color-primary-text)"
+            @click="toggleCollapse"
+          >
+            <template #icon-left>
+              <AppIcon
+                name="chevron-double-left"
+                class="size-4.5 transition-transform duration-200 motion-reduce:transition-none"
+                :class="isCollapsed ? 'rotate-180' : ''"
+              />
+            </template>
+          </AppButton>
+        </Tooltip>
 
         <!-- 移动端关闭按钮 -->
         <AppButton
@@ -101,18 +113,26 @@
           <p v-if="!isCollapsed" class="mb-2 text-xs text-(--text-secondary)">
             {{ t('common.loadFailed') }}
           </p>
-          <AppButton
-            variant="secondary"
-            size="sm"
-            :loading="permissionsLoading"
-            :text="isCollapsed ? '' : t('common.retry')"
-            :aria-label="t('common.retry')"
-            @click="retryLoadPermissions"
+          <Tooltip
+            :content="isCollapsed ? t('common.retry') : ''"
+            position="right"
+            :delay="150"
+            class="w-full"
           >
-            <template #icon-left>
-              <AppIcon name="arrow-path" class="size-4" />
-            </template>
-          </AppButton>
+            <AppButton
+              variant="secondary"
+              size="sm"
+              :icon-only="isCollapsed"
+              :loading="permissionsLoading"
+              :text="isCollapsed ? '' : t('common.retry')"
+              :aria-label="t('common.retry')"
+              @click="retryLoadPermissions"
+            >
+              <template #icon-left>
+                <AppIcon name="arrow-path" class="size-4" />
+              </template>
+            </AppButton>
+          </Tooltip>
         </div>
 
         <!-- 权限加载中占位骨架，避免侧边栏白屏闪烁 -->
@@ -188,6 +208,7 @@
         <Tooltip
           :content="isCollapsed ? t('sidebar.accountSecurity', '账号与设备安全') : ''"
           position="right"
+          :delay="150"
           class="mb-1 w-full"
         >
           <AppButton
@@ -196,8 +217,8 @@
             block
             :aria-label="isCollapsed ? t('sidebar.accountSecurity', '账号与设备安全') : undefined"
             :class="[
-              'text-(--text-secondary) !h-auto !px-3 !py-2.5 text-sm font-medium hover:bg-(--bg-hover) hover:text-(--text-main)',
-              isCollapsed ? '!justify-center' : '!justify-start',
+              'h-auto px-3 py-2.5 text-sm font-medium text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)',
+              isCollapsed ? 'justify-center' : 'justify-start',
             ]"
             @click="showSecurityModal = true"
           >
@@ -215,6 +236,7 @@
         <Tooltip
           :content="isCollapsed ? t('sidebar.logout') : ''"
           position="right"
+          :delay="150"
           class="w-full"
         >
           <AppButton
@@ -223,8 +245,8 @@
             block
             :aria-label="isCollapsed ? t('sidebar.logout') : undefined"
             :class="[
-              'text-(--text-secondary) !h-auto !px-3 !py-2.5 text-sm font-medium hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)',
-              isCollapsed ? '!justify-center' : '!justify-start',
+              'h-auto px-3 py-2.5 text-sm font-medium text-(--text-secondary) hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)',
+              isCollapsed ? 'justify-center' : 'justify-start',
             ]"
             @click="handleLogout"
           >
@@ -244,14 +266,15 @@
       <Tooltip
         :content="isCollapsed ? currentUser?.name || t('sidebar.accountSecurity', '账号与设备安全') : ''"
         position="right"
+        :delay="150"
         class="w-full"
       >
         <AppButton
           type="button"
           variant="ghost"
           block
-          class="!h-auto !w-full !rounded-xl !p-1.5 text-left hover:!bg-(--bg-hover)"
-          :class="isCollapsed ? '!justify-center' : '!justify-start'"
+          class="h-auto w-full rounded-xl p-1.5 text-left hover:bg-(--bg-hover)"
+          :class="isCollapsed ? 'justify-center' : 'justify-start'"
           :aria-label="t('sidebar.accountSecurity', '账号与设备安全')"
           @click="showSecurityModal = true"
         >
@@ -307,6 +330,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useModalStack } from '@/composables/useModalStack';
 import { useFocusTrap } from '@/composables/useFocusTrap';
+import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useToast } from '@/composables/useToast';
 import {
   getAdminFeaturePath,
@@ -322,12 +346,19 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import Tooltip from '@/components/ui/Tooltip.vue';
 import RecentViews from '@/components/layout/RecentViews.vue';
 
+const emit = defineEmits(['collapse-change']);
+
 const router = useRouter();
 const route = useRoute();
 const { t } = useI18n();
 const { logout, currentUser, canAccessSales } = useAuth();
 const showSecurityModal = ref(false);
 const sidebarEl = ref(null);
+const {
+  register: registerShortcut,
+  unregister: unregisterShortcut,
+  attachListener: attachShortcutListener,
+} = useKeyboardShortcuts();
 
 const {
   hasPermission,
@@ -350,12 +381,58 @@ const drawerZIndex = computed(() => getZIndex(drawerLayerId, 'drawer'));
 // 桌面端折叠状态（持久化到 localStorage）
 const isCollapsed = ref(false);
 const STORAGE_KEY = 'sidebar-collapsed';
+const SHORTCUT_ID = 'sidebar-toggle-collapse';
+
+const collapseActionLabel = computed(() =>
+  isCollapsed.value ? t('sidebar.expand') : t('sidebar.collapse')
+);
+
+const isEditableElement = (node) => {
+  if (!node || typeof node !== 'object') return false;
+  const tag = String(node.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  if (node.isContentEditable) return true;
+  if (typeof node.getAttribute === 'function') {
+    const ce = node.getAttribute('contenteditable');
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    const role = node.getAttribute('role');
+    if (role === 'searchbox' || role === 'textbox' || role === 'combobox') return true;
+  }
+  if (typeof node.closest === 'function') {
+    if (node.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]')) {
+      return true;
+    }
+  }
+  return false;
+};
+
+const isAdminRouteActive = computed(() => String(route.path || '').startsWith('/admin'));
 
 onMounted(() => {
   const saved = getItem(STORAGE_KEY);
   if (saved !== null) {
     isCollapsed.value = saved === 'true';
   }
+  emit('collapse-change', isCollapsed.value);
+
+  registerShortcut(
+    SHORTCUT_ID,
+    '[',
+    (event) => {
+      if (!isAdminRouteActive.value || !isDesktop.value) return;
+      if (isEditableElement(event?.target) || isEditableElement(document?.activeElement)) return;
+      event?.preventDefault?.();
+      toggleCollapse();
+    },
+    {
+      description: t('sidebar.collapse'),
+      i18nKey: 'sidebar.collapse',
+      category: 'navigation',
+      allowInInput: false,
+      overrideDefault: false,
+    }
+  );
+  attachShortcutListener();
 });
 
 // 仅在切换不同用户时强制刷新权限；同用户已由路由守卫/登录预水合时复用，消除冗余重复请求
@@ -391,6 +468,7 @@ const menuItemClass = (key) => {
 const toggleCollapse = () => {
   isCollapsed.value = !isCollapsed.value;
   setItem(STORAGE_KEY, isCollapsed.value.toString());
+  emit('collapse-change', isCollapsed.value);
 };
 
 const openSidebar = () => {
@@ -426,10 +504,11 @@ watch(isMobileDrawerOpen, (activeDrawer) => {
 });
 
 onUnmounted(() => {
+  unregisterShortcut(SHORTCUT_ID);
   unregister(drawerLayerId);
 });
 
-defineExpose({ openSidebar });
+defineExpose({ openSidebar, toggleCollapse, isCollapsed });
 
 const menuItems = computed(() => [
   ...getSidebarAdminFeatures().map((feature) => ({

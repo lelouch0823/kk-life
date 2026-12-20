@@ -33,15 +33,16 @@
       <template #right>
         <div
           data-testid="catalog-utility-capsule"
-          class="inline-flex h-11 items-center rounded-full border border-(--border-color) bg-(--bg-card) p-[3px]"
-          style="box-shadow: var(--shadow-card)"
+          class="inline-flex h-11 items-center rounded-full border border-(--border-color) bg-(--bg-card) p-[3px] shadow-card"
         >
           <AppButton
             variant="ghost"
             size="sm"
+            icon-only
+            shape="pill"
             data-sales-bag-target="true"
             :aria-label="t('sales.bag.title', '预订袋')"
-            class="sales-spring-press relative !h-9 !w-10 shrink-0 !gap-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+            class="sales-spring-press relative h-9 w-10 text-(--text-main) hover:bg-(--bg-hover) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
             :class="{ 'kk-bag-catching': bagCatching }"
             @click="openPreorderBag"
           >
@@ -60,11 +61,13 @@
           <AppButton
             variant="ghost"
             size="sm"
+            icon-only
+            shape="pill"
             data-sales-notification-trigger="true"
             aria-haspopup="dialog"
             :aria-expanded="showNotifications ? 'true' : 'false'"
             :aria-label="t('notification.title')"
-            class="sales-spring-press relative !h-9 !w-10 shrink-0 !gap-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+            class="sales-spring-press relative h-9 w-10 text-(--text-main) hover:bg-(--bg-hover) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
             @click="toggleNotifications($event)"
           >
             <template #icon-left>
@@ -73,8 +76,7 @@
             <template #default>
               <span
                 v-if="notificationUnreadCount > 0"
-                class="absolute top-1.5 right-2 size-2 rounded-full border border-(--bg-card)"
-                style="background-color: var(--sales-gold)"
+                class="absolute top-1.5 right-2 size-2 rounded-full border border-(--bg-card) bg-(--sales-gold)"
               />
             </template>
           </AppButton>
@@ -112,9 +114,10 @@
               type="button"
               variant="ghost"
               size="md"
+              shape="pill"
               data-testid="catalog-search-trigger"
               :aria-label="t('sales.catalog.searchEntryAria', '打开搜索页查找商品')"
-              class="sales-spring-press !h-full min-w-0 flex-1 !justify-start !gap-2.5 !rounded-full !border-0 !bg-transparent !px-3.5 text-left font-normal text-(--text-muted) hover:!bg-transparent hover:text-(--text-secondary) [&>span]:min-w-0 [&>span]:truncate"
+              class="sales-spring-press h-full min-w-0 flex-1 justify-start gap-2.5 border-0 bg-transparent px-3.5 text-left font-normal text-(--text-muted) hover:bg-transparent hover:text-(--text-secondary) [&>span]:min-w-0 [&>span]:truncate"
               @click="openDedicatedSearch"
             >
               <template #icon-left>
@@ -133,11 +136,13 @@
               <AppButton
                 type="button"
                 variant="ghost"
-                size="sm"
+                size="md"
+                icon-only
+                shape="pill"
                 data-testid="catalog-visual-search-trigger"
                 :aria-label="t('sales.visualSearch.triggerAria', '拍照或以图搜图')"
                 :title="t('sales.visualSearch.triggerLabel', '拍照识款')"
-                class="sales-spring-press relative mr-0.5 !size-10 min-h-10 min-w-10 shrink-0 !rounded-full !p-0 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main) after:absolute after:-inset-y-0.5 after:inset-x-0 after:content-['']"
+                class="sales-spring-press relative mr-0.5 text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main) after:absolute after:-inset-y-0.5 after:inset-x-0 after:content-['']"
                 @click="openDedicatedVisualSearch"
               >
                 <template #icon-left>
@@ -151,8 +156,9 @@
             type="button"
             variant="surface"
             size="md"
-            class="sales-spring-press !h-11 shrink-0 !rounded-full !border-(--border-color) px-4"
-            :class="activeFilterCount > 0 ? '!border-(--color-primary) !bg-(--bg-muted)' : ''"
+            shape="pill"
+            class="sales-spring-press h-11 px-4"
+            :class="activeFilterCount > 0 ? 'border-(--color-primary) bg-(--bg-muted)' : ''"
             :aria-label="t('sales.filter.title', '全部筛选')"
             @click="filterDrawerOpen = true"
           >
@@ -236,7 +242,7 @@
             :count="activeMajorCategoryGroup.count ?? null"
             :active="filters.categories.includes(activeMajorCategoryGroup.name)"
             size="sm"
-            class="!px-3 !text-[11px]"
+            class="px-3 text-[11px]"
             @click="selectSubMajorAll(activeMajorCategoryGroup)"
           />
           <SalesFilterChip
@@ -246,7 +252,7 @@
             :count="child.count ?? null"
             :active="filters.categories.includes(child.name)"
             size="sm"
-            class="!px-3 !text-[11px]"
+            class="px-3 text-[11px]"
             @click="toggleSubCategory(activeMajorCategoryGroup, child.name)"
           />
         </div>
@@ -256,15 +262,14 @@
     <!-- Compact Editorial Curated Banner (右侧固定 1:1 零裁切暖石画框，杜绝随文案拉伸变形) -->
     <section
       v-if="showCuratedBanner"
-      class="sales-stagger-item overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card)"
-      style="box-shadow: var(--shadow-card); --sales-stagger-idx: 0"
+      class="sales-stagger-item overflow-hidden rounded-lg border border-(--border-color) bg-(--bg-card) shadow-card"
+      style="--sales-stagger-idx: 0"
     >
       <div class="flex items-center justify-between gap-3.5 p-3.5 min-[360px]:p-4 sm:p-5">
         <div class="flex min-w-0 flex-1 flex-col justify-between gap-2.5">
           <div>
             <p
-              class="sales-editorial-mono text-[10px] font-medium tracking-[0.14em] uppercase"
-              style="color: var(--sales-gold-deep)"
+              class="sales-editorial-mono text-[10px] font-medium tracking-[0.14em] text-(--sales-gold-deep) uppercase"
             >
               {{ t('sales.catalog.curatedEyebrow', 'CURATED CATALOG') }}
             </p>
@@ -289,7 +294,7 @@
             <AppButton
               variant="link"
               size="sm"
-              class="!min-h-11 !text-xs font-medium text-(--text-main)"
+              class="min-h-11 text-xs font-medium text-(--text-main)"
               @click="navigateSalesWithMotion(router, { name: 'SalesSearch', query: { browse: '1' } }, 'forward')"
             >
               <span>{{ t('sales.catalog.browseAll', '浏览全部在售') }}</span>
@@ -346,7 +351,7 @@
           <span class="text-(--text-secondary)">
             {{ t('sales.catalog.filteredSummary', { count: meta.total || products.length }) }}
           </span>
-          <AppButton variant="link" size="sm" class="!min-h-11 !text-xs" @click="resetQuickFilters">
+          <AppButton variant="link" size="sm" class="min-h-11 text-xs" @click="resetQuickFilters">
             {{ t('sales.filter.clearAll', '清除筛选') }}
           </AppButton>
         </div>
@@ -354,10 +359,11 @@
           <SalesFilterChip
             v-for="tag in activeFilterTags"
             :key="tag.id"
-            :label="`${tag.label} ×`"
+            :label="tag.label"
             active
+            removable
             size="sm"
-            @click="removeActiveFilterTag(tag)"
+            @remove="removeActiveFilterTag(tag)"
           />
         </div>
       </div>
@@ -474,9 +480,10 @@
         <AppButton
           variant="surface"
           size="md"
+          shape="pill"
           :loading="loadingMore"
           :loading-text="t('sales.common.loading', '加载中')"
-          class="sales-spring-press !min-h-11 !rounded-full px-6"
+          class="sales-spring-press min-h-11 px-6"
           @click="loadNextPage"
         >
           {{ t('sales.catalog.loadMore', '加载更多商品') }}

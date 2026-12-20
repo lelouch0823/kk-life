@@ -49,7 +49,8 @@
               <AppButton
                 variant="surface"
                 size="sm"
-                class="min-h-11 !rounded-full px-4"
+                shape="pill"
+                class="min-h-11 px-4"
                 @click.stop="retryImageLoad(item.url)"
               >
                 {{ t('common.retry', '重试') }}
@@ -113,9 +114,10 @@
             ref="prevArrowRef"
             variant="surface"
             size="sm"
+            icon-only
+            shape="pill"
             :aria-label="t('gallery.prevImage', '上一张')"
-            class="pointer-events-auto absolute top-1/2 left-3 z-10 hidden !size-11 min-h-11 min-w-11 -translate-y-1/2 !rounded-full !border-(--border-color)/80 !p-0 opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-200 group-focus-within:opacity-100 group-hover:opacity-100 sm:!inline-flex"
-            style="background-color: var(--sales-frosted-pill, var(--bg-card))"
+            class="pointer-events-auto absolute top-1/2 left-3 z-10 hidden size-11 min-h-11 min-w-11 -translate-y-1/2 border-(--border-color)/80 bg-(--sales-frosted-pill,var(--bg-card)) opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-200 group-focus-within:opacity-100 group-hover:opacity-100 sm:inline-flex"
             @click.stop="goToSlide(activeIndex - 1, true)"
           >
             <template #icon-left>
@@ -128,9 +130,10 @@
             ref="nextArrowRef"
             variant="surface"
             size="sm"
+            icon-only
+            shape="pill"
             :aria-label="t('gallery.nextImage', '下一张')"
-            class="pointer-events-auto absolute top-1/2 right-3 z-10 hidden !size-11 min-h-11 min-w-11 -translate-y-1/2 !rounded-full !border-(--border-color)/80 !p-0 opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-200 group-focus-within:opacity-100 group-hover:opacity-100 sm:!inline-flex"
-            style="background-color: var(--sales-frosted-pill, var(--bg-card))"
+            class="pointer-events-auto absolute top-1/2 right-3 z-10 hidden size-11 min-h-11 min-w-11 -translate-y-1/2 border-(--border-color)/80 bg-(--sales-frosted-pill,var(--bg-card)) opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-200 group-focus-within:opacity-100 group-hover:opacity-100 sm:inline-flex"
             @click.stop="goToSlide(activeIndex + 1, true)"
           >
             <template #icon-left>
@@ -144,10 +147,10 @@
           v-if="showExpandHint"
           variant="surface"
           size="sm"
+          shape="pill"
           :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
           data-testid="gallery-expand-btn"
-          class="product-gallery-expand-btn sales-spring-press absolute bottom-2.5 left-2.5 z-10 !size-11 !min-h-11 !min-w-11 !rounded-full !border-(--border-color)/75 !px-0 text-xs font-medium text-(--text-main) shadow-xs backdrop-blur-md transition-opacity duration-200 sm:!w-auto sm:!px-3.5"
-          style="background-color: var(--sales-frosted-pill, var(--bg-card))"
+          class="product-gallery-expand-btn sales-spring-press absolute bottom-2.5 left-2.5 z-10 size-11 min-h-11 min-w-11 border-(--border-color)/75 bg-(--sales-frosted-pill,var(--bg-card)) px-0 text-xs font-medium text-(--text-main) shadow-xs backdrop-blur-md transition-opacity duration-200 sm:w-auto sm:px-3.5"
           @click.stop="openGallery(activeIndex)"
         >
           <template #icon-left>
@@ -159,8 +162,7 @@
         <!-- 右下角：页码计数胶囊（仅多图时展示，避免单图出现无意义的 1 / 1） -->
         <div
           v-if="showCounter && normalizedImages.length > 1"
-          class="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-full border border-(--border-color)/60 px-2.5 py-0.5 font-mono text-[11px] font-medium text-(--text-main) shadow-xs backdrop-blur-md"
-          style="background-color: var(--sales-frosted-pill, var(--bg-card))"
+          class="pointer-events-none absolute right-2.5 bottom-2.5 z-10 rounded-full border border-(--border-color)/60 bg-(--sales-frosted-pill,var(--bg-card)) px-2.5 py-0.5 font-mono text-[11px] font-medium text-(--text-main) shadow-xs backdrop-blur-md"
           data-testid="gallery-counter"
         >
           {{ activeIndex + 1 }} / {{ normalizedImages.length }}
@@ -194,13 +196,12 @@
         :aria-label="t('gallery.jumpToImage', { index: idx + 1, total: normalizedImages.length })"
         :aria-current="idx === activeIndex ? 'true' : undefined"
         data-testid="gallery-thumbnail-btn"
-        class="sales-spring-press !size-16 shrink-0 overflow-hidden !rounded-lg !border-2 !p-0 transition-[transform,opacity,border-color] duration-150 [&_span]:contents"
+        class="sales-spring-press size-16 shrink-0 overflow-hidden rounded-lg border-2 bg-(--sales-photo-bg,var(--bg-muted)) p-0 transition-[transform,opacity,border-color] duration-150 [&_span]:contents"
         :class="
           idx === activeIndex
-            ? 'scale-[1.03] !border-(--color-primary) opacity-100 ring-2 ring-(--color-primary)/25'
-            : '!border-(--border-color) opacity-65 hover:opacity-100'
+            ? 'scale-[1.03] border-(--color-primary) opacity-100 ring-2 ring-(--color-primary)/25'
+            : 'border-(--border-color) opacity-65 hover:opacity-100'
         "
-        style="background-color: var(--sales-photo-bg, var(--bg-muted))"
         @click="goToSlide(idx)"
       >
         <img

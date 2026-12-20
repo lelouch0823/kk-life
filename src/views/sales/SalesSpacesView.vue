@@ -43,8 +43,7 @@
         <div
           v-for="i in 4"
           :key="i"
-          class="overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card)"
-          style="box-shadow: var(--shadow-card)"
+          class="overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card"
         >
           <div class="sales-skeleton-shimmer aspect-square w-full sm:aspect-[4/3]" />
           <div class="space-y-2.5 p-4">
@@ -92,8 +91,7 @@
           @click="handleSpaceNavigate($event, space)"
         >
           <div
-            class="relative aspect-square overflow-hidden p-2 sm:aspect-[4/3]"
-            style="background-color: var(--sales-photo-bg)"
+            class="relative aspect-square overflow-hidden bg-(--sales-photo-bg) p-2 sm:aspect-[4/3]"
           >
             <AppImage
               v-if="getCoverUrl(space)"
@@ -107,11 +105,7 @@
               <AppIcon name="photo" class="size-11 text-(--text-muted) opacity-35" />
             </div>
             <span
-              class="absolute top-3 left-3 max-w-[75%] truncate rounded-full px-2.5 py-0.5 text-[11px] font-medium backdrop-blur-sm"
-              style="
-                background-color: var(--sales-media-badge-bg);
-                color: var(--sales-media-badge-ink);
-              "
+              class="absolute top-3 left-3 max-w-[75%] truncate rounded-full bg-(--sales-media-badge-bg) px-2.5 py-0.5 text-[11px] font-medium text-(--sales-media-badge-ink) backdrop-blur-sm"
               :title="getTemplateLabel(space.template)"
             >
               {{ getTemplateLabel(space.template) }}
@@ -138,8 +132,7 @@
                 {{ t('salesSpaces.fileCount', { count: space.fileCount || 0 }) }}
               </span>
               <span
-                class="inline-flex items-center gap-1 text-xs font-medium transition-transform group-hover:translate-x-0.5"
-                style="color: var(--sales-gold-deep)"
+                class="inline-flex items-center gap-1 text-xs font-medium text-(--sales-gold-deep) transition-transform group-hover:translate-x-0.5"
               >
                 {{ t('salesSpaces.viewSpace') }}
                 <AppIcon name="chevron-right" class="size-3.5" />

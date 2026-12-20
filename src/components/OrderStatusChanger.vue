@@ -37,8 +37,9 @@
           <AppButton
             variant="ghost"
             size="sm"
+            icon-only
             :aria-label="t('common.close')"
-            class="!h-9 !w-9 !px-0"
+            class="size-9"
             @click="closeModal"
           >
             <AppIcon name="x-mark" class="size-5" />
@@ -64,11 +65,11 @@
             size="sm"
             :disabled="isStatusDisabled(s)"
             :aria-label="getStatusButtonAriaLabel(s)"
-            class="!h-auto !justify-start !rounded-xl !border-2 !px-4 !py-3 text-left"
+            class="h-auto justify-start rounded-xl border-2 px-4 py-3 text-left"
             :class="[
               selectedStatus === s
-                ? '!border-primary bg-primary/5 ring-2 ring-primary/20'
-                : '!border-(--border-color) hover:!border-(--border-hover) hover:!bg-(--bg-hover)',
+                ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
+                : 'border-(--border-color) hover:border-(--border-hover) hover:bg-(--bg-hover)',
               isOutOfFlowStatus(s) ? 'border-warning/40' : '',
             ]"
             @click="selectedStatus = s"

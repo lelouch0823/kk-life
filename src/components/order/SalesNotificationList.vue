@@ -14,7 +14,7 @@
           v-if="unreadCount > 0"
           variant="link"
           size="sm"
-          class="!min-h-11 px-2 text-xs text-primary"
+          class="min-h-11 px-2 text-xs text-primary"
           @click="markAllAsRead"
         >
           {{ t('notification.markAllRead') }}
@@ -22,8 +22,10 @@
         <AppButton
           variant="ghost"
           size="sm"
+          icon-only
+          shape="pill"
           :aria-label="t('sales.common.closeNotifications', '关闭通知')"
-          class="sales-spring-press -mr-1.5 !size-11 !rounded-full !p-0 text-(--text-muted) hover:text-(--text-main)"
+          class="sales-spring-press -mr-1.5 size-11 text-(--text-muted) hover:text-(--text-main)"
           @click="close()"
         >
           <template #icon-left>
@@ -75,7 +77,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="flex !h-auto min-h-11 min-w-0 flex-1 shrink !items-start !justify-start !gap-3 !rounded-none !bg-transparent !p-4 text-left !whitespace-normal focus-visible:bg-(--bg-hover) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus-visible:ring-inset active:!scale-[0.99] [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-start [&>span]:justify-start [&>span]:gap-3"
+              class="flex h-auto min-h-11 min-w-0 flex-1 shrink items-start justify-start gap-3 rounded-none bg-transparent p-4 text-left whitespace-normal focus-visible:bg-(--bg-hover) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) focus-visible:ring-inset active:scale-[0.99] [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-start [&>span]:justify-start [&>span]:gap-3"
               data-testid="notification-open"
               @click="handleClick(item)"
             >
@@ -122,7 +124,7 @@
                 size="sm"
                 icon-only
                 shape="circle"
-                class="sales-spring-press text-primary !size-11 hover:bg-(--bg-hover)"
+                class="sales-spring-press text-primary size-11 hover:bg-(--bg-hover)"
                 :aria-label="t('notification.markAsRead', '标记为已读')"
                 :title="t('notification.markAsRead', '标记为已读')"
                 data-testid="notification-mark-read"
@@ -134,8 +136,7 @@
               </AppButton>
               <span
                 aria-hidden="true"
-                class="size-2 shrink-0 rounded-full motion-safe:animate-pulse"
-                style="background-color: var(--sales-gold-deep)"
+                class="size-2 shrink-0 rounded-full bg-(--sales-gold-deep) motion-safe:animate-pulse"
               />
             </div>
           </li>

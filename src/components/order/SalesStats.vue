@@ -17,7 +17,7 @@
       <AppButton
         variant="primary"
         size="sm"
-        class="sales-spring-press !min-h-11 shrink-0 !rounded-lg px-4"
+        class="sales-spring-press min-h-11 px-4"
         data-testid="stats-retry"
         @click="loadStats"
       >
@@ -40,8 +40,8 @@
       <div class="grid grid-cols-2 gap-3 sm:gap-4">
         <!-- 累计订单 -->
         <article
-          class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-4"
-          style="box-shadow: var(--shadow-card); --sales-stagger-idx: 0"
+          class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card"
+          style="--sales-stagger-idx: 0"
         >
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-medium text-(--text-secondary)">
@@ -66,8 +66,8 @@
 
         <!-- 已完成订单 + 完成率 -->
         <article
-          class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-4"
-          style="box-shadow: var(--shadow-card); --sales-stagger-idx: 1"
+          class="sales-stagger-item rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card"
+          style="--sales-stagger-idx: 1"
         >
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-medium text-(--text-secondary)">
@@ -101,8 +101,8 @@
 
         <!-- 近 30 天单量 + 7天/14天/30天 趋势图（移动端与桌面端均完整展示） -->
         <article
-          class="sales-stagger-item col-span-2 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
-          style="box-shadow: var(--shadow-card); --sales-stagger-idx: 2"
+          class="sales-stagger-item col-span-2 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card sm:p-5"
+          style="--sales-stagger-idx: 2"
         >
           <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div class="flex items-start justify-between gap-3">
@@ -118,18 +118,19 @@
                   <RollingNumber
                     v-else
                     :value="stats.monthOrders"
-                    class="sales-editorial-serif text-3xl leading-none font-medium tabular-nums"
-                    style="color: var(--sales-gold-deep)"
+                    class="sales-editorial-serif text-3xl leading-none font-medium text-(--sales-gold-deep) tabular-nums"
                   />
                 </div>
               </div>
 
               <AppButton
                 variant="ghost"
-                size="sm"
+                size="md"
+                icon-only
+                shape="pill"
                 :loading="loading && hasLoadedOnce"
                 :aria-label="t('common.refresh', '刷新')"
-                class="sales-spring-press min-h-11 min-w-11 !size-11 shrink-0 !rounded-full !p-0 text-(--text-secondary) sm:hidden"
+                class="sales-spring-press size-11 min-h-11 min-w-11 text-(--text-secondary) sm:hidden"
                 @click="loadStats"
               >
                 <template #icon-left>
@@ -151,7 +152,7 @@
                   :variant="selectedPeriod === period.days ? 'primary' : 'ghost'"
                   size="sm"
                   :aria-pressed="selectedPeriod === period.days"
-                  class="sales-spring-press !min-h-11 !rounded-md px-3 text-xs font-medium"
+                  class="sales-spring-press min-h-11 rounded-md px-3 text-xs font-medium"
                   :data-testid="`stats-period-${period.days}`"
                   @click="selectedPeriod = period.days"
                 >
@@ -161,10 +162,12 @@
 
               <AppButton
                 variant="ghost"
-                size="sm"
+                size="md"
+                icon-only
+                shape="pill"
                 :loading="loading && hasLoadedOnce"
                 :aria-label="t('common.refresh', '刷新')"
-                class="sales-spring-press hidden min-h-11 min-w-11 !size-11 shrink-0 !rounded-full !p-0 text-(--text-secondary) sm:inline-flex"
+                class="sales-spring-press hidden size-11 min-h-11 min-w-11 text-(--text-secondary) sm:inline-flex"
                 @click="loadStats"
               >
                 <template #icon-left>
@@ -215,8 +218,7 @@
                       {{ t('sales.stats.peakDay', '峰值') }}
                     </p>
                     <p
-                      class="sales-editorial-mono mt-0.5 text-sm font-semibold"
-                      style="color: var(--sales-gold-deep)"
+                      class="sales-editorial-mono mt-0.5 text-sm font-semibold text-(--sales-gold-deep)"
                     >
                       {{ periodPeak }}
                     </p>
@@ -243,8 +245,7 @@
                   <div class="flex shrink-0 items-center gap-1.5">
                     <span
                       v-if="activeTrendDay.count > 0 && activeTrendDay.count === periodPeak"
-                      class="rounded-full border border-(--border-color) bg-(--bg-card) px-1.5 py-0.5 text-[10px] font-medium"
-                      style="color: var(--sales-gold-deep)"
+                      class="rounded-full border border-(--border-color) bg-(--bg-card) px-1.5 py-0.5 text-[10px] font-medium text-(--sales-gold-deep)"
                     >
                       {{ t('sales.stats.peakDay', '峰值') }}
                     </span>
@@ -275,7 +276,7 @@
                     :aria-label="formatBarAriaLabel(day)"
                     :title="`${day.date}: ${day.count}`"
                     :data-testid="`stats-trend-bar-${day.date}`"
-                    class="relative flex !h-full min-w-0 flex-1 shrink !gap-0 !rounded-sm !p-0 hover:bg-(--bg-hover)/50 focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) active:!scale-100"
+                    class="relative flex h-full min-w-0 flex-1 shrink gap-0 rounded-sm p-0 hover:bg-(--bg-hover)/50 focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring,var(--color-primary)) active:scale-100"
                     :class="
                       activeTrendDay?.date === day.date
                         ? 'bg-(--bg-hover)/75 ring-1 ring-(--sales-gold-deep)/50'

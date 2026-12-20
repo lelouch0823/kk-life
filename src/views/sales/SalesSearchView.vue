@@ -8,9 +8,11 @@
       <template #left>
         <AppButton
           variant="ghost"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           :aria-label="t('common.back')"
-          class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press size-11 min-h-11 min-w-11 text-(--text-main)"
           @click="navigateSalesWithMotion(router, '/sales', 'backward')"
         >
           <template #icon-left>
@@ -49,14 +51,16 @@
           v-if="visualSearchEnabled"
           type="button"
           variant="surface"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           data-testid="search-visual-trigger"
           :aria-label="t('sales.visualSearch.triggerAria', '拍照或以图搜图')"
           :title="t('sales.visualSearch.triggerLabel', '拍照识款')"
-          class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !border-(--border-hover) !p-0"
+          class="sales-spring-press size-11 min-h-11 min-w-11 border-(--border-hover)"
           :class="
             activeVisualMode
-              ? '!border-(--sales-gold-border) !bg-(--sales-gold-soft) text-(--sales-gold-deep)'
+              ? 'border-(--sales-gold-border) bg-(--sales-gold-soft) text-(--sales-gold-deep)'
               : 'text-(--text-main)'
           "
           @click="openVisualFilePicker()"
@@ -71,8 +75,9 @@
           type="submit"
           variant="primary"
           size="sm"
+          shape="pill"
           data-testid="search-submit-btn"
-          class="sales-spring-press !h-11 min-h-11 shrink-0 !rounded-full px-4 text-xs font-medium"
+          class="sales-spring-press h-11 min-h-11 px-4 text-xs font-medium"
         >
           {{ t('sales.search.submit', '搜索') }}
         </AppButton>
@@ -82,10 +87,12 @@
         <AppButton
           v-if="!showHeaderSubmitButton"
           variant="ghost"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           data-sales-bag-target="true"
           :aria-label="t('sales.bag.title', '预订袋')"
-          class="sales-spring-press relative !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main)"
+          class="sales-spring-press relative size-11 min-h-11 min-w-11 text-(--text-main)"
           :class="{ 'kk-bag-catching': bagCatching }"
           @click="openPreorderBag"
         >
@@ -179,8 +186,7 @@
         v-if="activeVisualMode && visualQuotaExceeded"
         data-testid="visual-quota-fallback"
         role="status"
-        class="flex flex-col items-center justify-center rounded-2xl border border-(--border-warning) bg-(--bg-card) px-5 py-8 text-center"
-        style="box-shadow: var(--shadow-card)"
+        class="flex flex-col items-center justify-center rounded-2xl border border-(--border-warning) bg-(--bg-card) px-5 py-8 text-center shadow-card"
       >
         <div
           class="flex size-12 items-center justify-center rounded-full border border-(--border-warning) bg-(--color-warning-bg)/60 text-(--color-warning-text)"
@@ -201,8 +207,9 @@
         <AppButton
           variant="primary"
           size="md"
+          shape="pill"
           data-testid="visual-switch-to-text-btn"
-          class="sales-spring-press mt-5 min-h-11 !rounded-full px-5"
+          class="sales-spring-press mt-5 min-h-11 px-5"
           @click="switchFromVisualToTextSearch"
         >
           <template #icon-left>
@@ -397,9 +404,10 @@
           <AppButton
             variant="surface"
             size="md"
+            shape="pill"
             :loading="loadingMore"
             :loading-text="t('sales.common.loading', '加载中')"
-            class="sales-spring-press !min-h-11 !rounded-full px-6"
+            class="sales-spring-press min-h-11 px-6"
             @click="loadNextPage"
           >
             {{ t('sales.catalog.loadMore', '加载更多商品') }}

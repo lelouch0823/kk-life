@@ -168,8 +168,9 @@
             <AppButton
               v-if="canManage && product.status === 'active'"
               variant="ghost"
-              size="sm"
-              class="text-warning hover:!bg-warning-bg hover:!text-warning !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+              size="xs"
+              icon-only
+              class="text-warning hover:bg-(--color-warning-bg) hover:text-(--color-warning-text)"
               :title="t('product.action.deactivate')"
               :aria-label="t('product.action.deactivate')"
               @click.stop="$emit('status-change', { product, status: 'archived' })"
@@ -181,8 +182,9 @@
             <AppButton
               v-else-if="canManage && (product.status === 'archived' || product.status === 'draft')"
               variant="ghost"
-              size="sm"
-              class="text-success hover:!bg-success-bg hover:!text-success !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+              size="xs"
+              icon-only
+              class="text-success hover:bg-(--color-success-bg) hover:text-(--color-success-text)"
               :title="t('product.action.activate')"
               :aria-label="t('product.action.activate')"
               @click.stop="$emit('status-change', { product, status: 'active' })"
@@ -194,8 +196,9 @@
             <AppButton
               v-if="canShare"
               variant="ghost"
-              size="sm"
-              class="text-(--color-primary-text) hover:bg-primary/10 !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+              size="xs"
+              icon-only
+              class="text-(--color-primary-text) hover:bg-primary/10"
               :title="t('spaceManager.quickShare')"
               :aria-label="t('spaceManager.quickShare')"
               @click.stop="$emit('share', product)"
@@ -207,8 +210,9 @@
             <AppButton
               v-if="canManage"
               variant="ghost"
-              size="sm"
-              class="text-(--text-muted) hover:!bg-info-bg hover:!text-info !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+              size="xs"
+              icon-only
+              class="text-(--text-muted) hover:bg-(--color-info-bg) hover:text-(--color-info-text)"
               :title="t('common.edit')"
               :aria-label="t('common.edit')"
               @click.stop="$emit('edit', product)"
@@ -326,7 +330,8 @@
                 v-if="canManage && product.status === 'active'"
                 variant="ghost"
                 size="sm"
-                class="text-warning hover:!bg-warning-bg hover:!text-warning !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
+                icon-only
+                class="text-warning hover:bg-(--color-warning-bg) hover:text-(--color-warning-text)"
                 :title="t('product.action.deactivate')"
                 :aria-label="t('product.action.deactivate')"
                 @click.stop="$emit('status-change', { product, status: 'archived' })"
@@ -339,7 +344,8 @@
                 v-else-if="canManage && (product.status === 'archived' || product.status === 'draft')"
                 variant="ghost"
                 size="sm"
-                class="text-success hover:!bg-success-bg hover:!text-success !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
+                icon-only
+                class="text-success hover:bg-(--color-success-bg) hover:text-(--color-success-text)"
                 :title="t('product.action.activate')"
                 :aria-label="t('product.action.activate')"
                 @click.stop="$emit('status-change', { product, status: 'active' })"
@@ -352,7 +358,8 @@
                 v-if="canShare"
                 variant="ghost"
                 size="sm"
-                class="text-(--color-primary-text) hover:bg-primary/10 !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
+                icon-only
+                class="text-(--color-primary-text) hover:bg-primary/10"
                 :title="t('spaceManager.quickShare')"
                 :aria-label="t('spaceManager.quickShare')"
                 @click.stop="$emit('share', product)"

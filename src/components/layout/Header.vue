@@ -43,7 +43,7 @@
       <AppButton
         variant="white"
         size="sm"
-        class="hidden min-w-52 items-center !justify-between !gap-3 border border-(--border-color) bg-(--bg-page) !px-3 text-(--text-muted) hover:text-(--text-main) lg:inline-flex xl:min-w-64"
+        class="hidden min-w-52 items-center justify-between gap-3 border border-(--border-color) bg-(--bg-page) px-3 text-(--text-muted) hover:text-(--text-main) lg:inline-flex xl:min-w-64"
         :title="t('commandPalette.shortcut')"
         :aria-label="t('header.searchPlaceholder')"
         @click="triggerCommandPalette"
@@ -69,10 +69,11 @@
           v-if="!permissionDenied"
           variant="white"
           size="sm"
+          icon-only
           :aria-label="t('header.notifications')"
           :aria-expanded="showNotifications"
           aria-haspopup="true"
-          class="relative min-h-11 min-w-11 !gap-0 !px-0 sm:min-h-9 sm:min-w-9"
+          class="relative min-h-11 min-w-11 sm:min-h-9 sm:min-w-9"
           :class="{ 'bg-(--bg-hover)': showNotifications }"
           @click="toggleNotifications"
         >
@@ -162,7 +163,7 @@
           size="sm"
           :aria-label="t('header.switchLanguage')"
           :title="t('header.switchLanguage')"
-          class="min-h-9 !gap-1.5 !px-2.5 text-xs !font-semibold"
+          class="min-h-9 gap-1.5 px-2.5 text-xs font-semibold"
           @click="toggleLocale"
         >
           <template #icon-left>

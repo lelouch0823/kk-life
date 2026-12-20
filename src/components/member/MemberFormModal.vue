@@ -91,7 +91,7 @@
             size="sm"
             :variant="selectedRoles.includes(roleOption.value) ? 'primary' : 'white'"
             :disabled="isSelf || (roleOption.value === 'admin' && !isOwner)"
-            class="!min-h-10 !rounded-xl"
+            class="min-h-10 rounded-xl"
             @click="toggleRole(roleOption.value)"
           >
             {{ roleOption.label }}
@@ -109,7 +109,7 @@
           variant="ghost"
           block
           data-testid="toggle-custom-permissions"
-          class="!h-auto !justify-between !rounded-xl !px-3.5 !py-2.5 text-left text-sm font-medium text-(--text-main)"
+          class="h-auto justify-between rounded-xl px-3.5 py-2.5 text-left text-sm font-medium text-(--text-main)"
           @click="showCustomPermissions = !showCustomPermissions"
         >
           <span class="flex items-center gap-2">
@@ -234,7 +234,7 @@
             size="sm"
             :variant="managedStoreIds.includes(store.id) ? 'primary' : 'white'"
             :disabled="isSelf"
-            class="!min-h-10 !rounded-xl"
+            class="min-h-10 rounded-xl"
             @click="toggleManagedStore(store.id)"
           >
             <template #icon-left>
@@ -267,7 +267,7 @@
             size="sm"
             :variant="salesStoreIds.includes(store.id) ? 'primary' : 'white'"
             :disabled="isSelf"
-            class="!min-h-10 !rounded-xl"
+            class="min-h-10 rounded-xl"
             @click="toggleSalesStore(store.id)"
           >
             <template #icon-left>

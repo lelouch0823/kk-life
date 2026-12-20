@@ -59,8 +59,7 @@
       <!-- 订单详情正文 + 顶部 Editorial 快捷操作条 -->
       <div v-else-if="order" :key="`order-${order.id}`" class="space-y-4">
         <section
-          class="flex flex-col gap-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4"
-          style="box-shadow: var(--shadow-card)"
+          class="flex flex-col gap-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-3.5 shadow-card sm:flex-row sm:items-center sm:justify-between sm:p-4"
           data-testid="sales-detail-actions"
         >
           <div class="min-w-0 flex-1">
@@ -72,7 +71,8 @@
                 v-if="order.orderNo"
                 variant="ghost"
                 size="sm"
-                class="sales-spring-press !min-h-11 !rounded-full px-2.5 text-xs text-(--text-secondary) hover:text-(--text-main)"
+                shape="pill"
+                class="sales-spring-press min-h-11 px-2.5 text-xs text-(--text-secondary) hover:text-(--text-main)"
                 data-testid="sales-detail-copy-order-no"
                 @click="handleCopyOrderNo"
               >
@@ -99,7 +99,7 @@
             <AppButton
               variant="primary"
               size="sm"
-              class="sales-spring-press !min-h-11 flex-1 !rounded-lg px-3.5 sm:flex-none"
+              class="sales-spring-press min-h-11 flex-1 px-3.5 sm:flex-none"
               data-testid="sales-detail-reorder"
               @click="handleDuplicate(order)"
             >
@@ -112,7 +112,7 @@
             <AppButton
               variant="surface"
               size="sm"
-              class="sales-spring-press !min-h-11 !rounded-lg px-3"
+              class="sales-spring-press min-h-11 px-3"
               data-testid="sales-detail-export-pdf"
               @click="handleExportPdf"
             >
@@ -126,7 +126,7 @@
               v-if="canVoidOrder"
               variant="ghost"
               size="sm"
-              class="sales-spring-press !min-h-11 !rounded-lg px-3 text-(--color-danger-text) hover:!bg-(--color-danger-bg)"
+              class="sales-spring-press min-h-11 px-3 text-(--color-danger-text) hover:bg-(--color-danger-bg)"
               data-testid="sales-detail-void"
               @click="handleVoidOrder"
             >

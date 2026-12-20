@@ -12,7 +12,7 @@
         <AppButton
           variant="link"
           size="sm"
-          class="!h-auto shrink-0 !gap-1 !px-0 !text-sm whitespace-nowrap"
+          class="gap-1 text-sm whitespace-nowrap"
           :class="
             !currentFolder
               ? 'font-semibold text-(--text-main)'
@@ -30,7 +30,7 @@
           <AppButton
             variant="link"
             size="sm"
-            class="max-w-24 !h-auto truncate !px-0 !text-sm whitespace-nowrap sm:max-w-none"
+            class="max-w-24 truncate text-sm whitespace-nowrap sm:max-w-none"
             :class="
               index === breadcrumbs.length - 1
                 ? 'font-semibold text-(--text-main)'
@@ -56,7 +56,8 @@
           v-if="canWriteFiles"
           variant="primary"
           size="sm"
-          class="size-9 !px-0 shadow-lg"
+          icon-only
+          class="size-9 shadow-lg"
           :disabled="!currentFolder"
           :title="!currentFolder ? t('fileManager.selectFolderFirst') : t('fileManager.upload')"
           :aria-label="t('fileManager.upload')"
@@ -93,8 +94,9 @@
           <AppButton
             v-if="canWriteFiles"
             variant="ghost"
-            size="sm"
-            class="text-success !px-1.5 hover:bg-success/10 hover:text-success"
+            size="xs"
+            icon-only
+            class="text-success hover:bg-success/10 hover:text-success"
             :title="t('fileManager.actions.tag')"
             :aria-label="t('fileManager.actions.tag')"
             @click="$emit('batch-tag')"
@@ -107,8 +109,9 @@
           <AppButton
             v-if="canMoveFiles"
             variant="ghost"
-            size="sm"
-            class="text-info !px-1.5 hover:bg-info/10 hover:text-info"
+            size="xs"
+            icon-only
+            class="text-info hover:bg-info/10 hover:text-info"
             :title="t('fileManager.actions.move')"
             :aria-label="t('fileManager.actions.move')"
             @click="$emit('batch-move')"
@@ -121,8 +124,9 @@
           <AppButton
             v-if="canDeleteFiles"
             variant="ghost"
-            size="sm"
-            class="text-danger !px-1.5 hover:bg-danger/10 hover:text-danger"
+            size="xs"
+            icon-only
+            class="text-danger hover:bg-danger/10 hover:text-danger"
             :title="t('fileManager.actions.delete')"
             :aria-label="t('fileManager.actions.delete')"
             @click="$emit('batch-delete')"
@@ -134,8 +138,9 @@
 
           <AppButton
             variant="ghost"
-            size="sm"
-            class="!px-1.5 text-(--text-secondary) hover:text-(--text-main)"
+            size="xs"
+            icon-only
+            class="text-(--text-secondary) hover:text-(--text-main)"
             :title="t('common.cancel')"
             :aria-label="t('common.cancel')"
             @click="$emit('clear-selection')"
@@ -158,7 +163,7 @@
         <AppButton
           variant="white"
           size="md"
-          class="size-10 !px-0"
+          icon-only
           :aria-label="t('fileManager.shareFolder')"
           @click="$emit('share-folder')"
         >
@@ -177,7 +182,8 @@
           <AppButton
             variant="primary"
             size="md"
-            class="size-10 !px-0 shadow-lg hover:-translate-y-0.5"
+            icon-only
+            class="shadow-lg hover:-translate-y-0.5"
             :disabled="!currentFolder"
             :aria-label="t('fileManager.upload')"
             @click="triggerUpload('desktop')"
@@ -194,7 +200,8 @@
         <AppButton
           variant="white"
           size="sm"
-          class="size-9 !px-0 lg:size-10"
+          icon-only
+          class="size-9 lg:size-10"
           :aria-label="t('fileManager.newFolder')"
           @click="$emit('create-folder')"
         >
@@ -209,7 +216,8 @@
         <AppButton
           variant="white"
           size="sm"
-          class="size-9 !px-0 hover:border-danger/30 hover:bg-(--color-danger-bg) hover:text-danger lg:size-10"
+          icon-only
+          class="size-9 hover:border-danger/30 hover:bg-(--color-danger-bg) hover:text-danger lg:size-10"
           :aria-label="t('trash.title')"
           @click="$emit('open-trash')"
         >

@@ -2,22 +2,23 @@
   <div class="pb-4">
     <!-- Fixed Scroll-Aware Top Navigation Bar (始终磨砂吸顶不遮主图；滚过主图后平滑浮现商品标题与 SKU) -->
     <header
-      class="fixed inset-x-0 top-0 z-40 pt-[env(safe-area-inset-top)] backdrop-blur-md transition-all duration-200"
+      class="fixed inset-x-0 top-0 z-40 bg-(--sales-frosted-nav) pt-[env(safe-area-inset-top)] backdrop-blur-md transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none"
       :class="
         heroCollapsed || !product
           ? 'border-b border-(--border-color) shadow-xs'
           : 'border-b border-(--border-subtle)/70'
       "
-      style="background-color: var(--sales-frosted-nav)"
     >
       <div
         class="mx-auto flex h-14 max-w-3xl items-center justify-between gap-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] min-[360px]:pl-[max(1rem,env(safe-area-inset-left))] min-[360px]:pr-[max(1rem,env(safe-area-inset-right))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))] lg:max-w-5xl xl:max-w-6xl"
       >
         <AppButton
           variant="ghost"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           :aria-label="t('common.back')"
-          class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover)"
+          class="sales-spring-press size-11 min-h-11 min-w-11 text-(--text-main) hover:bg-(--bg-hover)"
           @click="handleBack"
         >
           <template #icon-left>
@@ -27,7 +28,7 @@
 
         <div
           v-if="product"
-          class="min-w-0 flex-1 text-center transition-all duration-200"
+          class="min-w-0 flex-1 text-center transition-[transform,opacity] duration-200 motion-reduce:transition-none"
           :class="heroCollapsed ? 'translate-y-0 opacity-100' : 'pointer-events-none translate-y-1 opacity-0'"
         >
           <p class="truncate text-sm font-medium text-(--text-main)">{{ product.name }}</p>
@@ -57,10 +58,12 @@
 
           <AppButton
             variant="ghost"
-            size="sm"
+            size="md"
+            icon-only
+            shape="pill"
             data-sales-bag-target="true"
             :aria-label="t('sales.bag.title', '预订袋')"
-            class="sales-spring-press relative !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover)"
+            class="sales-spring-press relative size-11 min-h-11 min-w-11 text-(--text-main) hover:bg-(--bg-hover)"
             :class="{ 'kk-bag-catching': bagCatching }"
             @click="openPreorderBag"
           >
@@ -78,10 +81,12 @@
 
           <AppButton
             variant="ghost"
-            size="sm"
+            size="md"
+            icon-only
+            shape="pill"
             :aria-label="t('salesSpaces.title')"
             :title="t('salesSpaces.title')"
-            class="sales-spring-press !size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-main) hover:bg-(--bg-hover)"
+            class="sales-spring-press size-11 min-h-11 min-w-11 text-(--text-main) hover:bg-(--bg-hover)"
             @click="navigateSalesWithMotion(router, '/sales/spaces', 'forward')"
           >
             <template #icon-left>
@@ -231,8 +236,7 @@
       <section class="sales-detail-stagger space-y-2.5" style="--sales-detail-step: 0">
         <p
           v-if="eyebrowText"
-          class="sales-editorial-mono text-[11px] font-medium tracking-[0.12em] uppercase"
-          style="color: var(--sales-gold-deep)"
+          class="sales-editorial-mono text-[11px] font-medium tracking-[0.12em] text-(--sales-gold-deep) uppercase"
         >
           {{ eyebrowText }}
         </p>
@@ -311,8 +315,8 @@
           allVariants.length === 0 &&
           Number(product?.variantCount ?? 2) > 1
         "
-        class="sales-detail-stagger space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
-        style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
+        class="sales-detail-stagger space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card sm:p-5"
+        style="--sales-detail-step: 1"
       >
         <div class="sales-skeleton-shimmer h-3.5 w-24 rounded" />
         <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
@@ -322,8 +326,8 @@
 
       <section
         v-else-if="dimensionRows.length > 0"
-        class="sales-detail-stagger space-y-5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
-        style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
+        class="sales-detail-stagger space-y-5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card sm:p-5"
+        style="--sales-detail-step: 1"
       >
         <div
           v-for="dim in dimensionRows"
@@ -353,6 +357,7 @@
               :key="opt.value"
               variant="surface"
               size="sm"
+              shape="pill"
               :aria-pressed="selectedOptions[dim.key] === opt.value"
               :data-compatible="opt.compatible ? 'true' : 'false'"
               :title="
@@ -360,13 +365,13 @@
                   ? undefined
                   : t('sales.detail.autoSwitchVariantHint', '选择将自动切换至可用规格组合')
               "
-              class="sales-spring-press !h-auto !min-h-11 !rounded-full px-3.5 py-2"
+              class="sales-spring-press h-auto min-h-11 px-3.5 py-2"
               :class="[
                 selectedOptions[dim.key] === opt.value
-                  ? '!border-(--color-primary) !bg-(--bg-muted) !font-semibold !text-(--text-main)'
+                  ? 'border-(--color-primary) bg-(--bg-muted) font-semibold text-(--text-main)'
                   : !opt.compatible
-                    ? '!border-dashed !border-(--border-color) !text-(--text-muted) opacity-80'
-                    : '!border-(--border-color) !text-(--text-secondary)',
+                    ? 'border-dashed border-(--border-color) text-(--text-muted) opacity-80'
+                    : 'border-(--border-color) text-(--text-secondary)',
               ]"
               @click="selectDimensionValue(dim.key, opt.value)"
             >
@@ -388,8 +393,9 @@
             <AppButton
               v-for="opt in dim.options"
               :key="opt.value"
-              variant="surface"
+              :variant="selectedOptions[dim.key] === opt.value ? 'primary' : 'surface'"
               size="md"
+              block
               :aria-pressed="selectedOptions[dim.key] === opt.value"
               :data-compatible="opt.compatible ? 'true' : 'false'"
               :title="
@@ -397,15 +403,15 @@
                   ? undefined
                   : t('sales.detail.autoSwitchVariantHint', '选择将自动切换至可用规格组合')
               "
-              class="sales-variant-btn sales-spring-press !h-auto !min-h-15 !w-full !rounded-lg !px-3 !py-2.5 text-left"
+              class="sales-variant-btn sales-spring-press h-auto min-h-15 px-3 py-2.5 text-left"
               :class="
                 selectedOptions[dim.key] === opt.value
-                  ? '!border-(--color-primary) !bg-(--color-primary) !text-(--text-inverse)'
+                  ? 'border border-(--color-primary)'
                   : !opt.compatible
-                    ? '!border-dashed !border-(--border-color) !bg-(--bg-muted)/40 !text-(--text-secondary) opacity-80'
+                    ? 'border-dashed border-(--border-color) bg-(--bg-muted)/40 text-(--text-secondary) opacity-80'
                     : opt.available > 0
-                      ? '!border-(--border-color) !bg-(--bg-card) !text-(--text-main)'
-                      : '!border-dashed !border-(--border-warning) !bg-(--bg-card) !text-(--text-main)'
+                      ? 'border-(--border-color) bg-(--bg-card) text-(--text-main)'
+                      : 'border-dashed border-(--border-warning) bg-(--bg-card) text-(--text-main)'
               "
               @click="selectDimensionValue(dim.key, opt.value)"
             >
@@ -440,8 +446,8 @@
       <!-- Fallback Flat Variant Selector (仅存在多个无维度变体需切换时展示，单变体不占冗余空间) -->
       <section
         v-else-if="allVariants.length > 1"
-        class="sales-detail-stagger space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4"
-        style="box-shadow: var(--shadow-card); --sales-detail-step: 1"
+        class="sales-detail-stagger space-y-3 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card"
+        style="--sales-detail-step: 1"
       >
         <h2 class="text-xs font-medium text-(--text-secondary)">
           {{ t('sales.detail.selectVariantAll', '选择预订规格') }}
@@ -450,16 +456,17 @@
           <AppButton
             v-for="variant in allVariants"
             :key="variant.id"
-            variant="surface"
+            :variant="selectedVariant?.id === variant.id ? 'primary' : 'surface'"
             size="md"
+            block
             :aria-pressed="selectedVariant?.id === variant.id"
-            class="sales-variant-btn sales-spring-press !h-auto !min-h-15 !w-full !rounded-lg !px-3 !py-2.5 text-left"
+            class="sales-variant-btn sales-spring-press h-auto min-h-15 px-3 py-2.5 text-left"
             :class="
               selectedVariant?.id === variant.id
-                ? '!border-(--color-primary) !bg-(--color-primary) !text-(--text-inverse)'
+                ? 'border border-(--color-primary)'
                 : Number(variant.available_quantity || 0) > 0
-                  ? '!border-(--border-color)'
-                  : '!border-dashed !border-(--border-warning)'
+                  ? 'border-(--border-color)'
+                  : 'border-dashed border-(--border-warning)'
             "
             @click="selectFlatVariant(variant.id)"
           >
@@ -493,8 +500,7 @@
         v-if="hydratingVariants && !selectedVariant"
         aria-hidden="true"
         data-testid="detail-qty-skeleton"
-        class="space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
-        style="box-shadow: var(--shadow-card)"
+        class="space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card sm:p-5"
       >
         <div class="flex items-center justify-between gap-2">
           <div class="sales-skeleton-shimmer h-3.5 w-24 rounded" />
@@ -512,8 +518,8 @@
 
       <section
         v-else-if="selectedVariant"
-        class="sales-detail-stagger space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
-        style="box-shadow: var(--shadow-card); --sales-detail-step: 1.5"
+        class="sales-detail-stagger space-y-3.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card sm:p-5"
+        style="--sales-detail-step: 1.5"
       >
         <div class="flex items-center justify-between gap-2">
           <h2 class="text-xs font-medium text-(--text-main)">
@@ -602,7 +608,7 @@
 
           <div v-if="selectedPeerStores.length > 0" class="flex flex-wrap items-center gap-1.5">
             <span class="inline-flex items-center gap-1 font-medium text-(--text-secondary)">
-              <AppIcon name="arrows-right-left" class="size-3.5" style="color: var(--sales-gold-deep)" />
+              <AppIcon name="arrows-right-left" class="size-3.5 text-(--sales-gold-deep)" />
               {{ t('sales.detail.peerStoreStockLabel', '兄弟门店有货') }}
             </span>
             <span
@@ -630,8 +636,7 @@
         >
           <AppIcon
             name="information-circle"
-            class="mt-0.5 size-4 shrink-0"
-            style="color: var(--sales-gold-deep)"
+            class="mt-0.5 size-4 shrink-0 text-(--sales-gold-deep)"
           />
           <p>
             {{
@@ -656,7 +661,7 @@
             <span class="text-(--text-secondary)">
               {{ t('sales.detail.alreadyInBagHint', { count: selectedVariantBagQty }) }}
             </span>
-            <AppButton variant="link" size="sm" class="!min-h-11 !text-xs" @click="openPreorderBag">
+            <AppButton variant="link" size="sm" class="min-h-11 text-xs" @click="openPreorderBag">
               {{ t('sales.bag.viewBag', '查看预订袋') }}
             </AppButton>
           </div>
@@ -665,8 +670,8 @@
 
       <!-- 4. Architectural Specification Sheet -->
       <section
-        class="sales-detail-stagger rounded-xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
-        style="box-shadow: var(--shadow-card); --sales-detail-step: 2"
+        class="sales-detail-stagger rounded-xl border border-(--border-color) bg-(--bg-card) p-4 shadow-card sm:p-5"
+        style="--sales-detail-step: 2"
       >
         <div class="mb-3 flex items-center justify-between">
           <h2 class="text-xs font-medium text-(--text-main)">
@@ -728,10 +733,10 @@
               size="lg"
               data-testid="detail-add-to-bag-btn"
               :disabled="!canCreatePreOrder"
-              class="sales-spring-press !h-auto min-h-11 min-w-0 flex-1 !rounded-lg px-2.5 py-2 text-xs font-medium min-[380px]:px-3 min-[380px]:text-sm"
+              class="sales-spring-press h-auto min-h-11 min-w-0 flex-1 px-2.5 py-2 text-xs font-medium min-[380px]:px-3 min-[380px]:text-sm"
               :class="
                 justAddedToBag
-                  ? '!border-(--border-success) !bg-(--color-success-bg) !text-(--color-success-text)'
+                  ? 'border-(--border-success) bg-(--color-success-bg) text-(--color-success-text)'
                   : ''
               "
               @click="handleAddToBag"
@@ -759,7 +764,7 @@
               :disabled="!canCreatePreOrder"
               :loading="hydratingVariants && !selectedVariant"
               :loading-text="t('sales.detail.syncingStock', '同步实时库存中...')"
-              class="sales-spring-press !h-auto min-h-11 min-w-0 flex-1 !rounded-lg px-2.5 py-2 text-xs font-medium min-[380px]:px-3 min-[380px]:text-sm"
+              class="sales-spring-press h-auto min-h-11 min-w-0 flex-1 px-2.5 py-2 text-xs font-medium min-[380px]:px-3 min-[380px]:text-sm"
               @click="goCreatePreOrder"
             >
               <span class="truncate">{{ primaryCtaLabel }}</span>

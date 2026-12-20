@@ -5,6 +5,7 @@
       :data="files"
       row-key="id"
       :aria-label="t('fileManager.title', '文件列表')"
+      table-min-width="760px"
       :empty-text="t('fileManager.emptyFolder')"
       :virtual="files.length > 50"
       :estimate-size="64"

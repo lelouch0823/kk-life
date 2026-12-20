@@ -92,7 +92,8 @@
               <AppButton
                 variant="ghost"
                 size="sm"
-                class="self-end text-(--text-muted) hover:text-danger !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden md:self-auto"
+                icon-only
+                class="size-9 self-end text-(--text-muted) hover:text-danger md:self-auto"
                 :title="t('common.delete', 'Delete')"
                 :aria-label="t('common.delete', 'Delete')"
                 @click="$emit('remove-option', idx)"
@@ -143,10 +144,11 @@
                   <span class="max-w-[12rem] truncate" :title="val">{{ val }}</span>
                   <AppButton
                     variant="ghost"
-                    size="sm"
+                    size="xs"
+                    icon-only
                     :data-testid="`remove-value-${idx}-${vIdx}`"
                     :aria-label="t('common.delete', 'Delete')"
-                    class="text-primary/70 hover:text-primary !h-6 !w-6 !gap-0 !px-0 [&_span]:hidden"
+                    class="size-6 text-primary/70 hover:text-primary"
                     @click="$emit('remove-value', opt, vIdx)"
                   >
                     <template #icon-left>
@@ -204,9 +206,10 @@
                       <AppButton
                         variant="ghost"
                         size="sm"
+                        icon-only
                         :disabled="!opt.inputValue"
                         :aria-label="t('common.add', 'Add')"
-                        class="text-primary hover:text-primary-hover !h-8 !w-8 !gap-0 !px-0 [&_span]:hidden"
+                        class="text-primary hover:text-primary-hover"
                         @click="handleEmitAddValue(opt, idx)"
                       >
                         <template #icon-left>

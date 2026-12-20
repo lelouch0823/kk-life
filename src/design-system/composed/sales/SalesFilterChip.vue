@@ -1,65 +1,37 @@
 <template>
-  <button
-    type="button"
-    :role="asTab ? 'tab' : undefined"
-    :aria-selected="asTab ? (active ? 'true' : 'false') : undefined"
-    :aria-pressed="asTab ? undefined : active ? 'true' : 'false'"
+  <FilterChip
+    :label="label"
+    :active="active"
     :disabled="disabled"
-    class="sales-spring-press relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap border focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
-    :class="[
-      shapeClass,
-      sizeClass,
-      active
-        ? 'border-(--color-primary) bg-(--color-primary) text-(--text-inverse)'
-        : 'border-(--border-color) bg-(--bg-card) text-(--text-secondary) hover:border-(--border-hover) hover:text-(--text-main)',
-    ]"
+    :removable="removable"
+    :show-check="showCheck"
+    :dot="dot"
+    :uppercase="uppercase"
+    :as-tab="asTab"
+    :count="count"
+    :shape="shape"
+    :size="mappedSize"
+    class="sales-spring-press focus-visible:ring-(--sales-focus-ring)"
+    :class="editorialSizeClass"
     @click="$emit('click', $event)"
+    @remove="$emit('remove', $event)"
   >
-    <span
-      v-if="showCheck"
-      aria-hidden="true"
-      class="inline-flex size-3.5 shrink-0 items-center justify-center"
-    >
-      <AppIcon
-        v-if="active"
-        name="check"
-        class="sales-chip-check size-3.5"
-        stroke-width="2.2"
-      />
-      <span
-        v-else
-        class="size-1.5 rounded-full opacity-45"
-        style="background-color: var(--border-strong)"
-      />
-    </span>
-    <span
-      v-else-if="dot"
-      aria-hidden="true"
-      class="size-1.5 rounded-full motion-safe:transition-transform duration-200"
-      :class="active ? 'scale-125' : 'scale-100'"
-      :style="{ backgroundColor: active ? 'var(--text-inverse)' : 'var(--sales-gold)' }"
-    />
-    <span :class="{ 'sales-editorial-mono tracking-wider uppercase': uppercase }">
-      <slot>{{ label }}</slot>
-    </span>
-    <span
-      v-if="count !== null && count !== undefined"
-      class="sales-editorial-mono text-[11px]"
-      :class="active ? 'opacity-85' : 'text-(--text-muted)'"
-    >
-      {{ count }}
-    </span>
-  </button>
+    <template v-if="$slots['icon-left']" #icon-left>
+      <slot name="icon-left" />
+    </template>
+    <slot>{{ label }}</slot>
+  </FilterChip>
 </template>
 
 <script setup>
 import { computed } from 'vue';
-import AppIcon from '@/components/ui/AppIcon.vue';
+import FilterChip from '@/components/ui/FilterChip.vue';
 
 const props = defineProps({
   label: { type: String, default: '' },
   active: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
+  removable: { type: Boolean, default: false },
   showCheck: { type: Boolean, default: false },
   dot: { type: Boolean, default: false },
   uppercase: { type: Boolean, default: false },
@@ -70,12 +42,13 @@ const props = defineProps({
   size: { type: String, default: 'md' }, // 'sm' | 'md'
 });
 
-defineEmits(['click']);
+defineEmits(['click', 'remove']);
 
-const shapeClass = computed(() => (props.shape === 'tile' ? 'rounded-lg' : 'rounded-full'));
-const sizeClass = computed(() =>
+// 统一复用 FilterChip 视觉与无障碍原语，同时保留销售端移动端触控高度（sm: min-h-9, md: min-h-11）
+const mappedSize = computed(() => (props.size === 'sm' ? 'sm' : 'md'));
+const editorialSizeClass = computed(() =>
   props.size === 'sm'
-    ? "min-h-9 px-3.5 py-1.5 text-xs font-medium after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
-    : 'min-h-11 px-4 py-2 text-xs font-medium'
+    ? 'min-h-9 px-3.5 text-xs'
+    : 'min-h-11 px-4 text-xs'
 );
 </script>

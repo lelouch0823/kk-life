@@ -6,7 +6,11 @@
     @focusin="handleFocus"
     @focusout="handleBlur"
   >
-    <div ref="trigger" :aria-describedby="isVisible && content ? tooltipId : undefined">
+    <div
+      ref="trigger"
+      class="min-w-0 flex-1"
+      :aria-describedby="isVisible && content ? tooltipId : undefined"
+    >
       <slot></slot>
     </div>
 
@@ -25,11 +29,17 @@
           ref="contentRef"
           role="tooltip"
           :style="floatingStyle"
-          class="pointer-events-auto fixed max-w-xs rounded-lg bg-(--text-main) px-2.5 py-1.5 text-xs leading-snug font-medium break-words whitespace-normal text-(--bg-card) shadow-lg"
+          class="pointer-events-auto fixed inline-flex max-w-xs items-center gap-1.5 rounded-lg bg-(--text-main) px-2.5 py-1.5 text-xs leading-snug font-medium break-words whitespace-normal text-(--bg-card) shadow-lg"
           @mouseenter="handleTooltipEnter"
           @mouseleave="handleTooltipLeave"
         >
-          {{ content }}
+          <span>{{ content }}</span>
+          <kbd
+            v-if="shortcut"
+            class="inline-flex shrink-0 items-center justify-center rounded border border-(--bg-card)/25 bg-(--bg-card)/15 px-1 py-0.5 font-mono text-[10px] leading-none text-(--bg-card)"
+          >
+            {{ shortcut }}
+          </kbd>
         </div>
       </transition>
     </Teleport>
@@ -58,6 +68,10 @@ const props = defineProps({
     type: String,
     default: 'top',
     validator: (value) => ['top', 'bottom', 'left', 'right'].includes(value),
+  },
+  shortcut: {
+    type: String,
+    default: '',
   },
 });
 

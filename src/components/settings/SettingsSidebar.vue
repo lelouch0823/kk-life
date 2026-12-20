@@ -15,11 +15,11 @@
       :tabindex="currentTab === item.id ? 0 : -1"
       :aria-selected="currentTab === item.id ? 'true' : 'false'"
       :aria-controls="`settings-panel-${item.id}`"
-      class="group !inline-flex !h-auto shrink-0 !justify-start !gap-2 !rounded-lg !px-3 !py-2 !text-left text-sm font-medium whitespace-nowrap transition-all duration-200 lg:!flex lg:!w-full lg:!gap-2.5 lg:!py-2.5"
+      class="group inline-flex h-auto shrink-0 justify-start gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium whitespace-nowrap transition-all duration-200 lg:flex lg:w-full lg:gap-2.5 lg:py-2.5"
       :class="[
         currentTab === item.id
-          ? 'text-primary !bg-(--color-primary-bg) shadow-sm ring-1 ring-(--color-primary-light) ring-inset'
-          : 'text-(--text-secondary) hover:!bg-(--bg-hover) hover:!text-primary',
+          ? 'text-primary bg-(--color-primary-bg) shadow-sm ring-1 ring-(--color-primary-light) ring-inset'
+          : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-primary',
       ]"
       @click="$emit('update:currentTab', item.id)"
       @focus="focusedIndex = index"

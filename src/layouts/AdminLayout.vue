@@ -1,6 +1,7 @@
 <template>
   <div
-    class="flex h-[100dvh] min-h-[100dvh] overflow-hidden bg-(--bg-page) pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] font-sans text-(--text-main)"
+    class="flex h-[100dvh] min-h-[100dvh] overflow-hidden bg-(--bg-page) pt-[env(safe-area-inset-top,0px)] pr-[env(safe-area-inset-right,0px)] pb-[env(safe-area-inset-bottom,0px)] pl-[env(safe-area-inset-left,0px)] font-sans text-(--text-main) lg:grid lg:grid-cols-[var(--admin-sidebar-track)_minmax(0,1fr)]"
+    :style="{ '--admin-sidebar-track': isSidebarCollapsed ? '72px' : 'var(--sidebar-width)' }"
   >
     <!-- Skip-to-content 键盘无障碍跳转链接 -->
     <a
@@ -11,13 +12,13 @@
     </a>
 
     <!-- 侧边栏 -->
-    <Sidebar ref="sidebarRef" />
+    <Sidebar ref="sidebarRef" @collapse-change="isSidebarCollapsed = $event" />
 
     <!-- 主内容区 -->
     <main
       id="admin-main-content"
       tabindex="-1"
-      class="relative flex flex-1 flex-col overflow-hidden focus:outline-none"
+      class="relative flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
     >
       <Header @open-sidebar="sidebarRef?.openSidebar?.()" />
 
@@ -55,6 +56,7 @@ const route = useRoute();
 const router = useRouter();
 const { t } = useI18n();
 const sidebarRef = ref(null);
+const isSidebarCollapsed = ref(false);
 const scrollContainerRef = ref(null);
 const errorBoundaryRef = ref(null);
 

@@ -3,14 +3,14 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 describe('Customer detail overlay design-system migration', () => {
-  it('uses shared modal shell for the mobile detail panel', () => {
+  it('uses shared OverlayScaffold shell for the mobile detail panel', () => {
     const source = readFileSync(
       resolve(process.cwd(), 'src/components/customer/CustomerDetailPanel.vue'),
       'utf8'
     );
 
-    expect(source).toContain("import Modal from '@/components/ui/Modal.vue'");
-    expect(source).toContain('<Modal');
+    expect(source).toContain("import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue'");
+    expect(source).toContain('<OverlayScaffold');
     expect(source).not.toContain('fixed inset-0 z-50 overflow-hidden');
   });
 

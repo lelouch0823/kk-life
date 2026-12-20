@@ -29,13 +29,14 @@
           type="button"
           variant="ghost"
           size="sm"
+          icon-only
+          shape="pill"
           data-testid="product-visual-search-trigger"
           :title="t('product.search.visualTriggerTitle')"
           :aria-label="t('product.search.visualTriggerTitle')"
-          class="!h-8 !w-8 shrink-0 !rounded-full !p-0"
           :class="
             visualActive
-              ? '!bg-primary/15 text-primary'
+              ? 'bg-(--color-primary-bg) text-(--color-primary-text)'
               : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
           "
           @click="handleOpenVisual"
@@ -49,8 +50,9 @@
         type="submit"
         variant="primary"
         size="sm"
+        shape="pill"
         data-testid="product-search-submit"
-        class="ml-1 !h-8 shrink-0 !rounded-full !px-3.5 text-xs"
+        class="ml-1 px-3.5"
       >
         {{ t('product.search.submit') }}
       </AppButton>
@@ -60,10 +62,11 @@
     <AppButton
       type="button"
       variant="surface"
-      size="sm"
+      size="md"
+      shape="pill"
       data-testid="product-filter-drawer-trigger"
-      class="!h-11 shrink-0 !rounded-full !border-(--border-color) !px-4"
-      :class="activeFilterCount > 0 ? '!border-primary !bg-primary/5' : ''"
+      class="h-11 px-4"
+      :class="activeFilterCount > 0 ? 'border-(--color-primary) bg-(--color-primary-bg)/60' : ''"
       :aria-label="t('product.filterDrawer.title')"
       @click="handleOpenFilterDrawer"
     >
@@ -120,7 +123,8 @@
               type="button"
               variant="primary"
               size="sm"
-              class="!h-8 shrink-0 !rounded-full !px-3.5 text-xs"
+              shape="pill"
+              class="px-3.5"
               @mousedown.prevent
               @click="handleOpenVisual"
             >
@@ -137,8 +141,8 @@
               <AppButton
                 type="button"
                 variant="ghost"
-                size="sm"
-                class="!h-7 !px-2 text-[11px] text-(--text-muted) hover:text-(--text-main)"
+                size="xs"
+                class="px-2 text-[11px] text-(--text-muted) hover:text-(--text-main)"
                 @mousedown.prevent
                 @click="clearRecentSearches"
               >
@@ -149,18 +153,14 @@
               </AppButton>
             </div>
             <div class="flex flex-wrap gap-1.5">
-              <AppButton
+              <FilterChip
                 v-for="term in recentSearches"
                 :key="`recent-${term}`"
-                type="button"
-                variant="surface"
-                size="sm"
-                class="!h-7 !rounded-full !border-(--border-color) !bg-(--bg-muted)/70 !px-3 text-xs font-normal text-(--text-main) hover:!border-primary/40"
+                size="xs"
+                :label="term"
                 @mousedown.prevent
                 @click="applyKeywordAndSearch(term)"
-              >
-                {{ term }}
-              </AppButton>
+              />
             </div>
           </div>
 
@@ -179,8 +179,8 @@
                 v-if="discoveryHotKeywords.length > 6"
                 type="button"
                 variant="ghost"
-                size="sm"
-                class="!h-7 shrink-0 !px-2 text-[11px] text-primary"
+                size="xs"
+                class="px-2 text-[11px] text-(--color-primary-text)"
                 @mousedown.prevent
                 @click="rotateGuessPage"
               >
@@ -197,7 +197,7 @@
                 type="button"
                 variant="ghost"
                 size="sm"
-                class="!h-auto min-h-9 w-full !justify-between !rounded-lg !px-2.5 !py-1.5 text-left text-xs font-normal text-(--text-main) hover:!bg-(--bg-hover)"
+                class="h-auto min-h-9 w-full justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-normal text-(--text-main) hover:bg-(--bg-hover)"
                 @mousedown.prevent
                 @click="applyDiscoveryItem(item)"
               >
@@ -237,8 +237,8 @@
             <AppButton
               type="button"
               variant="link"
-              size="sm"
-              class="!h-6 !px-1 text-[11px] text-(--text-muted)"
+              size="xs"
+              class="h-6 px-1 text-[11px] text-(--text-muted)"
               @mousedown.prevent
               @click="popoverOpen = false"
             >
@@ -262,7 +262,7 @@
                 variant="ghost"
                 size="sm"
                 :data-testid="`product-suggest-${item.type}`"
-                class="min-w-0 flex-1 !h-auto min-h-10 !justify-start !gap-2.5 !rounded-lg !px-1.5 !py-1.5 text-left hover:!bg-transparent [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-2.5"
+                class="h-auto min-h-10 min-w-0 flex-1 justify-start gap-2.5 rounded-lg px-1.5 py-1.5 text-left hover:bg-transparent [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-2.5"
                 @mousedown.prevent
                 @click="handleSelectSuggestion(item)"
               >
@@ -343,7 +343,9 @@
                 type="button"
                 variant="ghost"
                 size="sm"
-                class="!h-8 !w-8 shrink-0 !rounded-full !p-0 text-(--text-muted) hover:text-(--text-main)"
+                icon-only
+                shape="pill"
+                class="text-(--text-muted) hover:text-(--text-main)"
                 :title="t('product.search.fillKeyword')"
                 :aria-label="t('product.search.fillKeyword')"
                 @mousedown.prevent
@@ -366,7 +368,7 @@
               type="button"
               variant="ghost"
               size="sm"
-              class="!h-9 w-full !justify-center gap-1.5 text-xs font-medium text-(--text-main)"
+              class="h-9 w-full justify-center gap-1.5 text-xs font-medium text-(--text-main)"
               @mousedown.prevent
               @click="handleSubmit"
             >
@@ -400,6 +402,7 @@ import { CURRENCY_SYMBOLS } from '@/constants/currency';
 import { buildHighlightSegmentsFromIndices, matchTextWithPinyin } from '../../../shared/utils/pinyin-match.js';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import FilterChip from '@/components/ui/FilterChip.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 
 const RECENT_STORAGE_KEY = 'kk_admin_product_recent_searches';

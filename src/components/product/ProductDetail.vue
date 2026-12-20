@@ -212,7 +212,13 @@
           {{ t('product.form.variants_title', 'Variants') }}
         </h3>
         <div class="hidden overflow-hidden md:block">
-          <AppTable :columns="variantColumns" :data="activeVariants" no-border>
+          <AppTable
+          :columns="variantColumns"
+          :data="activeVariants"
+          :aria-label="t('product.form.variants_title')"
+          table-min-width="480px"
+          no-border
+        >
             <template #cell-variant="{ row: variant }">
               <div class="font-medium text-(--text-main)">
                 {{ formatVariantName(variant.options_values) }}

@@ -3,6 +3,8 @@
     :columns="columns"
     :data="list"
     :loading="loading"
+    :aria-label="t('purchaseOrder.ui.tableTitle')"
+    table-min-width="960px"
     :empty-text="emptyText"
     :virtual="list.length > 50"
     no-border

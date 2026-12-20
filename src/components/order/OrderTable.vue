@@ -3,6 +3,8 @@
     :columns="columns"
     :data="data"
     :loading="loading"
+    :aria-label="t('order.manage.title', '订单列表')"
+    table-min-width="960px"
     row-key="id"
     class="h-full"
     no-border
@@ -123,8 +125,9 @@
       >
         <AppButton
           variant="ghost"
-          size="sm"
-          class="text-(--text-secondary) hover:text-info hover:bg-info-bg !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+          size="xs"
+          icon-only
+          class="text-(--text-secondary) hover:bg-(--color-info-bg) hover:text-(--color-info-text)"
           :aria-label="t('common.view')"
           :title="t('common.view')"
           @click.stop="$emit('detail', row)"
@@ -136,8 +139,9 @@
         <AppButton
           v-if="canManage"
           variant="ghost"
-          size="sm"
-          class="text-(--text-secondary) hover:text-primary hover:bg-(--bg-hover) !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+          size="xs"
+          icon-only
+          class="text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--color-primary-text)"
           :aria-label="t('common.edit')"
           :title="t('common.edit')"
           @click.stop="$emit('edit', row)"
@@ -149,8 +153,9 @@
         <AppButton
           v-if="canManage && row.status !== 'void'"
           variant="ghost"
-          size="sm"
-          class="text-(--text-secondary) hover:bg-danger/10 hover:text-danger !h-7 !w-7 !gap-0 !px-0 [&_span]:hidden"
+          size="xs"
+          icon-only
+          class="text-(--text-secondary) hover:bg-danger/10 hover:text-danger"
           :aria-label="t('order.actions.void')"
           :title="t('order.actions.void')"
           @click.stop="$emit('void', row)"

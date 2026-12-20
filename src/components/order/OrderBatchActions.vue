@@ -86,7 +86,7 @@
           role="menuitem"
           variant="ghost"
           size="sm"
-          class="flex min-h-9 w-full !justify-start gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-(--bg-hover)"
+          class="flex min-h-9 w-full justify-start gap-2 rounded-lg px-3 py-2 text-left text-sm hover:bg-(--bg-hover)"
           :class="{ 'text-(--text-muted)': statusOption.disabled }"
           :disabled="statusOption.disabled"
           @click="handleStatusSelect(statusOption.value, close)"

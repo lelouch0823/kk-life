@@ -8,23 +8,29 @@
     :auto-focus="autoFocus"
     :closable="closable"
     :close-on-backdrop="closeOnBackdrop"
-    :labelled-by="title ? overlayTitleId : ''"
-    :described-by="description ? overlayDescId : ''"
-    :aria-label="ariaLabel"
+    :labelled-by="resolvedLabelledBy"
+    :described-by="resolvedDescribedBy"
+    :aria-label="resolvedAriaLabel"
     body-flex
     body-class="!p-0"
     @update:model-value="emit('update:modelValue', $event)"
     @close="emit('close')"
   >
-    <div data-overlay-scaffold :data-overlay-layout="layout" class="flex min-h-0 flex-1 flex-col">
+    <div
+      data-overlay-scaffold
+      :data-overlay-layout="layout"
+      :data-overlay-placement="placement"
+      class="flex min-h-0 flex-1 flex-col"
+    >
       <header
-        v-if="title || description || eyebrow || $slots.header || $slots.headerActions || showBuiltinClose"
+        v-if="showHeader"
         data-overlay-header
         class="flex shrink-0 flex-col gap-4 border-b border-(--border-color) px-5 py-4 sm:px-6 sm:py-5"
+        :class="headerClass"
       >
         <div class="flex items-start justify-between gap-4">
           <div class="min-w-0 flex-1">
-            <slot name="header">
+            <slot name="header" :title-id="overlayTitleId" :desc-id="overlayDescId">
               <p
                 v-if="eyebrow"
                 class="text-xs font-semibold tracking-[0.14em] text-(--text-muted) uppercase"
@@ -66,7 +72,12 @@
       <div
         data-overlay-body
         class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 sm:px-6 sm:py-5"
-        :class="bodyClass"
+        :class="[
+          placement === 'bottom-sheet' && !$slots.footer
+            ? 'pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-5'
+            : '',
+          bodyClass,
+        ]"
       >
         <slot />
       </div>
@@ -74,7 +85,7 @@
       <footer
         v-if="$slots.footer"
         data-overlay-footer
-        class="shrink-0 border-t border-(--border-color) bg-(--bg-muted)/45 px-5 py-3.5 sm:px-6 sm:py-4"
+        class="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t border-(--border-color) bg-(--bg-muted)/45 px-5 py-3.5 sm:gap-3 sm:px-6 sm:py-4"
         :class="[
           placement === 'bottom-sheet' ? 'pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:pb-4' : '',
           footerClass,
@@ -137,6 +148,18 @@ const props = defineProps({
     type: String,
     default: '',
   },
+  labelledBy: {
+    type: String,
+    default: '',
+  },
+  describedBy: {
+    type: String,
+    default: '',
+  },
+  headerClass: {
+    type: String,
+    default: '',
+  },
   bodyClass: {
     type: String,
     default: '',
@@ -144,6 +167,10 @@ const props = defineProps({
   footerClass: {
     type: String,
     default: '',
+  },
+  hideHeader: {
+    type: Boolean,
+    default: false,
   },
   closable: {
     type: Boolean,
@@ -166,6 +193,36 @@ const slots = useSlots();
 
 const overlayTitleId = useId();
 const overlayDescId = useId();
+
+const showHeader = computed(() => {
+  if (props.hideHeader) return false;
+  return Boolean(
+    props.title ||
+      props.description ||
+      props.eyebrow ||
+      slots.header ||
+      slots.headerActions ||
+      showBuiltinClose.value
+  );
+});
+
+const resolvedLabelledBy = computed(() => {
+  if (props.labelledBy) return props.labelledBy;
+  if (props.hideHeader) return '';
+  if (slots.header) return overlayTitleId;
+  return props.title ? overlayTitleId : '';
+});
+
+const resolvedDescribedBy = computed(() => {
+  if (props.describedBy) return props.describedBy;
+  if (props.hideHeader || slots.header) return '';
+  return props.description ? overlayDescId : '';
+});
+
+const resolvedAriaLabel = computed(() => {
+  if (resolvedLabelledBy.value) return '';
+  return props.ariaLabel || props.title || '';
+});
 
 const hasCustomCloseInHeaderActions = computed(() => {
   if (!slots.headerActions) return false;

@@ -100,111 +100,93 @@
   </div>
 
   <template v-else>
-    <Modal
+    <OverlayScaffold
       :model-value="modelValue"
       size="4xl"
+      placement="bottom-sheet"
+      :title="editMode ? t('product.modal.edit_title') : t('product.modal.create_title')"
       :closable="!submitting"
       :close-on-backdrop="!submitting"
-      body-class="!p-0"
       @update:model-value="handleModalUpdate"
     >
-      <template #header="{ titleId }">
-        <div class="flex flex-1 items-center justify-between gap-4">
-          <h3 :id="titleId" class="text-lg font-semibold text-(--text-main)">
-            {{ editMode ? t('product.modal.edit_title') : t('product.modal.create_title') }}
-          </h3>
-          <AppButton
-            variant="ghost"
-            size="sm"
-            class="!h-9 !w-9 !px-0"
-            :aria-label="t('common.close')"
-            @click="requestClose"
-          >
-            <AppIcon name="x-mark" class="size-5" />
-          </AppButton>
+      <div data-testid="product-create-modal" class="relative">
+        <div
+          v-if="initializationError"
+          role="alert"
+          class="border-danger/20 bg-danger/5 text-danger mb-4 rounded-xl border px-4 py-3 text-sm"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <span>{{ initializationError }}</span>
+            <AppButton
+              variant="secondary"
+              :text="t('common.retry')"
+              @click="$emit('retry-init')"
+            />
+          </div>
         </div>
-      </template>
+        <form :id="formId" class="space-y-8" @submit.prevent="handleSubmit">
+          <div class="space-y-6">
+            <ProductBasicInfoSection
+              :form="form"
+              :currency-options="CURRENCY_OPTIONS"
+              @update-field="updateFormField"
+            />
 
-      <div data-testid="product-create-modal" class="flex min-h-0 flex-col">
-        <div class="relative max-h-[70dvh] overflow-y-auto p-6">
-          <div
-            v-if="initializationError"
-            role="alert"
-            class="border-danger/20 bg-danger/5 text-danger mb-4 rounded-xl border px-4 py-3 text-sm"
-          >
-            <div class="flex items-center justify-between gap-3">
-              <span>{{ initializationError }}</span>
-              <AppButton
-                variant="secondary"
-                :text="t('common.retry')"
-                @click="$emit('retry-init')"
+            <ProductOptionsBuilder
+              :options="form.options"
+              @add-option="addOption"
+              @remove-option="removeOption"
+              @rename-option="renameOption"
+              @reorder-options="reorderOptions"
+              @update-input="updateOptionInput"
+              @update-value-color="updateOptionValueColor"
+              @add-value="addOptionValue"
+              @remove-value="removeOptionValue"
+              @restore-value="restoreOptionValue"
+              @batch-build="showVariantBatchBuilder = true"
+              @generate-variants="generateVariants"
+            />
+
+            <div
+              v-if="form.variants.length > 0"
+              class="space-y-4 rounded-xl border border-(--border-color) bg-(--bg-muted)/50 p-4"
+            >
+              <div
+                v-if="editMode && incompleteVariantCount > 0"
+                role="alert"
+                class="border-warning/30 bg-warning-bg/80 text-warning-text flex items-start gap-3 rounded-xl border px-4 py-3 text-sm"
+              >
+                <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
+                <span>{{ incompleteVariantsBannerMessage }}</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <h4 class="font-bold text-(--text-main)">
+                  {{ t('product.form.variants_title', 'Variants') }}
+                </h4>
+                <AppButton variant="link" @click="showVariantImageManager = true">
+                  {{ t('product.form.manage_variant_images', 'Manage Variant Images') }}
+                </AppButton>
+              </div>
+              <ProductVariantTable
+                v-model="form.variants"
+                :currency-symbol="CURRENCY_SYMBOLS[form.currency] || '¥'"
+                :inventory-readonly="editMode"
+              />
+            </div>
+
+            <div>
+              <ImageUploader
+                v-model="imageObjects"
+                :label="t('product.form.media')"
+                :hint="t('product.form.media_help')"
+                :upload-endpoint="API.MANAGE_UPLOAD"
+                :check-hash-endpoint="API.CHECK_HASH"
+                :max-files="10"
+                context="product"
               />
             </div>
           </div>
-          <form :id="formId" class="space-y-8" @submit.prevent="handleSubmit">
-            <div class="space-y-6">
-              <ProductBasicInfoSection
-                :form="form"
-                :currency-options="CURRENCY_OPTIONS"
-                @update-field="updateFormField"
-              />
-
-              <ProductOptionsBuilder
-                :options="form.options"
-                @add-option="addOption"
-                @remove-option="removeOption"
-                @rename-option="renameOption"
-                @reorder-options="reorderOptions"
-                @update-input="updateOptionInput"
-                @update-value-color="updateOptionValueColor"
-                @add-value="addOptionValue"
-                @remove-value="removeOptionValue"
-                @restore-value="restoreOptionValue"
-                @batch-build="showVariantBatchBuilder = true"
-                @generate-variants="generateVariants"
-              />
-
-              <div
-                v-if="form.variants.length > 0"
-                class="space-y-4 rounded-xl border border-(--border-color) bg-(--bg-muted)/50 p-4"
-              >
-                <div
-                  v-if="editMode && incompleteVariantCount > 0"
-                  role="alert"
-                  class="border-warning/30 bg-warning-bg/80 text-warning-text flex items-start gap-3 rounded-xl border px-4 py-3 text-sm"
-                >
-                  <AppIcon name="exclamation-triangle" class="mt-0.5 size-4 shrink-0" />
-                  <span>{{ incompleteVariantsBannerMessage }}</span>
-                </div>
-                <div class="flex items-center justify-between">
-                  <h4 class="font-bold text-(--text-main)">
-                    {{ t('product.form.variants_title', 'Variants') }}
-                  </h4>
-                  <AppButton variant="link" @click="showVariantImageManager = true">
-                    {{ t('product.form.manage_variant_images', 'Manage Variant Images') }}
-                  </AppButton>
-                </div>
-                <ProductVariantTable
-                  v-model="form.variants"
-                  :currency-symbol="CURRENCY_SYMBOLS[form.currency] || '¥'"
-                  :inventory-readonly="editMode"
-                />
-              </div>
-
-              <div>
-                <ImageUploader
-                  v-model="imageObjects"
-                  :label="t('product.form.media')"
-                  :hint="t('product.form.media_help')"
-                  :upload-endpoint="API.MANAGE_UPLOAD"
-              :check-hash-endpoint="API.CHECK_HASH"
-                  :max-files="10"
-                  context="product"
-                />
-              </div>
-            </div>
-          </form>
-        </div>
+        </form>
       </div>
 
       <template #footer>
@@ -229,7 +211,7 @@
           @click="handleSubmit"
         />
       </template>
-    </Modal>
+    </OverlayScaffold>
 
     <Modal
       :model-value="initializing"
@@ -320,6 +302,7 @@ import ValueArchiveModal from '@/components/product/ValueArchiveModal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import Modal from '@/components/ui/Modal.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import { CURRENCY_OPTIONS, CURRENCY_SYMBOLS } from '@/constants/currency';
 import { API } from '@/utils/constants';
 

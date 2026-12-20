@@ -25,8 +25,7 @@
 
     <!-- 顶部吸顶快速查找（移动端保持 16px 字号防止 iOS 自动缩放）+ 实时已选条件条 -->
     <div
-      class="shrink-0 space-y-2 border-b border-(--border-subtle) px-4 py-2.5 backdrop-blur-md sm:px-5"
-      style="background-color: var(--sales-frosted-nav)"
+      class="shrink-0 space-y-2 border-b border-(--border-subtle) bg-(--sales-frosted-nav) px-4 py-2.5 backdrop-blur-md sm:px-5"
     >
       <SearchInput
         v-model="optionQuery"
@@ -54,11 +53,12 @@
             <SalesFilterChip
               v-for="tag in draftSelectedTags"
               :key="tag.id"
-              :label="`${tag.label} ×`"
+              :label="tag.label"
               active
+              removable
               size="sm"
-              class="!min-h-8 !px-3 !py-1 !text-[11px]"
-              @click="removeDraftTag(tag)"
+              class="min-h-8 px-3 py-1 text-[11px]"
+              @remove="removeDraftTag(tag)"
             />
           </div>
         </div>
@@ -92,26 +92,24 @@
           :aria-selected="activeDimension === tab.key ? 'true' : 'false'"
           :aria-controls="filterPanelId"
           :data-testid="`filter-dim-tab-${tab.key}`"
-          class="relative !h-auto !min-h-11 !w-full !justify-between !gap-1 !rounded-none !px-2.5 !py-2.5 text-left !text-xs transition-colors sm:!px-3.5 [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:justify-between [&>span]:gap-1"
+          class="relative h-auto min-h-11 w-full justify-between gap-1 rounded-none px-2.5 py-2.5 text-left text-xs transition-colors sm:px-3.5 [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:justify-between [&>span]:gap-1"
           :class="
             activeDimension === tab.key
-              ? '!bg-(--bg-page) font-semibold text-(--text-main) before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-full before:bg-(--sales-gold-deep) before:content-[\'\']'
-              : 'font-normal text-(--text-secondary) hover:!bg-(--bg-hover)/60 hover:text-(--text-main)'
+              ? 'bg-(--bg-page) font-semibold text-(--text-main) before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-full before:bg-(--sales-gold-deep) before:content-[\'\']'
+              : 'font-normal text-(--text-secondary) hover:bg-(--bg-hover)/60 hover:text-(--text-main)'
           "
           @click="activeDimension = tab.key"
         >
           <span class="truncate">{{ tab.label }}</span>
           <span
             v-if="tab.badgeCount > 0"
-            class="sales-editorial-mono inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-            style="background-color: var(--sales-gold-deep)"
+            class="sales-editorial-mono inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-(--sales-gold-deep) px-1 text-[10px] font-semibold text-(--text-inverse)"
           >
             {{ tab.badgeCount }}
           </span>
           <span
             v-else-if="tab.hasDot"
-            class="size-1.5 shrink-0 rounded-full"
-            style="background-color: var(--sales-gold-deep)"
+            class="size-1.5 shrink-0 rounded-full bg-(--sales-gold-deep)"
           />
         </AppButton>
       </nav>
@@ -128,16 +126,10 @@
           <div
             v-if="showClearDraftNotice"
             data-testid="filter-clear-draft-notice"
-            class="flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium"
-            style="
-              background-color: var(--sales-gold-soft);
-              color: var(--sales-gold-deep);
-              border-color: var(--sales-gold-border);
-            "
+            class="flex items-center gap-2 rounded-lg border border-(--sales-gold-border) bg-(--sales-gold-soft) px-3 py-2 text-xs font-medium text-(--sales-gold-deep)"
           >
             <span
-              class="size-1.5 shrink-0 rounded-full"
-              style="background-color: var(--sales-gold-deep)"
+              class="size-1.5 shrink-0 rounded-full bg-(--sales-gold-deep)"
             />
             <span>{{ t('sales.filter.clearDraft', '已清空筛选条件，点击应用生效') }}</span>
           </div>
@@ -155,7 +147,7 @@
           <AppButton
             variant="link"
             size="sm"
-            class="mt-1 !min-h-11 !text-xs"
+            class="mt-1 min-h-11 text-xs"
             @click="optionQuery = ''"
           >
             {{ t('common.clearSearch', '清除搜索') }}
@@ -176,8 +168,7 @@
             </h4>
             <span
               v-if="draft.categories.length > 0"
-              class="sales-editorial-mono text-[11px] font-medium"
-              style="color: var(--sales-gold-deep)"
+              class="sales-editorial-mono text-[11px] font-medium text-(--sales-gold-deep)"
             >
               {{ t('sales.filter.selectedCount', { count: draft.categories.length }) }}
             </span>
@@ -205,7 +196,7 @@
                       ? `${group.name} ${t('sales.filter.collapseGroup', '收起细分品类')}`
                       : `${group.name} ${t('sales.filter.expandGroup', '展开细分品类')}`
                   "
-                  class="min-w-0 flex-1 !justify-start !rounded-lg !px-1 !py-1 !h-auto min-h-11 text-left hover:!bg-(--bg-page) [&>span]:block [&>span]:w-full [&>span]:min-w-0"
+                  class="h-auto min-h-11 min-w-0 flex-1 justify-start rounded-lg px-1 py-1 text-left hover:bg-(--bg-page) [&>span]:block [&>span]:w-full [&>span]:min-w-0"
                   @click="toggleGroupExpand(group)"
                 >
                   <span class="flex w-full min-w-0 items-center gap-1.5">
@@ -219,8 +210,7 @@
                     </span>
                     <span
                       v-if="getGroupSelectedCount(group) > 0"
-                      class="sales-editorial-mono inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-                      style="background-color: var(--sales-gold-deep)"
+                      class="sales-editorial-mono inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-(--sales-gold-deep) px-1 text-[10px] font-semibold text-(--text-inverse)"
                     >
                       {{ getGroupSelectedCount(group) }}
                     </span>
@@ -232,7 +222,7 @@
                   :count="group.count"
                   :active="draft.categories.includes(group.name)"
                   size="sm"
-                  class="shrink-0 !px-2.5 !text-[11px]"
+                  class="shrink-0 px-2.5 text-[11px]"
                   @click="toggleMajorCategory(group)"
                 />
               </div>
@@ -289,8 +279,7 @@
             </h4>
             <span
               v-if="hasDraftPrice"
-              class="sales-editorial-mono text-[11px] font-medium"
-              style="color: var(--sales-gold-deep)"
+              class="sales-editorial-mono text-[11px] font-medium text-(--sales-gold-deep)"
             >
               {{ draftPriceLabel }}
             </span>
@@ -400,8 +389,7 @@
               </h4>
               <span
                 v-if="draft.brands.length > 0"
-                class="sales-editorial-mono text-[11px] font-medium"
-                style="color: var(--sales-gold-deep)"
+                class="sales-editorial-mono text-[11px] font-medium text-(--sales-gold-deep)"
               >
                 {{ t('sales.filter.selectedCount', { count: draft.brands.length }) }}
               </span>
@@ -412,7 +400,7 @@
               size="sm"
               data-testid="filter-toggle-all-brands"
               :aria-expanded="showAllBrands"
-              class="!min-h-11 !px-1.5 !text-xs"
+              class="min-h-11 px-1.5 text-xs"
               @click="showAllBrands = !showAllBrands"
             >
               {{
@@ -444,8 +432,7 @@
             </h4>
             <span
               v-if="draft.series.length > 0"
-              class="sales-editorial-mono text-[11px] font-medium"
-              style="color: var(--sales-gold-deep)"
+              class="sales-editorial-mono text-[11px] font-medium text-(--sales-gold-deep)"
             >
               {{ t('sales.filter.selectedCount', { count: draft.series.length }) }}
             </span>
@@ -489,9 +476,10 @@
         <AppButton
           variant="surface"
           size="lg"
+          shape="pill"
           data-testid="filter-reset-btn"
           :disabled="activeCount === 0"
-          class="sales-spring-press !h-auto min-h-12 shrink-0 !rounded-full px-5 py-2 sm:px-6"
+          class="sales-spring-press h-auto min-h-12 px-5 py-2 sm:px-6"
           @click="handleReset"
         >
           {{
@@ -501,13 +489,14 @@
           }}
         </AppButton>
         <AppButton
-          variant="primary"
+          :variant="isZeroPreview ? 'surface' : 'primary'"
           size="lg"
+          shape="pill"
           data-testid="filter-apply-btn"
-          class="sales-spring-press !h-auto min-h-12 min-w-0 flex-1 !rounded-full py-2"
+          class="sales-spring-press h-auto min-h-12 min-w-0 flex-1 py-2"
           :class="
             isZeroPreview
-              ? '!border !border-(--border-warning) !bg-(--color-warning-bg) !text-(--color-warning-text)'
+              ? 'border-(--border-warning) bg-(--color-warning-bg) text-(--color-warning-text)'
               : ''
           "
           @click="handleApply"
@@ -520,8 +509,7 @@
             />
             <span
               v-else-if="hasDraftChanges && !isZeroPreview"
-              class="size-1.5 rounded-full"
-              style="background-color: var(--sales-gold)"
+              class="size-1.5 rounded-full bg-(--sales-gold)"
             />
             <span>{{ applyButtonLabel }}</span>
           </span>

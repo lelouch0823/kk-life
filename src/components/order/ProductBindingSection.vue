@@ -100,8 +100,9 @@
             v-if="!isLocked"
             variant="ghost"
             size="sm"
+            icon-only
             data-testid="unbind-product"
-            class="min-h-11 min-w-11 !h-11 !w-11 !rounded-lg !p-0 text-(--text-muted) hover:!bg-(--color-danger-bg) hover:!text-(--color-danger-text)"
+            class="size-11 min-h-11 min-w-11 rounded-lg text-(--text-muted) hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)"
             :disabled="isLocked"
             :aria-label="t('order.binding.unbind')"
             :title="t('order.binding.unbind')"
@@ -150,12 +151,12 @@
               :key="option.value"
               variant="ghost"
               size="sm"
-              class="group !h-auto !min-h-11 !min-w-11 !rounded-lg !bg-transparent !p-1 shadow-none"
+              class="group h-auto min-h-11 min-w-11 rounded-lg bg-transparent p-1 shadow-none"
               :class="[
-                !isLocked && option.selectable ? '' : '!cursor-not-allowed !opacity-50',
+                !isLocked && option.selectable ? '' : 'cursor-not-allowed opacity-50',
                 isDimensionOptionSelected(dimension, option.value)
-                  ? '!text-(--text-main)'
-                  : '!text-(--text-secondary)',
+                  ? 'text-(--text-main)'
+                  : 'text-(--text-secondary)',
               ]"
               :data-testid="getDimensionTestId(dimension)"
               :disabled="isLocked || !option.selectable"
@@ -201,8 +202,8 @@
               :key="option.value"
               variant="ghost"
               size="sm"
-              class="group relative min-w-0 !h-auto !rounded-lg !bg-transparent !p-0 shadow-none"
-              :class="[!isLocked && option.selectable ? '' : '!cursor-not-allowed !opacity-50']"
+              class="group relative h-auto min-w-0 rounded-lg bg-transparent p-0 shadow-none"
+              :class="[!isLocked && option.selectable ? '' : 'cursor-not-allowed opacity-50']"
               :data-testid="getDimensionTestId(dimension)"
               :disabled="isLocked || !option.selectable"
               :aria-pressed="isDimensionOptionSelected(dimension, option.value)"

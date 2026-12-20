@@ -1,7 +1,7 @@
 <template>
   <div class="flex h-full flex-col bg-(--bg-card)">
-    <!-- 头部 -->
-    <div class="border-b border-(--border-color) px-4 py-6 sm:px-6">
+    <!-- 头部（在 OverlayScaffold 弹窗壳层内嵌时通过 hideHeader 隐藏避免重复头与双关闭钮） -->
+    <div v-if="!hideHeader" class="border-b border-(--border-color) px-4 py-6 sm:px-6">
       <div class="flex items-start justify-between">
         <div>
           <div class="flex items-center gap-2">
@@ -18,7 +18,13 @@
           </p>
         </div>
         <div class="ml-3 flex h-7 items-center">
-          <AppButton variant="ghost" size="sm" :aria-label="t('common.close')" class="!px-2" @click="$emit('close')">
+          <AppButton
+            variant="ghost"
+            size="sm"
+            icon-only
+            :aria-label="t('common.close')"
+            @click="$emit('close')"
+          >
             <template #icon-left>
               <AppIcon name="x-mark" class="size-5" />
             </template>
@@ -39,27 +45,13 @@
 
     <!-- 内容区域 -->
     <div class="relative flex-1 overflow-y-auto">
-      <!-- Tabs -->
-      <div class="border-b border-(--border-color)">
-        <nav class="-mb-px flex px-6" role="tablist" aria-label="Tabs">
-          <AppButton
-            v-for="tab in tabs"
-            :key="tab.key"
-            role="tab"
-            :aria-selected="currentTab === tab.key"
-            variant="link"
-            class="mr-6 !rounded-none border-b-2 px-1 py-4 text-sm font-medium whitespace-nowrap no-underline transition-colors"
-            :class="
-              currentTab === tab.key
-                ? 'border-primary text-primary'
-                : 'border-transparent text-(--text-secondary) hover:border-(--border-hover) hover:text-(--text-main)'
-            "
-            @click="currentTab = tab.key"
-          >
-            {{ tab.name }}
-          </AppButton>
-        </nav>
-      </div>
+      <!-- Tabs（迁移至标准 WAI-ARIA AppTabs 原语） -->
+      <AppTabs
+        v-model="currentTab"
+        :tabs="tabItems"
+        :aria-label="t('customer.detail.overview')"
+        class="bg-(--bg-card) px-6"
+      />
 
       <!-- Tab Panels -->
       <div class="p-6">
@@ -351,9 +343,9 @@
               </div>
               <AppButton
                 variant="ghost"
-                size="sm"
+                size="xs"
+                icon-only
                 :aria-label="t('customer.manage.removeTag', '移除标签')"
-                class="!px-1.5"
                 @click="handleRemoveTag(tag.name)"
               >
                 <template #icon-left>
@@ -465,8 +457,8 @@
                   </span>
                   <AppButton
                     variant="ghost"
-                    size="sm"
-                    class="!px-1"
+                    size="xs"
+                    icon-only
                     :aria-label="t('common.delete')"
                     @click="handleDeleteCommunication(comm.id)"
                   >
@@ -526,6 +518,7 @@ import MetricTile from '@/design-system/composed/MetricTile.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppInput from '@/components/ui/AppInput.vue';
+import AppTabs from '@/components/ui/AppTabs.vue';
 import Select from '@/components/ui/Select.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -540,6 +533,7 @@ import {
 
 const props = defineProps({
   customer: { type: Object, default: () => ({}) },
+  hideHeader: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['close', 'refresh', 'edit']);
@@ -572,11 +566,11 @@ const addingComm = ref(false);
 
 const { confirmData, askConfirm, handleConfirm } = useConfirmDialog();
 
-const tabs = computed(() => [
-  { key: 'overview', name: t('customer.detail.overview') },
-  { key: 'orders', name: t('customer.detail.historyOrders') },
-  { key: 'tags', name: t('customer.detail.tags') },
-  { key: 'communications', name: t('customer.detail.communications') },
+const tabItems = computed(() => [
+  { value: 'overview', label: t('customer.detail.overview') },
+  { value: 'orders', label: t('customer.detail.historyOrders') },
+  { value: 'tags', label: t('customer.detail.tags') },
+  { value: 'communications', label: t('customer.detail.communications') },
 ]);
 
 // RFM 分段相关计算属性

@@ -75,12 +75,7 @@
           <span
             v-if="isSingleVariant && bagQty > 0"
             data-testid="sales-card-bag-badge"
-            class="sales-editorial-mono absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-sm"
-            style="
-              background-color: var(--sales-gold-soft);
-              color: var(--sales-gold-deep);
-              border-color: var(--sales-gold-border);
-            "
+            class="sales-editorial-mono absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-2 py-0.5 text-[10px] font-medium text-(--sales-gold-deep) shadow-xs backdrop-blur-sm"
           >
             <AppIcon name="shopping-bag" class="size-3" />
             <RollingNumber :value="t('sales.catalog.inBagCount', { count: bagQty })" compact />
@@ -141,12 +136,7 @@
               data-testid="sales-card-more-codes"
               :title="multiCodeBadgeText"
               :aria-label="multiCodeBadgeText"
-              class="sales-editorial-mono shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium"
-              style="
-                background-color: var(--sales-gold-soft);
-                color: var(--sales-gold-deep);
-                border-color: var(--sales-gold-border);
-              "
+              class="sales-editorial-mono shrink-0 rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-1.5 py-0.5 text-[10px] leading-none font-medium text-(--sales-gold-deep)"
             >
               {{ compactCodeCountText }}
             </span>
@@ -275,12 +265,7 @@
         <span
           v-if="isSingleVariant && bagQty > 0"
           data-testid="sales-card-bag-badge"
-          class="sales-editorial-mono absolute right-1 bottom-1 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium backdrop-blur-sm"
-          style="
-            background-color: var(--sales-gold-soft);
-            color: var(--sales-gold-deep);
-            border-color: var(--sales-gold-border);
-          "
+          class="sales-editorial-mono absolute right-1 bottom-1 inline-flex items-center rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-1.5 py-0.5 text-[10px] leading-none font-medium text-(--sales-gold-deep) backdrop-blur-sm"
         >
           <RollingNumber :value="bagQty" compact />
         </span>
@@ -327,12 +312,7 @@
             <span
               v-if="extraCodeGroupCount > 0"
               data-testid="sales-card-more-codes"
-              class="sales-editorial-mono shrink-0 rounded-full border px-2 py-0.5 text-[11px] leading-none font-medium"
-              style="
-                background-color: var(--sales-gold-soft);
-                color: var(--sales-gold-deep);
-                border-color: var(--sales-gold-border);
-              "
+              class="sales-editorial-mono shrink-0 rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-2 py-0.5 text-[11px] leading-none font-medium text-(--sales-gold-deep)"
             >
               {{ multiCodeBadgeText }}
             </span>

@@ -1,60 +1,45 @@
 <template>
-  <Modal
+  <OverlayScaffold
     :model-value="isVisible"
     size="6xl"
+    placement="bottom-sheet"
+    :eyebrow="mode === 'edit_loading' ? t('product.workflow.preparing_edit_label', 'Preparing Edit') : ''"
     :title="modalTitle"
-    body-class="p-0"
+    body-class="!p-0"
     @update:model-value="handleOuterModalUpdate"
   >
-    <template #header="{ titleId }">
-      <div class="flex flex-1 items-center justify-between gap-4">
-        <div class="min-w-0">
-          <p
-            v-if="mode === 'edit_loading'"
-            class="text-xs font-medium tracking-[0.18em] text-(--text-secondary) uppercase"
-          >
-            {{ t('product.workflow.preparing_edit_label', 'Preparing Edit') }}
-          </p>
-          <h3 :id="titleId" class="truncate text-lg font-bold text-(--text-main)">
-            {{ modalTitle }}
-          </h3>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <AppButton
-            v-if="mode === 'edit'"
-            variant="white"
-            size="sm"
-            data-testid="workflow-back-to-detail"
-            class="!h-8"
-            @click="requestReturnToDetail"
-          >
-            {{ t('product.workflow.back_to_detail', 'Back to Detail') }}
-          </AppButton>
-          <AppButton
-            v-else-if="canManage"
-            variant="secondary"
-            size="sm"
-            data-testid="enter-edit"
-            class="!h-8 bg-primary/10 text-(--color-primary-text) hover:bg-primary/15 hover:text-(--color-primary-text)"
-            :disabled="mode === 'edit_loading' || !currentProduct?.id"
-            @click="enterEdit"
-          >
-            <template #icon-left>
-              <AppIcon
-                :name="mode === 'edit_loading' ? 'spinner' : 'pencil-square'"
-                class="size-3.5"
-                :class="{ 'animate-spin': mode === 'edit_loading' }"
-              />
-            </template>
-            {{
-              mode === 'edit_loading'
-                ? t('product.workflow.preparing_edit_action', 'Preparing Edit...')
-                : t('product.action.edit')
-            }}
-          </AppButton>
-        </div>
-      </div>
+    <template #headerActions>
+      <AppButton
+        v-if="mode === 'edit'"
+        variant="surface"
+        size="sm"
+        data-testid="workflow-back-to-detail"
+        @click="requestReturnToDetail"
+      >
+        {{ t('product.workflow.back_to_detail', 'Back to Detail') }}
+      </AppButton>
+      <AppButton
+        v-else-if="canManage"
+        variant="secondary"
+        size="sm"
+        data-testid="enter-edit"
+        class="bg-(--color-primary-bg) text-(--color-primary-text) hover:bg-primary/15 hover:text-(--color-primary-text)"
+        :disabled="mode === 'edit_loading' || !currentProduct?.id"
+        @click="enterEdit"
+      >
+        <template #icon-left>
+          <AppIcon
+            :name="mode === 'edit_loading' ? 'spinner' : 'pencil-square'"
+            class="size-3.5"
+            :class="{ 'animate-spin': mode === 'edit_loading' }"
+          />
+        </template>
+        {{
+          mode === 'edit_loading'
+            ? t('product.workflow.preparing_edit_action', 'Preparing Edit...')
+            : t('product.action.edit')
+        }}
+      </AppButton>
     </template>
 
     <div class="relative min-h-[300px]">
@@ -181,7 +166,7 @@
         </div>
       </div>
     </div>
-  </Modal>
+  </OverlayScaffold>
 </template>
 
 <script setup>
@@ -190,7 +175,7 @@ import { useI18n } from '@/composables/useI18n';
 import { useProducts } from '@/composables/useProducts';
 import { resolveBoundProductMainImageSrc } from '@/utils/product-image.js';
 import { findDefaultCatalogActiveVariant } from '@/utils/product-variants.js';
-import Modal from '@/components/ui/Modal.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';

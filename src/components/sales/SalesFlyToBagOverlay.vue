@@ -22,15 +22,13 @@
         <AppIcon
           v-else
           name="cube"
-          class="size-4"
-          style="color: var(--sales-gold-deep, var(--color-primary))"
+          class="size-4 text-(--sales-gold-deep,var(--color-primary))"
         />
 
         <!-- 一次加购多件时在胶囊右下角附带迷你 +N 徽标 -->
         <span
           v-if="flight.qty > 1"
-          class="sales-editorial-mono absolute -right-1.5 -bottom-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] leading-none font-semibold text-(--text-inverse)"
-          style="background-color: var(--sales-gold-deep, var(--color-primary))"
+          class="sales-editorial-mono absolute -right-1.5 -bottom-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-(--sales-gold-deep,var(--color-primary)) px-1 text-[9px] leading-none font-semibold text-(--text-inverse)"
         >
           +{{ flight.qty > 99 ? '99' : flight.qty }}
         </span>

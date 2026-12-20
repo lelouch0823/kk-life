@@ -4,19 +4,13 @@
     <section
       v-if="visualSearchEnabled"
       data-testid="search-visual-discovery-card"
-      class="rounded-2xl border bg-(--bg-card) p-3.5 transition-shadow sm:p-4"
+      class="rounded-2xl border border-(--sales-gold-border) bg-(--bg-card) p-3.5 shadow-card transition-shadow sm:p-4"
       :class="highlightVisualEntry ? 'ring-2 ring-(--sales-gold-border) ring-offset-2 ring-offset-(--bg-page)' : ''"
-      style="border-color: var(--sales-gold-border); box-shadow: var(--shadow-card)"
     >
       <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div class="flex min-w-0 items-start gap-3">
           <div
-            class="flex size-10 shrink-0 items-center justify-center rounded-xl border"
-            style="
-              background-color: var(--sales-gold-soft);
-              color: var(--sales-gold-deep);
-              border-color: var(--sales-gold-border);
-            "
+            class="flex size-10 shrink-0 items-center justify-center rounded-xl border border-(--sales-gold-border) bg-(--sales-gold-soft) text-(--sales-gold-deep)"
           >
             <AppIcon name="camera" class="size-5" />
           </div>
@@ -40,8 +34,9 @@
             ref="takePhotoBtnRef"
             variant="primary"
             size="sm"
+            shape="pill"
             data-testid="visual-take-photo-btn"
-            class="sales-spring-press min-h-11 flex-1 !rounded-full px-3.5 text-xs font-medium sm:flex-none"
+            class="sales-spring-press min-h-11 flex-1 px-3.5 text-xs font-medium sm:flex-none"
             @click="emit('open-visual-picker', { capture: 'environment' })"
           >
             <template #icon-left>
@@ -52,8 +47,9 @@
           <AppButton
             variant="surface"
             size="sm"
+            shape="pill"
             data-testid="visual-choose-album-btn"
-            class="sales-spring-press min-h-11 flex-1 !rounded-full !border-(--border-color) px-3.5 text-xs font-medium sm:flex-none"
+            class="sales-spring-press min-h-11 flex-1 px-3.5 text-xs font-medium sm:flex-none"
             @click="emit('open-visual-picker', { capture: undefined })"
           >
             <template #icon-left>
@@ -77,10 +73,12 @@
         </h2>
         <AppButton
           variant="ghost"
-          size="sm"
+          size="md"
+          icon-only
+          shape="pill"
           data-testid="search-clear-recent"
           :aria-label="t('sales.search.clearRecent', '清空历史')"
-          class="!size-11 min-h-11 min-w-11 !rounded-full !p-0 text-(--text-muted) hover:text-(--text-main)"
+          class="size-11 min-h-11 min-w-11 text-(--text-muted) hover:text-(--text-main)"
           @click="emit('clear-recent')"
         >
           <template #icon-left>
@@ -95,19 +93,21 @@
           :key="`recent-${term}`"
           :label="term"
           size="sm"
-          class="!bg-(--bg-muted)/75"
+          class="bg-(--bg-muted)/75"
           @click="emit('apply-tag', term)"
         />
         <AppButton
           v-if="recentSearches.length > 6"
           variant="surface"
           size="sm"
+          icon-only
+          shape="pill"
           :aria-label="
             recentExpanded
               ? t('sales.search.collapseRecent', '收起历史')
               : t('sales.search.expandRecent', '展开更多历史')
           "
-          class="relative !size-9 min-h-9 min-w-9 !rounded-full !border-(--border-color) !p-0 text-(--text-muted) after:absolute after:-inset-1 after:content-['']"
+          class="relative size-9 min-h-9 min-w-9 text-(--text-muted) after:absolute after:-inset-1 after:content-['']"
           @click="emit('toggle-recent-expand')"
         >
           <template #icon-left>
@@ -132,7 +132,7 @@
           <h2 class="shrink-0 text-sm font-semibold text-(--text-main)">
             {{ t('sales.search.guessTitle', '猜你想搜') }}
           </h2>
-          <span class="truncate text-[11px] font-medium" style="color: var(--sales-gold-deep)">
+          <span class="truncate text-[11px] font-medium text-(--sales-gold-deep)">
             {{ t('sales.search.guessSubtitle', '在售热搜与高频品类') }}
           </span>
         </div>
@@ -141,10 +141,12 @@
           <AppButton
             v-if="!guessHidden && guessPool.length > 8"
             variant="ghost"
-            size="sm"
+            size="md"
+            icon-only
+            shape="pill"
             data-testid="search-refresh-guess"
             :aria-label="t('sales.search.refreshGuess', '换一批')"
-            class="!size-11 min-h-11 min-w-11 !rounded-full !p-0 text-(--text-muted) hover:text-(--text-main)"
+            class="size-11 min-h-11 min-w-11 text-(--text-muted) hover:text-(--text-main)"
             @click="emit('rotate-guess')"
           >
             <template #icon-left>
@@ -153,14 +155,16 @@
           </AppButton>
           <AppButton
             variant="ghost"
-            size="sm"
+            size="md"
+            icon-only
+            shape="pill"
             data-testid="search-toggle-guess-visibility"
             :aria-label="
               guessHidden
                 ? t('sales.search.showGuess', '显示推荐')
                 : t('sales.search.hideGuess', '隐藏推荐')
             "
-            class="!size-11 min-h-11 min-w-11 !rounded-full !p-0 text-(--text-muted) hover:text-(--text-main)"
+            class="size-11 min-h-11 min-w-11 text-(--text-muted) hover:text-(--text-main)"
             @click="emit('toggle-guess-visibility')"
           >
             <template #icon-left>
@@ -185,7 +189,7 @@
           variant="ghost"
           size="sm"
           data-testid="search-guess-item"
-          class="!h-auto min-h-11 w-full !justify-start !rounded-lg !px-1.5 !py-2 text-left !text-[13px] font-normal text-(--text-main) hover:!bg-(--bg-hover)/70 [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-1.5"
+          class="h-auto min-h-11 w-full justify-start rounded-lg px-1.5 py-2 text-left text-[13px] font-normal text-(--text-main) hover:bg-(--bg-hover)/70 [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-1.5"
           @click="emit('apply-discovery-keyword', item)"
         >
           <span class="truncate">{{ item.text }}</span>
@@ -203,12 +207,11 @@
     <section
       v-if="categories.length > 0 || featuredProducts.length > 0"
       data-testid="search-featured-section"
-      class="space-y-3 rounded-2xl border border-(--border-color) bg-(--bg-card) p-3.5 sm:p-4"
-      style="box-shadow: var(--shadow-card)"
+      class="space-y-3 rounded-2xl border border-(--border-color) bg-(--bg-card) p-3.5 shadow-card sm:p-4"
     >
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-1.5">
-          <AppIcon name="sparkles" class="size-4" style="color: var(--sales-gold-deep)" />
+          <AppIcon name="sparkles" class="size-4 text-(--sales-gold-deep)" />
           <h2 class="sales-editorial-serif text-base font-medium text-(--text-main)">
             {{ t('sales.search.featuredTitle', '在售热选图鉴') }}
           </h2>
@@ -217,7 +220,7 @@
           variant="link"
           size="sm"
           data-testid="search-browse-all-btn"
-          class="!min-h-11 !px-1 !text-xs text-(--text-secondary) hover:text-(--text-main)"
+          class="min-h-11 px-1 text-xs text-(--text-secondary) hover:text-(--text-main)"
           @click="emit('browse-all')"
         >
           {{ t('sales.catalog.browseAll', '浏览全部在售') }}
@@ -270,12 +273,7 @@
               <AppIcon name="photo" class="size-6 opacity-40" />
             </div>
             <span
-              class="sales-editorial-mono absolute top-1.5 left-1.5 rounded-full border px-1.5 py-0.5 text-[9px] leading-none font-semibold backdrop-blur-sm"
-              style="
-                background-color: var(--sales-gold-soft);
-                color: var(--sales-gold-deep);
-                border-color: var(--sales-gold-border);
-              "
+              class="sales-editorial-mono absolute top-1.5 left-1.5 rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-1.5 py-0.5 text-[9px] leading-none font-semibold text-(--sales-gold-deep) backdrop-blur-sm"
             >
               #{{ idx + 1 }}
             </span>

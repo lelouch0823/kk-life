@@ -1,16 +1,47 @@
 <template>
   <button
     type="button"
-    :aria-pressed="removable ? undefined : active ? 'true' : 'false'"
+    :role="asTab ? 'tab' : undefined"
+    :aria-selected="asTab ? (active ? 'true' : 'false') : undefined"
+    :aria-pressed="asTab || removable ? undefined : active ? 'true' : 'false'"
     :disabled="disabled"
-    class="kk-chip-hit relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full border font-medium whitespace-nowrap transition-[color,background-color,border-color,transform] duration-150 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus-visible:ring-offset-1 focus:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none motion-reduce:transform-none"
-    :class="[sizeClass, stateClass]"
+    class="kk-chip-hit relative inline-flex shrink-0 items-center justify-center gap-1.5 border font-medium whitespace-nowrap transition-[color,background-color,border-color,transform] duration-150 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none motion-reduce:transform-none"
+    :class="[shapeClass, sizeClass, stateClass]"
     @click="handleClick"
   >
-    <slot name="icon-left" />
-    <span>
+    <slot name="icon-left">
+      <span
+        v-if="showCheck"
+        aria-hidden="true"
+        class="inline-flex size-3.5 shrink-0 items-center justify-center"
+      >
+        <AppIcon
+          v-if="active"
+          name="check"
+          class="size-3.5"
+          stroke-width="2.2"
+        />
+        <span
+          v-else
+          class="size-1.5 rounded-full bg-(--border-strong) opacity-45"
+        />
+      </span>
+      <span
+        v-else-if="dot"
+        aria-hidden="true"
+        class="size-1.5 rounded-full transition-transform duration-200 motion-reduce:transition-none motion-reduce:transform-none"
+        :class="
+          active
+            ? 'scale-125 bg-(--text-inverse)'
+            : 'scale-100 bg-(--sales-gold,var(--color-primary))'
+        "
+      />
+    </slot>
+
+    <span :class="{ 'font-mono tracking-wider uppercase': uppercase }">
       <slot>{{ label }}</slot>
     </span>
+
     <span
       v-if="count !== null && count !== undefined"
       class="font-mono text-[11px] tabular-nums"
@@ -18,6 +49,7 @@
     >
       {{ count }}
     </span>
+
     <AppIcon
       v-if="removable"
       name="x-mark"
@@ -48,9 +80,31 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  showCheck: {
+    type: Boolean,
+    default: false,
+  },
+  dot: {
+    type: Boolean,
+    default: false,
+  },
+  uppercase: {
+    type: Boolean,
+    default: false,
+  },
+  /** 置入 role="tablist" 内时启用，自动输出 role="tab" 与 aria-selected */
+  asTab: {
+    type: Boolean,
+    default: false,
+  },
   count: {
     type: [Number, String],
     default: null,
+  },
+  shape: {
+    type: String,
+    default: 'pill',
+    validator: (v) => ['pill', 'tile'].includes(v),
   },
   size: {
     type: String,
@@ -60,6 +114,8 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['click', 'remove']);
+
+const shapeClass = computed(() => (props.shape === 'tile' ? 'rounded-lg' : 'rounded-full'));
 
 const sizeClass = computed(() => {
   if (props.size === 'xs') return 'h-7 px-2.5 text-xs';

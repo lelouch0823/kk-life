@@ -13,7 +13,7 @@
       <div class="flex items-center border-b border-(--border-color) px-4 py-3 lg:hidden">
         <AppButton
           variant="link"
-          class="flex-1 !rounded-none border-b-2 py-2 text-center text-sm font-medium no-underline"
+          class="flex-1 rounded-none border-b-2 py-2 text-center text-sm font-medium no-underline"
           :class="
             mobileTab === 'info'
               ? 'border-primary text-primary'
@@ -25,7 +25,7 @@
         </AppButton>
         <AppButton
           variant="link"
-          class="flex-1 !rounded-none border-b-2 py-2 text-center text-sm font-medium no-underline"
+          class="flex-1 rounded-none border-b-2 py-2 text-center text-sm font-medium no-underline"
           :class="
             mobileTab === 'media'
               ? 'border-primary text-primary'
@@ -38,7 +38,8 @@
         <AppButton
           variant="ghost"
           size="sm"
-          class="ml-2 !w-8 !px-0"
+          icon-only
+          class="ml-2"
           :aria-label="t('common.close')"
           @click="requestClose"
         >
@@ -225,7 +226,7 @@
           <div class="flex space-x-4">
             <AppButton
               variant="link"
-              class="!rounded-none border-b-2 px-1 py-2 text-sm font-medium no-underline"
+              class="rounded-none border-b-2 px-1 py-2 text-sm font-medium no-underline"
               :class="
                 activeRightTab === 'media'
                   ? 'border-primary text-primary'
@@ -237,7 +238,7 @@
             </AppButton>
             <AppButton
               variant="link"
-              class="!rounded-none border-b-2 px-1 py-2 text-sm font-medium no-underline"
+              class="rounded-none border-b-2 px-1 py-2 text-sm font-medium no-underline"
               :class="
                 activeRightTab === 'analytics'
                   ? 'border-primary text-primary'
@@ -253,7 +254,8 @@
               <AppButton
                 variant="secondary"
                 size="sm"
-                class="!h-8 !w-8 !px-0 text-primary"
+                icon-only
+                class="text-primary"
                 :aria-label="t('spaceManager.addFile')"
                 @click="showFileSelector = true"
               >
@@ -265,7 +267,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="!h-8 !w-8 !px-0"
+              icon-only
               :aria-label="t('common.close')"
               @click="requestClose"
             >

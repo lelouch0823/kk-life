@@ -5,6 +5,7 @@
         :columns="columns"
         :data="events"
         :loading="loading"
+        :aria-label="t('outboxOps.title')"
         :empty-text="t('common.noData')"
         table-layout="fixed"
         table-min-width="628px"

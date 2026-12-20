@@ -1,18 +1,18 @@
 <template>
-  <Modal
+  <OverlayScaffold
     :model-value="true"
-    :labelled-by="modalTitleId"
     size="3xl"
-    body-class="p-0 flex flex-col h-[85dvh]"
+    placement="bottom-sheet"
+    body-class="flex h-[75dvh] flex-col overflow-hidden !p-0"
     @update:model-value="$emit('close')"
   >
     <!-- Custom Header -->
-    <template #header>
+    <template #header="{ titleId }">
       <div class="flex min-w-0 items-center gap-3">
         <div class="min-w-0">
           <div class="flex items-center gap-2">
             <h2
-              :id="modalTitleId"
+              :id="titleId"
               class="max-w-[16rem] truncate text-lg font-semibold text-(--text-main) sm:max-w-[26rem]"
               :title="spaceData?.name || t('spaceManager.detailTitle')"
             >
@@ -35,67 +35,13 @@
 
     <!-- Content -->
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <!-- Tabs Header：完整 tablist 语义 + 方向键循环 -->
-      <div
-        role="tablist"
+      <!-- Tabs Header：标准 WAI-ARIA AppTabs 原语（支持 Left/Right/Home/End 与平滑指示条） -->
+      <AppTabs
+        v-model="activeTab"
+        :tabs="spaceTabs"
         :aria-label="t('spaceManager.tabs.files')"
-        class="shrink-0 border-b border-(--border-color) bg-(--bg-card) px-6"
-        @keydown.arrow-left.prevent="cycleTab(-1)"
-        @keydown.arrow-right.prevent="cycleTab(1)"
-      >
-        <div class="flex space-x-6">
-          <AppButton
-            variant="link"
-            size="sm"
-            role="tab"
-            :aria-selected="activeTab === 'files'"
-            :tabindex="activeTab === 'files' ? 0 : -1"
-            class="rounded-none border-b-2 !px-1 !py-3 text-sm font-medium transition-colors duration-200"
-            :class="
-              activeTab === 'files'
-                ? 'border-primary text-primary'
-                : 'border-transparent text-(--text-secondary) hover:text-(--text-main)'
-            "
-            @click="activeTab = 'files'"
-          >
-            {{
-              isCollectionTemplate ? t('spaceManager.tabs.subspaces') : t('spaceManager.tabs.files')
-            }}
-          </AppButton>
-          <AppButton
-            variant="link"
-            size="sm"
-            role="tab"
-            :aria-selected="activeTab === 'settings'"
-            :tabindex="activeTab === 'settings' ? 0 : -1"
-            class="rounded-none border-b-2 !px-1 !py-3 text-sm font-medium transition-colors duration-200"
-            :class="
-              activeTab === 'settings'
-                ? 'border-primary text-primary'
-                : 'border-transparent text-(--text-secondary) hover:text-(--text-main)'
-            "
-            @click="activeTab = 'settings'"
-          >
-            {{ t('spaceManager.tabs.settings') }}
-          </AppButton>
-          <AppButton
-            variant="link"
-            size="sm"
-            role="tab"
-            :aria-selected="activeTab === 'analytics'"
-            :tabindex="activeTab === 'analytics' ? 0 : -1"
-            class="rounded-none border-b-2 !px-1 !py-3 text-sm font-medium transition-colors duration-200"
-            :class="
-              activeTab === 'analytics'
-                ? 'border-primary text-primary'
-                : 'border-transparent text-(--text-secondary) hover:text-(--text-main)'
-            "
-            @click="activeTab = 'analytics'"
-          >
-            {{ t('spaceManager.tabs.analytics') }}
-          </AppButton>
-        </div>
-      </div>
+        class="shrink-0 bg-(--bg-card) px-5 sm:px-6"
+      />
 
       <!-- CONTENT: SUBSPACES (for collection template) -->
       <SubspaceList
@@ -138,12 +84,12 @@
       </div>
     </div>
 
-    <!-- Footer -->
+    <!-- Footer：统一左次要 secondary、右主操作 primary 秩序 -->
     <template #footer>
       <AppButton variant="secondary" @click="$emit('close')">
         {{ t('spaceManager.close') }}
       </AppButton>
-      <AppButton variant="white" class="text-primary hover:text-primary" @click="openPreview">
+      <AppButton variant="primary" @click="openPreview">
         {{ t('spaceManager.preview') }}
       </AppButton>
     </template>
@@ -154,7 +100,7 @@
       @close="showFileSelector = false"
       @select="addFiles"
     />
-  </Modal>
+  </OverlayScaffold>
 
     <!-- 移除文件确认：与 SpaceProductEditor 的交互保持一致 -->
     <ConfirmDialog
@@ -181,7 +127,8 @@ import FileSelector from '@/components/FileSelector.vue';
 import SpaceAnalytics from './SpaceAnalytics.vue';
 import SubspaceList from '@/components/SubspaceList.vue';
 import AppButton from '@/components/ui/AppButton.vue';
-import Modal from '@/components/ui/Modal.vue';
+import AppTabs from '@/components/ui/AppTabs.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import SpaceFilesTab from './space/SpaceFilesTab.vue';
 import SpaceSettingsTab from './space/SpaceSettingsTab.vue';
@@ -198,19 +145,23 @@ const emit = defineEmits(['close', 'updated', 'openSubspace']);
 const { loadSpace, updateSpace, addFilesToSpace, removeFilesFromSpace } = useSpaces();
 const { addToast } = useToast();
 const { t } = useI18n();
-const modalTitleId = `space-detail-title-${Math.random().toString(36).slice(2, 8)}`;
 
 const spaceData = ref(null);
 const showFileSelector = ref(false);
 const activeTab = ref('files');
 
-// tablist 方向键循环：左/右在三个页签间移动焦点并切换
-const tabOrder = ['files', 'settings', 'analytics'];
-const cycleTab = (delta) => {
-  const currentIndex = tabOrder.indexOf(activeTab.value);
-  const nextIndex = (currentIndex + delta + tabOrder.length) % tabOrder.length;
-  activeTab.value = tabOrder[nextIndex];
-};
+const isCollectionTemplate = computed(() => spaceData.value?.template === 'collection');
+
+const spaceTabs = computed(() => [
+  {
+    value: 'files',
+    label: isCollectionTemplate.value
+      ? t('spaceManager.tabs.subspaces')
+      : t('spaceManager.tabs.files'),
+  },
+  { value: 'settings', label: t('spaceManager.tabs.settings') },
+  { value: 'analytics', label: t('spaceManager.tabs.analytics') },
+]);
 const publishing = ref(false);
 let loadRequestId = 0;
 
@@ -230,8 +181,6 @@ const shareUrl = computed(() => {
   if (!spaceData.value?.shareToken) return '';
   return `${window.location.origin}/space/${spaceData.value.shareToken}`;
 });
-
-const isCollectionTemplate = computed(() => spaceData.value?.template === 'collection');
 
 const openSubspaceDetail = (subspace) => {
   emit('openSubspace', subspace);

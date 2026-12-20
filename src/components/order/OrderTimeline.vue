@@ -176,7 +176,13 @@
 
     <!-- 表格模式 (Print / Table) -->
     <div v-else class="w-full">
-      <AppTable :columns="columns" :data="displayedItems" :empty-text="t('common.noData')">
+      <AppTable
+      :columns="columns"
+      :data="displayedItems"
+      :aria-label="t('order.detail.timeline', '操作记录')"
+      table-min-width="560px"
+      :empty-text="t('common.noData')"
+    >
         <template #cell-createdAt="{ row: item }">
           <span class="text-xs text-(--text-muted)">{{ formatTime(item.createdAt) }}</span>
         </template>

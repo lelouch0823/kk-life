@@ -4,8 +4,7 @@
       v-if="visible"
       data-testid="search-live-suggestions"
       :aria-label="t('sales.search.liveSuggestAria', '实时搜索联想')"
-      class="overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card)"
-      style="box-shadow: var(--shadow-card)"
+      class="overflow-hidden rounded-xl border border-(--border-color) bg-(--bg-card) shadow-card"
     >
       <div
         class="flex items-center justify-between gap-2 border-b border-(--border-subtle) bg-(--bg-muted)/55 px-3.5 py-2 text-[11px]"
@@ -19,8 +18,7 @@
           <AppIcon
             v-else
             name="sparkles"
-            class="size-3.5"
-            style="color: var(--sales-gold-deep)"
+            class="size-3.5 text-(--sales-gold-deep)"
           />
           <span v-if="loading">
             {{ t('sales.search.liveSuggestLoading', '实时匹配中...') }}
@@ -33,7 +31,7 @@
           variant="link"
           size="sm"
           data-testid="search-dismiss-suggestions"
-          class="relative !min-h-9 !px-2 !text-[11px] text-(--text-muted) hover:text-(--text-main) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+          class="relative min-h-9 px-2 text-[11px] text-(--text-muted) hover:text-(--text-main) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
           @click="emit('dismiss')"
         >
           {{ t('sales.filter.collapse', '收起') }}
@@ -57,7 +55,7 @@
             variant="ghost"
             size="sm"
             :data-testid="`suggest-item-${item.type}`"
-            class="min-w-0 flex-1 !h-auto min-h-11 !justify-start !gap-2.5 !rounded-lg !px-1 !py-2 text-left hover:!bg-transparent [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-2.5"
+            class="h-auto min-h-11 min-w-0 flex-1 justify-start gap-2.5 rounded-lg px-1 py-2 text-left hover:bg-transparent [&>span]:flex [&>span]:w-full [&>span]:min-w-0 [&>span]:items-center [&>span]:gap-2.5"
             @mousedown.prevent
             @click="emit('select', item)"
           >
@@ -84,12 +82,7 @@
                 </span>
                 <span
                   v-if="item.type === 'category'"
-                  class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium"
-                  style="
-                    background-color: var(--sales-gold-soft);
-                    color: var(--sales-gold-deep);
-                    border-color: var(--sales-gold-border);
-                  "
+                  class="shrink-0 rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-1.5 py-0.5 text-[10px] leading-none font-medium text-(--sales-gold-deep)"
                 >
                   {{ t('sales.search.liveSuggestCategoryBadge', '品类') }}
                 </span>
@@ -101,12 +94,7 @@
                 </span>
                 <span
                   v-else-if="item.matchKind === 'pinyin'"
-                  class="shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium"
-                  style="
-                    background-color: var(--sales-gold-soft);
-                    color: var(--sales-gold-deep);
-                    border-color: var(--sales-gold-border);
-                  "
+                  class="shrink-0 rounded-full border border-(--sales-gold-border) bg-(--sales-gold-soft) px-1.5 py-0.5 text-[10px] leading-none font-medium text-(--sales-gold-deep)"
                 >
                   {{ t('sales.search.liveSuggestPinyinBadge', '拼音') }}
                 </span>
@@ -144,9 +132,11 @@
           <AppButton
             v-if="item.type === 'product'"
             variant="ghost"
-            size="sm"
+            size="md"
+            icon-only
+            shape="pill"
             :aria-label="t('sales.search.fillKeywordAria', { text: item.text })"
-            class="!size-11 min-h-11 min-w-11 shrink-0 !rounded-full !p-0 text-(--text-muted) hover:text-(--text-main)"
+            class="size-11 min-h-11 min-w-11 text-(--text-muted) hover:text-(--text-main)"
             @mousedown.prevent
             @click="emit('fill', item.text)"
           >
@@ -162,8 +152,9 @@
         <AppButton
           variant="ghost"
           size="sm"
+          block
           data-testid="suggest-view-all-btn"
-          class="w-full !min-h-11 !justify-center !gap-1.5 !text-xs font-medium text-(--text-main)"
+          class="min-h-11 justify-center gap-1.5 text-xs font-medium text-(--text-main)"
           @mousedown.prevent
           @click="emit('view-all')"
         >

@@ -23,8 +23,9 @@
       <AppButton
         v-if="hasChildren"
         variant="ghost"
-        size="sm"
-        class="!h-5 !w-5 shrink-0 !p-0"
+        size="xs"
+        icon-only
+        class="size-5 shrink-0"
         :aria-label="expanded ? t('product.categoryTree.collapse') : t('product.categoryTree.expand')"
         :aria-expanded="expanded"
         @click.stop="expanded = !expanded"
@@ -50,8 +51,9 @@
       >
         <AppButton
           variant="ghost"
-          size="sm"
-          class="!h-6 !w-6 !p-0"
+          size="xs"
+          icon-only
+          class="size-6"
           :title="t('product.categoryTree.add_child')"
           :aria-label="t('product.categoryTree.add_child')"
           @click.stop="$emit('add-child', node)"
@@ -60,8 +62,9 @@
         </AppButton>
         <AppButton
           variant="ghost"
-          size="sm"
-          class="!h-6 !w-6 !p-0"
+          size="xs"
+          icon-only
+          class="size-6"
           :title="t('product.categoryTree.edit')"
           :aria-label="t('product.categoryTree.edit')"
           @click.stop="$emit('edit', node)"
@@ -70,8 +73,9 @@
         </AppButton>
         <AppButton
           variant="ghost"
-          size="sm"
-          class="!h-6 !w-6 !p-0 text-(--color-danger-text) hover:bg-(--color-danger-bg)"
+          size="xs"
+          icon-only
+          class="size-6 text-(--color-danger-text) hover:bg-(--color-danger-bg)"
           :title="t('product.categoryTree.delete')"
           :aria-label="t('product.categoryTree.delete')"
           @click.stop="$emit('delete', node)"

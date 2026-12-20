@@ -39,7 +39,9 @@
       <AppButton
         variant="ghost"
         size="sm"
-        class="!size-9 !rounded-full bg-(--bg-card)/90 text-(--text-main) hover:bg-(--bg-card)"
+        icon-only
+        shape="pill"
+        class="size-9 bg-(--bg-card)/90 text-(--text-main) hover:bg-(--bg-card)"
         :aria-label="t('common.replace', '替换图片')"
         :title="t('common.replace', '替换图片')"
         @click="replaceInputEl?.click()"
@@ -49,7 +51,9 @@
       <AppButton
         variant="danger"
         size="sm"
-        class="!size-9 !rounded-full !p-0"
+        icon-only
+        shape="pill"
+        class="size-9"
         :aria-label="t('common.delete', '删除图片')"
         :title="t('common.delete', '删除图片')"
         @click="$emit('remove')"
@@ -65,7 +69,8 @@
       <AppButton
         variant="ghost"
         size="sm"
-        class="absolute -top-1 -right-1 z-10 !size-11 !min-h-11 !min-w-11 !items-start !justify-end !rounded-full !bg-transparent !p-1.5 hover:!bg-transparent lg:hidden"
+        shape="pill"
+        class="absolute -top-1 -right-1 z-10 size-11 min-h-11 min-w-11 items-start justify-end bg-transparent p-1.5 hover:bg-transparent lg:hidden"
         :aria-label="t('common.delete', '删除图片')"
         :title="t('common.delete', '删除图片')"
         @click.stop="$emit('remove')"
@@ -78,7 +83,8 @@
       <AppButton
         variant="ghost"
         size="sm"
-        class="absolute -right-1 -bottom-1 z-10 !size-11 !min-h-11 !min-w-11 !items-end !justify-end !rounded-full !bg-transparent !p-1.5 hover:!bg-transparent lg:hidden"
+        shape="pill"
+        class="absolute -right-1 -bottom-1 z-10 size-11 min-h-11 min-w-11 items-end justify-end bg-transparent p-1.5 hover:bg-transparent lg:hidden"
         :aria-label="t('common.replace', '替换图片')"
         :title="t('common.replace', '替换图片')"
         @click.stop="replaceInputEl?.click()"

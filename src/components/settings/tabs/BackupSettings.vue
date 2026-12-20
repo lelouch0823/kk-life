@@ -56,6 +56,7 @@
           :columns="columns"
           :data="backups"
           :loading="loading"
+          :aria-label="t('settings.backup.title')"
           :empty-text="t('settings.backup.empty', 'No backups found')"
           table-layout="fixed"
           table-min-width="680px"

@@ -7,44 +7,14 @@
   >
     <div class="space-y-5">
       <!-- 分段页签 -->
-      <div class="grid grid-cols-2 gap-1 rounded-xl border border-(--border-color) bg-(--bg-muted) p-1">
-        <AppButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          block
-          class="!min-h-10 !rounded-lg text-sm font-medium"
-          :class="
-            activeTab === 'password'
-              ? '!bg-(--bg-card) !text-(--text-main) shadow-xs'
-              : '!text-(--text-secondary) hover:!text-(--text-main)'
-          "
-          @click="activeTab = 'password'"
-        >
-          {{ t('auth.tabChangePassword', '修改密码') }}
-        </AppButton>
-        <AppButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          block
-          class="!min-h-10 !rounded-lg text-sm font-medium"
-          :class="
-            activeTab === 'sessions'
-              ? '!bg-(--bg-card) !text-(--text-main) shadow-xs'
-              : '!text-(--text-secondary) hover:!text-(--text-main)'
-          "
-          @click="switchToSessions"
-        >
-          {{ t('auth.tabActiveDevices', '登录设备') }}
-          <span
-            v-if="sessions.length > 0"
-            class="ml-1 inline-flex items-center justify-center rounded-full bg-(--color-primary-bg) px-1.5 py-0.5 text-[11px] font-semibold text-primary"
-          >
-            {{ sessions.length }}
-          </span>
-        </AppButton>
-      </div>
+      <AppTabs
+        :model-value="activeTab"
+        :tabs="securityTabs"
+        variant="pill"
+        stretch
+        :aria-label="t('auth.accountSecurityTitle', '账号与设备安全')"
+        @update:model-value="handleTabChange"
+      />
 
       <!-- Tab 1: 修改密码 -->
       <form v-if="activeTab === 'password'" class="space-y-4" @submit.prevent="handleChangePassword">
@@ -216,7 +186,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useAuth } from '@/composables/useAuth';
 import { useI18n } from '@/composables/useI18n';
@@ -227,6 +197,7 @@ import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import AppTabs from '@/components/ui/AppTabs.vue';
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -275,9 +246,20 @@ const loadSessions = async () => {
   }
 };
 
-const switchToSessions = () => {
-  activeTab.value = 'sessions';
-  void loadSessions();
+const securityTabs = computed(() => [
+  { value: 'password', label: t('auth.tabChangePassword', '修改密码') },
+  {
+    value: 'sessions',
+    label: t('auth.tabActiveDevices', '登录设备'),
+    count: sessions.value.length > 0 ? sessions.value.length : undefined,
+  },
+]);
+
+const handleTabChange = (nextTab) => {
+  activeTab.value = nextTab;
+  if (nextTab === 'sessions') {
+    void loadSessions();
+  }
 };
 
 watch(

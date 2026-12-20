@@ -34,6 +34,25 @@
       />
     </Modal>
 
+    <!-- 统一单份筛选栏：收口至 ManagementListShell #filters，消除桌面/移动双份重复挂载 -->
+    <template v-if="errorCode !== ErrorCode.FORBIDDEN" #filters>
+      <OrderFilters
+        v-model:filters="filterState"
+        :salespersons="salespersons"
+        :statuses="statuses"
+        :procurement-statuses="procurementStatuses"
+        :delivery-statuses="deliveryStatuses"
+        :exporting="exporting"
+        :show-create="canManageOrders"
+        :show-export="canManageOrders"
+        class="w-full border-none bg-transparent p-0 shadow-none"
+        @search="handleFilterChange"
+        @export="exportOrders"
+        @create="showCreateModal = true"
+        @show-stats="showStatsModal = true"
+      />
+    </template>
+
     <!-- 订单列表 -->
     <template #content>
       <div v-if="errorCode !== ErrorCode.FORBIDDEN" class="lg:overflow-y-auto">
@@ -49,25 +68,6 @@
             @edit="openEditModal"
             @void="handleVoidOrder"
           >
-            <!-- Toolbar Slot: Filters -->
-            <template #toolbar>
-              <OrderFilters
-                v-model:filters="filterState"
-                :salespersons="salespersons"
-                :statuses="statuses"
-                :procurement-statuses="procurementStatuses"
-                :delivery-statuses="deliveryStatuses"
-                :exporting="exporting"
-                :show-create="canManageOrders"
-                :show-export="canManageOrders"
-                class="border-none bg-transparent p-0 shadow-none"
-                @search="handleFilterChange"
-                @export="exportOrders"
-                @create="showCreateModal = true"
-                @show-stats="showStatsModal = true"
-              />
-            </template>
-
             <!-- Status Slot -->
             <template #status="{ order }">
               <OrderListStatusStack
@@ -100,27 +100,13 @@
           </OrderTable>
         </div>
 
-        <!-- 移动端卡片视图 (<lg) -->
+        <!-- 移动端卡片视图 (<lg)：支持轻量勾选与桌面端批量操作对等联动 -->
         <div class="h-full overflow-y-auto p-4 lg:hidden">
-          <!-- Mobile view needs its own filters since it doesn't use OrderTable -->
-          <OrderFilters
-            v-model:filters="filterState"
-            :salespersons="salespersons"
-            :statuses="statuses"
-            :procurement-statuses="procurementStatuses"
-            :delivery-statuses="deliveryStatuses"
-            :exporting="exporting"
-            :show-create="canManageOrders"
-            :show-export="canManageOrders"
-            class="mb-4"
-            @search="handleFilterChange"
-            @export="exportOrders"
-            @create="showCreateModal = true"
-            @show-stats="showStatsModal = true"
-          />
           <OrderCards
+            v-model:selected-ids="selectedIds"
             :data="orders"
             :loading="loading"
+            :selectable="canManageOrders"
             :can-manage="canManageOrders"
             @detail="openDetailModal"
             @edit="openEditModal"

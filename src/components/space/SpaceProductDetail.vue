@@ -97,7 +97,7 @@
             <AppButton
               variant="ghost"
               size="sm"
-              class="absolute top-4 right-4 bg-(--color-overlay-dim) text-(--color-overlay-ink) backdrop-blur-sm hover:!bg-(--color-overlay-blur) hover:!text-(--color-overlay-ink)"
+              class="absolute top-4 right-4 bg-(--color-overlay-dim) text-(--color-overlay-ink) backdrop-blur-sm hover:bg-(--color-overlay-blur) hover:text-(--color-overlay-ink)"
               @click="showPdfPreview = false"
             >
               {{ t('spacePublic.backToCard') }}
@@ -149,7 +149,9 @@
             v-if="hasMultipleFiles"
             variant="white"
             size="sm"
-            class="bg-surface/80 text-secondary-text absolute top-1/2 left-4 hidden -translate-y-1/2 rounded-full opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 lg:!flex"
+            icon-only
+            shape="pill"
+            class="bg-surface/80 text-secondary-text absolute top-1/2 left-4 hidden -translate-y-1/2 opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 lg:flex"
             :aria-label="t('gallery.prevImage')"
             :title="t('gallery.prevImage')"
             @click="prevImage"
@@ -160,7 +162,9 @@
             v-if="hasMultipleFiles"
             variant="white"
             size="sm"
-            class="absolute top-1/2 right-4 hidden -translate-y-1/2 rounded-full bg-(--bg-card)/80 text-(--text-secondary) opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 lg:!flex"
+            icon-only
+            shape="pill"
+            class="absolute top-1/2 right-4 hidden -translate-y-1/2 bg-(--bg-card)/80 text-(--text-secondary) opacity-0 shadow-md transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 lg:flex"
             :aria-label="t('gallery.nextImage')"
             :title="t('gallery.nextImage')"
             @click="nextImage"
@@ -173,9 +177,10 @@
             v-if="currentFile && isImage(currentFile)"
             variant="white"
             size="sm"
+            shape="pill"
             :aria-label="t('gallery.openGalleryMode', '点击进入全屏画廊模式')"
             data-testid="space-gallery-expand-btn"
-            class="absolute bottom-3 left-3 z-10 !min-h-11 !min-w-11 !rounded-full bg-(--bg-card)/85 px-3.5 text-xs font-medium text-(--text-main) shadow-sm backdrop-blur-md transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100"
+            class="absolute bottom-3 left-3 z-10 min-h-11 min-w-11 bg-(--bg-card)/85 px-3.5 text-xs font-medium text-(--text-main) shadow-sm backdrop-blur-md transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100"
             @click.stop="openSpaceGallery"
           >
             <template #icon-left>
@@ -207,7 +212,7 @@
             size="sm"
             :aria-label="file.name || t('gallery.jumpToImage', { index: index + 1, total: displayFiles.length })"
             :aria-current="currentIndex === index ? 'true' : undefined"
-            class="relative !h-20 !w-20 flex-shrink-0 overflow-hidden rounded-lg border-2 bg-(--sales-photo-bg,var(--bg-muted)) !p-1 transition-all hover:opacity-80 active:scale-95 [&_span]:contents"
+            class="relative size-20 flex-shrink-0 overflow-hidden rounded-lg border-2 bg-(--sales-photo-bg,var(--bg-muted)) p-1 transition-all hover:opacity-80 active:scale-95 [&_span]:contents"
             :class="
               currentIndex === index
                 ? 'border-primary ring-2 ring-primary/20'

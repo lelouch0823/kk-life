@@ -67,7 +67,7 @@
                 variant="ghost"
                 size="sm"
                 icon-only
-                class="text-(--text-inverse) hover:!bg-(--bg-card)/10 hover:!text-(--text-inverse)"
+                class="text-(--text-inverse) hover:bg-(--bg-card)/10 hover:text-(--text-inverse)"
                 @click="clearHistory"
               >
                 <template #icon-left>
@@ -80,7 +80,7 @@
                 variant="ghost"
                 size="sm"
                 icon-only
-                class="text-(--text-inverse) hover:!bg-(--bg-card)/10 hover:!text-(--text-inverse)"
+                class="text-(--text-inverse) hover:bg-(--bg-card)/10 hover:text-(--text-inverse)"
                 @click="close"
               >
                 <template #icon-left>
@@ -184,7 +184,7 @@
                 variant="ghost"
                 size="md"
                 icon-only
-                class="mb-0.5 shrink-0 !rounded-xl"
+                class="mb-0.5 shrink-0 rounded-xl"
                 @click="triggerFileInput"
               >
                 <template #icon-left>
@@ -205,7 +205,8 @@
                   v-if="isStreamingLoading || isAIStreaming || isAwaitingAssistant"
                   variant="ghost"
                   size="sm"
-                  class="text-danger absolute top-1.5 right-2 !h-8 !w-8 !px-0 hover:!bg-danger/10 hover:!text-danger"
+                  icon-only
+                  class="text-danger absolute top-1.5 right-2 hover:bg-danger/10 hover:text-danger"
                   :aria-label="t('ai.stopGenerating', '停止生成')"
                   :title="t('ai.stopGenerating', '停止生成')"
                   @click="handleStopGeneration"
@@ -220,8 +221,9 @@
                   type="submit"
                   variant="ghost"
                   size="sm"
+                  icon-only
                   :aria-label="t('ai.send', '发送')"
-                  class="absolute top-1.5 right-2 !h-8 !w-8 !px-0 text-primary hover:!bg-primary/10 hover:!text-primary"
+                  class="absolute top-1.5 right-2 text-primary hover:bg-primary/10 hover:text-primary"
                 >
                   <template #icon-left>
                     <AppIcon name="paper-airplane" class="size-5" />
@@ -235,8 +237,9 @@
           <AppButton
             v-if="!isMobile"
             variant="ghost"
-            size="sm"
-            class="absolute right-0 bottom-0 z-10 !h-6 !w-6 cursor-se-resize items-end justify-end !px-0 text-(--text-secondary) opacity-50 transition-opacity hover:opacity-100"
+            size="xs"
+            icon-only
+            class="absolute right-0 bottom-0 z-10 size-6 cursor-se-resize items-end justify-end text-(--text-secondary) opacity-50 transition-opacity hover:opacity-100"
             :aria-label="t('ai.resize')"
             :title="t('ai.resize')"
             @mousedown.prevent="startResize"

@@ -1,37 +1,39 @@
 <template>
-  <Modal v-model="isVisible" size="6xl" body-class="p-0">
-    <template #header="{ titleId }">
-      <div class="flex items-center gap-4">
-        <h3 :id="titleId" class="text-lg font-semibold text-(--text-main)">{{ t('order.detail.title') }}</h3>
-        <div class="flex items-center gap-2">
-          <AppButton
-            v-if="effectiveCanManage"
-            variant="secondary"
-            size="sm"
-            class="bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary"
-            :disabled="!order || hydrating || editPending"
-            @click="$emit('edit', order)"
-          >
-            <template #icon-left>
-              <AppIcon
-                :name="editPending ? 'spinner' : 'pencil-square'"
-                class="size-3.5"
-                :class="{ 'animate-spin': editPending }"
-              />
-            </template>
-            {{ t('order.manage.editOrder') }}
-          </AppButton>
-          <AppButton variant="white" size="sm" @click="detailRef?.handleSavePdf?.()">
-            <template #icon-left>
-              <AppIcon name="arrow-down-tray" class="size-3.5" />
-            </template>
-            {{ t('common.savePdf') }}
-          </AppButton>
-        </div>
-      </div>
+  <OverlayScaffold
+    v-model="isVisible"
+    size="6xl"
+    placement="bottom-sheet"
+    :title="t('order.detail.title')"
+    :description="order?.orderNo || ''"
+    @close="$emit('close')"
+  >
+    <template #headerActions>
+      <AppButton
+        v-if="effectiveCanManage"
+        variant="secondary"
+        size="sm"
+        class="bg-(--color-primary-bg) text-(--color-primary-text) hover:bg-primary/15"
+        :disabled="!order || hydrating || editPending"
+        @click="$emit('edit', order)"
+      >
+        <template #icon-left>
+          <AppIcon
+            :name="editPending ? 'spinner' : 'pencil-square'"
+            class="size-3.5"
+            :class="{ 'animate-spin': editPending }"
+          />
+        </template>
+        {{ t('order.manage.editOrder') }}
+      </AppButton>
+      <AppButton variant="surface" size="sm" @click="detailRef?.handleSavePdf?.()">
+        <template #icon-left>
+          <AppIcon name="arrow-down-tray" class="size-3.5" />
+        </template>
+        {{ t('common.savePdf') }}
+      </AppButton>
     </template>
 
-    <div class="relative min-h-[320px] p-6">
+    <div class="relative min-h-[320px]">
       <div
         v-if="lineCommandState.pending"
         data-testid="order-line-command-loading"
@@ -128,7 +130,7 @@
         @cancel-return="$emit('cancel-return', $event)"
       />
     </div>
-  </Modal>
+  </OverlayScaffold>
 </template>
 
 <script setup>
@@ -136,7 +138,7 @@ import { computed, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAccessControl } from '@/composables/useAccessControl';
 import AppButton from '@/components/ui/AppButton.vue';
-import Modal from '@/components/ui/Modal.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import Skeleton from '@/components/ui/Skeleton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import OrderDetail from '@/components/order/OrderDetail.vue';

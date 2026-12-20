@@ -1,18 +1,22 @@
 <template>
-  <Modal
+  <OverlayScaffold
     :model-value="true"
     size="6xl"
+    placement="bottom-sheet"
     :title="t('order.manage.editOrder')"
-    body-class="flex-1 overflow-y-auto p-4 lg:p-6"
     :z-index="zIndex"
     :close-on-backdrop="false"
     @update:model-value="requestClose"
   >
     <template #header="{ titleId }">
-      <div class="flex items-center gap-3">
+      <div class="flex flex-wrap items-center gap-3">
         <div>
-          <h3 :id="titleId" class="text-lg font-semibold text-(--text-main)">{{ t('order.manage.editOrder') }}</h3>
-          <p class="mt-0.5 text-sm text-(--text-secondary)">{{ order?.orderNo }}</p>
+          <h2 :id="titleId" class="text-lg font-semibold text-(--text-main) sm:text-xl">
+            {{ t('order.manage.editOrder') }}
+          </h2>
+          <p v-if="order?.orderNo" class="mt-0.5 font-mono text-xs text-(--text-secondary) sm:text-sm">
+            {{ order.orderNo }}
+          </p>
         </div>
         <!-- 状态徽章 (只读显示) -->
         <span
@@ -142,7 +146,7 @@
     </div>
 
     <template #footer>
-      <AppButton variant="outline" @click="requestClose">
+      <AppButton variant="secondary" @click="requestClose">
         {{ t('common.cancel') }}
       </AppButton>
       <AppButton
@@ -180,7 +184,7 @@
       :cancel-text="t('common.keepEditing')"
       @confirm="emit('close')"
     />
-  </Modal>
+  </OverlayScaffold>
 </template>
 
 <script setup>
@@ -201,7 +205,7 @@ import { useToast } from '@/composables/useToast';
 import { parseJsonObject } from '@/utils/json.js';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
 import { canTransitionOrderStatus, getAllowedOrderTransitions } from '@/utils/order-state-machine';
-import Modal from '@/components/ui/Modal.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import OrderFormFields from './order/OrderFormFields.vue';

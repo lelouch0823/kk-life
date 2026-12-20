@@ -16,11 +16,12 @@
             ref="sortTriggerRef"
             variant="ghost"
             size="sm"
+            shape="pill"
             data-testid="search-sort-dropdown-trigger"
             aria-haspopup="menu"
             :aria-expanded="sortMenuOpen ? 'true' : 'false'"
-            class="!h-11 min-h-11 shrink-0 !gap-1 !rounded-full !px-3 text-xs font-semibold text-(--text-main)"
-            :class="sortMenuOpen ? '!bg-(--bg-muted)' : ''"
+            class="h-11 min-h-11 gap-1 px-3 text-xs font-semibold text-(--text-main)"
+            :class="sortMenuOpen ? 'bg-(--bg-muted)' : ''"
             @click="toggleSortMenu"
             @keydown="handleSortTriggerKeydown"
           >
@@ -37,11 +38,12 @@
           <AppButton
             variant="ghost"
             size="sm"
+            shape="pill"
             data-testid="search-quick-instock"
-            class="!h-11 min-h-11 shrink-0 !rounded-full !px-3 text-xs transition-colors"
+            class="h-11 min-h-11 px-3 text-xs transition-colors"
             :class="
               filters.stockState === 'in_stock'
-                ? '!bg-(--sales-gold-soft) font-semibold text-(--sales-gold-deep)'
+                ? 'bg-(--sales-gold-soft) font-semibold text-(--sales-gold-deep)'
                 : 'font-normal text-(--text-secondary) hover:text-(--text-main)'
             "
             @click="emit('toggle-quick-instock')"
@@ -53,11 +55,12 @@
             v-if="!activeVisualMode"
             variant="ghost"
             size="sm"
+            shape="pill"
             data-testid="search-quick-stock-sort"
-            class="!h-11 min-h-11 shrink-0 !rounded-full !px-3 text-xs transition-colors"
+            class="h-11 min-h-11 px-3 text-xs transition-colors"
             :class="
               filters.sortBy === 'stock'
-                ? '!bg-(--bg-muted) font-semibold text-(--text-main)'
+                ? 'bg-(--bg-muted) font-semibold text-(--text-main)'
                 : 'font-normal text-(--text-secondary) hover:text-(--text-main)'
             "
             @click="emit('select-sort', { sortBy: 'stock', sortOrder: 'desc' })"
@@ -70,14 +73,16 @@
         <div class="flex shrink-0 items-center gap-1 border-l border-(--border-subtle) pl-1.5">
           <AppButton
             variant="ghost"
-            size="sm"
+            size="md"
+            icon-only
+            shape="pill"
             data-testid="search-layout-toggle"
             :aria-label="
               viewMode === 'row'
                 ? t('sales.search.layoutGrid', '切换双列网格视图')
                 : t('sales.search.layoutRow', '切换列表详情视图')
             "
-            class="sales-spring-press !size-11 min-h-11 min-w-11 !rounded-full !p-0 text-(--text-secondary) hover:text-(--text-main)"
+            class="sales-spring-press size-11 min-h-11 min-w-11 text-(--text-secondary) hover:text-(--text-main)"
             @click="emit('toggle-view-mode')"
           >
             <template #icon-left>
@@ -91,12 +96,13 @@
           <AppButton
             variant="ghost"
             size="sm"
+            shape="pill"
             data-testid="search-filter-trigger"
             :aria-label="t('sales.filter.title', '全部筛选')"
-            class="sales-spring-press !h-11 min-h-11 shrink-0 !gap-1 !rounded-full !px-3 text-xs font-medium"
+            class="sales-spring-press h-11 min-h-11 gap-1 px-3 text-xs font-medium"
             :class="
               activeFilterCount > 0
-                ? '!bg-(--sales-gold-soft) text-(--sales-gold-deep)'
+                ? 'bg-(--sales-gold-soft) text-(--sales-gold-deep)'
                 : 'text-(--text-secondary) hover:text-(--text-main)'
             "
             @click="emit('open-filter-drawer')"
@@ -107,8 +113,7 @@
             <span>{{ t('sales.nav.filter', '筛选') }}</span>
             <span
               v-if="activeFilterCount > 0"
-              class="sales-editorial-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-semibold text-(--text-inverse)"
-              style="background-color: var(--sales-gold-deep)"
+              class="sales-editorial-mono inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-(--sales-gold-deep) px-1 text-[10px] font-semibold text-(--text-inverse)"
             >
               {{ activeFilterCount }}
             </span>
@@ -148,7 +153,7 @@
                 role="menuitemradio"
                 :aria-checked="isSortOptionActive(option) ? 'true' : 'false'"
                 :data-testid="`sort-option-${option.key}`"
-                class="!h-auto min-h-11 w-full !justify-between !rounded-none !px-4 !py-2.5 text-left !text-sm hover:!bg-(--bg-hover)/60 [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between"
+                class="h-auto min-h-11 w-full justify-between rounded-none px-4 py-2.5 text-left text-sm hover:bg-(--bg-hover)/60 [&>span]:flex [&>span]:w-full [&>span]:items-center [&>span]:justify-between"
                 :class="
                   isSortOptionActive(option)
                     ? 'font-semibold text-(--sales-gold-deep)'
@@ -198,17 +203,18 @@
           <SalesFilterChip
             v-for="tag in activeFilterTags"
             :key="tag.id"
-            :label="`${tag.label} ×`"
+            :label="tag.label"
             active
+            removable
             size="sm"
-            class="!px-2.5 !text-[11px]"
-            @click="emit('remove-filter-tag', tag)"
+            class="px-2.5 text-[11px]"
+            @remove="emit('remove-filter-tag', tag)"
           />
         </div>
         <AppButton
           variant="link"
           size="sm"
-          class="!min-h-11 shrink-0 !px-1.5 !text-[11px] text-(--text-muted) hover:text-(--text-main)"
+          class="min-h-11 px-1.5 text-[11px] text-(--text-muted) hover:text-(--text-main)"
           @click="emit('clear-filters')"
         >
           {{ t('sales.filter.clearAll', '清除筛选') }}

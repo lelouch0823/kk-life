@@ -1,19 +1,22 @@
 <template>
-  <Modal
+  <OverlayScaffold
     :model-value="modelValue"
     :title="t('share.management')"
     size="full"
-    body-class="flex-1 overflow-auto p-6 flex flex-col h-[80dvh]"
+    placement="bottom-sheet"
+    body-class="flex h-[75dvh] flex-col"
     @update:model-value="close"
   >
     <!-- Content -->
-    <div class="flex-1">
+    <div class="flex min-h-0 flex-1 flex-col">
       <!-- Unified AppTable -->
-      <div v-if="shares.length > 0" class="h-full flex-1 overflow-hidden">
+      <div v-if="shares.length > 0" class="min-h-0 flex-1 overflow-hidden">
         <AppTable
           :columns="columns"
           :data="shares"
           :loading="loading"
+          :aria-label="t('share.management')"
+          table-min-width="770px"
           class="h-full"
           table-layout="fixed"
         >
@@ -26,7 +29,9 @@
               <AppButton
                 variant="ghost"
                 size="sm"
-                class="!size-8 !p-0 text-(--text-secondary) hover:!text-primary"
+                icon-only
+                class="text-(--text-secondary) hover:text-(--color-primary-text)"
+                :aria-label="t('share.copyLink')"
                 :title="t('share.copyLink')"
                 @click="copyLink(row)"
               >
@@ -46,7 +51,9 @@
               <AppButton
                 variant="ghost"
                 size="sm"
-                class="hover:text-primary hover:bg-(--bg-hover) size-8! bg-transparent p-1.5! text-(--text-secondary)"
+                icon-only
+                class="text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--color-primary-text)"
+                :aria-label="t('common.edit')"
                 :title="t('common.edit')"
                 @click="editShare(row)"
               >
@@ -57,7 +64,9 @@
               <AppButton
                 variant="ghost"
                 size="sm"
-                class="text-danger size-8! bg-transparent p-1.5! hover:bg-danger/10"
+                icon-only
+                class="text-danger hover:bg-danger/10"
+                :aria-label="t('common.cancelShare')"
                 :title="t('common.cancelShare')"
                 @click="revokeShare(row)"
               >
@@ -80,11 +89,11 @@
 
     <!-- Footer / Pagination -->
     <template #footer>
-      <div class="flex flex-1 items-center justify-between">
+      <div class="flex w-full flex-wrap items-center justify-between gap-3">
         <span class="text-secondary text-sm">{{ t('share.total', { count: total }) }}</span>
-        <div class="flex gap-2">
+        <div class="flex items-center gap-2">
           <AppButton
-            variant="outline"
+            variant="secondary"
             size="sm"
             :disabled="page <= 1"
             :text="t('share.prevPage')"
@@ -94,7 +103,7 @@
             >{{ page }} / {{ totalPages }}</span
           >
           <AppButton
-            variant="outline"
+            variant="secondary"
             size="sm"
             :disabled="page >= totalPages"
             :text="t('share.nextPage')"
@@ -103,7 +112,7 @@
         </div>
       </div>
     </template>
-  </Modal>
+  </OverlayScaffold>
 
   <!-- Confirm Dialog -->
   <ConfirmDialog
@@ -124,7 +133,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useClipboard } from '@/composables/useClipboard';
 import { formatExpiry } from '@/utils/formatters';
 import { API } from '@/utils/constants';
-import Modal from '@/components/ui/Modal.vue';
+import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import AppButton from '@/components/ui/AppButton.vue';

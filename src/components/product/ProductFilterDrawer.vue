@@ -21,37 +21,16 @@
 
     <!-- 主体双栏结构（对齐销售端 SalesFilterDrawer：左维度轨 + 右选项面板） -->
     <div class="flex min-h-[340px] max-h-[60dvh] flex-1 overflow-hidden bg-(--bg-page)">
-      <!-- 左侧维度导航栏 -->
-      <nav
+      <!-- 左侧维度导航栏（复用标准 WAI-ARIA AppTabs 垂直导航） -->
+      <AppTabs
         v-if="!normalizedQuery"
-        role="tablist"
-        aria-orientation="vertical"
+        v-model="activeDimension"
+        :tabs="dimensionTabs"
+        orientation="vertical"
+        size="sm"
         :aria-label="t('product.filterDrawer.title')"
-        class="w-28 shrink-0 overflow-y-auto border-r border-(--border-color)/70 bg-(--bg-muted)/60 py-1.5 sm:w-32"
-      >
-        <AppButton
-          v-for="tab in dimensionTabs"
-          :key="tab.key"
-          type="button"
-          variant="ghost"
-          size="sm"
-          role="tab"
-          :aria-selected="activeDimension === tab.key"
-          class="relative !h-auto min-h-11 w-full !justify-between !rounded-none !px-3 !py-2.5 text-left !text-xs transition-colors"
-          :class="
-            activeDimension === tab.key
-              ? '!bg-(--bg-page) font-semibold text-(--text-main) before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-full before:bg-primary before:content-[\'\']'
-              : 'font-normal text-(--text-secondary) hover:!bg-(--bg-hover)/60 hover:text-(--text-main)'
-          "
-          @click="activeDimension = tab.key"
-        >
-          <span class="truncate">{{ tab.label }}</span>
-          <span
-            v-if="tab.active"
-            class="bg-primary inline-flex size-2 shrink-0 rounded-full"
-          />
-        </AppButton>
-      </nav>
+        class="w-28 shrink-0 overflow-y-auto bg-(--bg-muted)/60 py-1.5 sm:w-32"
+      />
 
       <!-- 右侧选项内容区 -->
       <div class="min-w-0 flex-1 space-y-5 overflow-y-auto p-4">
@@ -72,7 +51,7 @@
                   type="button"
                   variant="ghost"
                   size="sm"
-                  class="min-w-0 flex-1 !h-auto min-h-8 !justify-start !gap-1.5 !px-1 text-left text-xs font-semibold text-(--text-main)"
+                  class="h-auto min-h-8 min-w-0 flex-1 justify-start gap-1.5 px-1 text-left text-xs font-semibold text-(--text-main)"
                   @click="toggleGroupExpand(group.id)"
                 >
                   <AppIcon
@@ -84,55 +63,42 @@
                   <span class="truncate">{{ group.name }}</span>
                 </AppButton>
 
-                <AppButton
-                  type="button"
-                  size="sm"
-                  :variant="draft.category === group.name ? 'primary' : 'surface'"
-                  class="!h-7 shrink-0 !rounded-full !px-2.5 text-[11px]"
+                <FilterChip
+                  size="xs"
+                  :label="t('product.filterDrawer.allInCategory')"
+                  :active="draft.category === group.name"
+                  :count="group.product_count > 0 ? group.product_count : null"
                   @click="toggleDraftValue('category', group.name)"
-                >
-                  <span>{{ t('product.filterDrawer.allInCategory') }}</span>
-                  <span v-if="group.product_count > 0" class="ml-1 font-mono opacity-80">
-                    {{ group.product_count }}
-                  </span>
-                </AppButton>
+                />
               </div>
 
               <div
                 v-if="group.children && group.children.length > 0 && isGroupExpanded(group.id)"
                 class="flex flex-wrap gap-1.5 border-t border-(--border-color)/50 bg-(--bg-page)/50 px-3 py-2.5"
               >
-                <AppButton
+                <FilterChip
                   v-for="child in group.children"
                   :key="child.id"
-                  type="button"
-                  size="sm"
-                  :variant="draft.category === child.name ? 'primary' : 'surface'"
-                  class="!h-7 !rounded-full !px-3 text-xs"
+                  size="xs"
+                  :label="child.name"
+                  :active="draft.category === child.name"
+                  :count="child.product_count > 0 ? child.product_count : null"
                   @click="toggleDraftValue('category', child.name)"
-                >
-                  <span>{{ child.name }}</span>
-                  <span v-if="child.product_count > 0" class="ml-1 font-mono text-[11px] opacity-80">
-                    {{ child.product_count }}
-                  </span>
-                </AppButton>
+                />
               </div>
             </div>
           </div>
 
           <!-- 兜底：无分类树时回退扁平分类选项 -->
           <div v-else-if="filteredFlatCategories.length > 0" class="flex flex-wrap gap-1.5">
-            <AppButton
+            <FilterChip
               v-for="catName in filteredFlatCategories"
               :key="catName"
-              type="button"
               size="sm"
-              :variant="draft.category === catName ? 'primary' : 'surface'"
-              class="!h-8 !rounded-full !px-3 text-xs"
+              :label="catName"
+              :active="draft.category === catName"
               @click="toggleDraftValue('category', catName)"
-            >
-              {{ catName }}
-            </AppButton>
+            />
           </div>
 
           <p v-else class="py-4 text-center text-xs text-(--text-muted)">
@@ -146,17 +112,14 @@
             {{ t('product.filters.status.short_label') }}
           </h4>
           <div class="flex flex-wrap gap-2">
-            <AppButton
+            <FilterChip
               v-for="opt in statusOptions"
               :key="opt.value || 'all'"
-              type="button"
               size="sm"
-              :variant="draft.status === opt.value ? 'primary' : 'surface'"
-              class="!h-8 !rounded-full !px-3.5 text-xs"
+              :label="opt.label"
+              :active="draft.status === opt.value"
               @click="draft.status = opt.value"
-            >
-              {{ opt.label }}
-            </AppButton>
+            />
           </div>
         </section>
 
@@ -166,17 +129,14 @@
             {{ t('order.form.brand', '品牌') }}
           </h4>
           <div v-if="filteredBrands.length > 0" class="flex flex-wrap gap-1.5">
-            <AppButton
+            <FilterChip
               v-for="brandName in filteredBrands"
               :key="brandName"
-              type="button"
               size="sm"
-              :variant="draft.brand === brandName ? 'primary' : 'surface'"
-              class="!h-8 !rounded-full !px-3 text-xs"
+              :label="brandName"
+              :active="draft.brand === brandName"
               @click="toggleDraftValue('brand', brandName)"
-            >
-              {{ brandName }}
-            </AppButton>
+            />
           </div>
           <p v-else class="py-4 text-center text-xs text-(--text-muted)">
             {{ t('product.filterDrawer.noMatches') }}
@@ -189,17 +149,14 @@
             {{ t('product.filters.stock') }}
           </h4>
           <div class="flex flex-wrap gap-2">
-            <AppButton
+            <FilterChip
               v-for="opt in stockOptions"
               :key="opt.value || 'all'"
-              type="button"
               size="sm"
-              :variant="draft.hasStock === opt.value ? 'primary' : 'surface'"
-              class="!h-8 !rounded-full !px-3.5 text-xs"
+              :label="opt.label"
+              :active="draft.hasStock === opt.value"
               @click="draft.hasStock = opt.value"
-            >
-              {{ opt.label }}
-            </AppButton>
+            />
           </div>
         </section>
       </div>
@@ -210,7 +167,8 @@
         type="button"
         variant="secondary"
         size="sm"
-        class="!rounded-full !px-4"
+        shape="pill"
+        class="px-4"
         @click="handleReset"
       >
         {{ t('product.filterDrawer.reset') }}
@@ -219,7 +177,8 @@
         type="button"
         variant="primary"
         size="sm"
-        class="!rounded-full !px-6"
+        shape="pill"
+        class="px-6"
         data-testid="product-filter-drawer-apply"
         @click="handleApply"
       >
@@ -236,6 +195,8 @@ import { matchTextWithPinyinReactive } from '@/composables/usePinyinMatcher';
 import Modal from '@/components/ui/Modal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import AppTabs from '@/components/ui/AppTabs.vue';
+import FilterChip from '@/components/ui/FilterChip.vue';
 import SearchInput from '@/components/ui/SearchInput.vue';
 
 const props = defineProps({
@@ -289,10 +250,10 @@ watch(
 const normalizedQuery = computed(() => String(optionQuery.value || '').trim());
 
 const dimensionTabs = computed(() => [
-  { key: 'category', label: t('product.form.category'), active: Boolean(draft.category) },
-  { key: 'status', label: t('product.filters.status.short_label'), active: Boolean(draft.status) },
-  { key: 'brand', label: t('order.form.brand', '品牌'), active: Boolean(draft.brand) },
-  { key: 'stock', label: t('product.filters.stock'), active: Boolean(draft.hasStock) },
+  { value: 'category', label: t('product.form.category'), dot: Boolean(draft.category) },
+  { value: 'status', label: t('product.filters.status.short_label'), dot: Boolean(draft.status) },
+  { value: 'brand', label: t('order.form.brand', '品牌'), dot: Boolean(draft.brand) },
+  { value: 'stock', label: t('product.filters.stock'), dot: Boolean(draft.hasStock) },
 ]);
 
 const statusOptions = computed(() => [

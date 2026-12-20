@@ -35,7 +35,7 @@
           <AppButton
             variant="surface"
             size="md"
-            class="sales-spring-press !min-h-11 !rounded-lg px-4"
+            class="sales-spring-press min-h-11 px-4"
             data-testid="order-list-clear-filter"
             @click="$emit('clear-filter')"
           >
@@ -99,8 +99,7 @@
           <div class="mt-2.5 flex min-h-0 flex-1 items-center gap-3">
             <!-- 主图 -->
             <div
-              class="size-[74px] shrink-0 overflow-hidden rounded-lg p-1 ring-1 ring-(--border-color)/20 sm:size-20"
-              style="background-color: var(--sales-photo-bg, var(--bg-muted))"
+              class="size-[74px] shrink-0 overflow-hidden rounded-lg bg-(--sales-photo-bg,var(--bg-muted)) p-1 ring-1 ring-(--border-color)/20 sm:size-20"
             >
               <AppImage
                 v-if="order.mainImage"
@@ -128,8 +127,7 @@
               <!-- 多款/预订数量与实时现货摘要条 -->
               <div class="mt-1 flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px]">
                 <span
-                  class="sales-editorial-mono inline-flex shrink-0 items-center rounded px-1.5 py-0.5 font-medium"
-                  style="background-color: var(--sales-gold-soft); color: var(--sales-gold-deep)"
+                  class="sales-editorial-mono inline-flex shrink-0 items-center rounded bg-(--sales-gold-soft) px-1.5 py-0.5 font-medium text-(--sales-gold-deep)"
                 >
                   {{ formatOrderPreorderBadge(order) }}
                 </span>

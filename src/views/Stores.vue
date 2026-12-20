@@ -107,6 +107,8 @@
             :columns="tableColumns"
             :data="stores"
             :loading="loading"
+            :aria-label="t('member.storesTitle')"
+            table-min-width="820px"
             no-border
             :fill-sparse-space="false"
             :min-rows="4"

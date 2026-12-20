@@ -104,6 +104,8 @@
                   :columns="columns"
                   :data="customers"
                   :loading="loading"
+                  :aria-label="t('customer.manage.title')"
+                  table-min-width="920px"
                   :empty-text="t('customer.manage.empty')"
                   :row-class="getRowClass"
                   :virtual="customers.length > 50"

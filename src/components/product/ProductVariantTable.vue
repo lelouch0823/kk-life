@@ -3,6 +3,8 @@
     <AppTable
       :columns="columns"
       :data="tableRows"
+      :aria-label="t('product.form.variants_title', 'Variants')"
+      table-min-width="1360px"
       no-border
       row-key="__rowKey"
       table-layout="fixed"
@@ -68,9 +70,9 @@
           />
           <AppButton
             variant="ghost"
-            size="sm"
+            size="xs"
             :data-testid="`variant-upstream-codes-btn-${index}`"
-            class="!h-6 !px-1.5 !text-[11px] text-(--text-secondary) hover:text-(--color-primary)"
+            class="h-6 px-1.5 text-[11px] text-(--text-secondary) hover:text-(--color-primary)"
             @click="openUpstreamModal(indexSafe(index))"
           >
             {{
@@ -165,7 +167,7 @@
           v-else
           variant="ghost"
           size="sm"
-          class="!h-8 !px-2 whitespace-nowrap"
+          class="px-2 whitespace-nowrap"
           :title="
             row.status === 'archived'
               ? t('common.archived', 'Archived')
@@ -200,7 +202,8 @@
           :data-testid="`delete-variant-${index}`"
           variant="ghost"
           size="sm"
-          class="!h-8 !w-8 !px-0 text-danger hover:!bg-danger/10 hover:!text-danger"
+          icon-only
+          class="text-danger hover:bg-danger/10 hover:text-danger"
           :title="t('common.delete', 'Delete')"
           :aria-label="t('common.delete', 'Delete')"
           @click="removeVariant(indexSafe(index))"

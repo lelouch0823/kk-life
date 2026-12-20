@@ -182,7 +182,15 @@
           </p>
         </StatePanel>
 
-        <AppTable v-else :columns="itemColumns" :data="poItems" no-border table-layout="fixed">
+        <AppTable
+          v-else
+          :columns="itemColumns"
+          :data="poItems"
+          :aria-label="t('purchaseOrder.detail.items')"
+          table-min-width="680px"
+          no-border
+          table-layout="fixed"
+        >
           <template #cell-product="{ row }">
             <div class="flex items-center gap-2.5">
               <div

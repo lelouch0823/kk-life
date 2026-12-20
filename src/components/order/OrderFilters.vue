@@ -7,7 +7,8 @@
           v-if="showCreate"
           variant="primary"
           size="sm"
-          class="!h-9 !w-9 !gap-0 !px-0 shadow-sm [&_span]:hidden"
+          icon-only
+          class="size-9 shadow-sm"
           :aria-label="t('order.manage.create')"
           :title="t('order.manage.create')"
           @click="$emit('create')"
@@ -21,7 +22,8 @@
         <AppButton
           variant="white"
           size="sm"
-          class="text-primary !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden"
+          icon-only
+          class="size-9 text-(--color-primary-text)"
           :aria-label="t('dashboard.stats')"
           :title="t('dashboard.stats')"
           @click="$emit('show-stats')"
@@ -35,9 +37,10 @@
           v-if="showExport"
           variant="white"
           size="sm"
+          icon-only
           :disabled="exporting"
           :loading="exporting"
-          class="!h-9 !w-9 !gap-0 !px-0 text-(--text-main) [&_span]:hidden"
+          class="size-9 text-(--text-main)"
           :aria-label="t('order.manage.export')"
           :title="t('order.manage.export')"
           @click="$emit('export')"
@@ -136,7 +139,8 @@
         <AppButton
           variant="white"
           size="sm"
-          class="text-primary !h-9 !w-9 !gap-0 !px-0 [&_span]:hidden"
+          icon-only
+          class="size-9 text-(--color-primary-text)"
           :aria-label="t('dashboard.stats')"
           :title="t('dashboard.stats')"
           @click="$emit('show-stats')"
@@ -150,9 +154,10 @@
           v-if="showExport"
           variant="white"
           size="sm"
+          icon-only
           :disabled="exporting"
           :loading="exporting"
-          class="!h-9 !w-9 !gap-0 !px-0 text-(--text-main) [&_span]:hidden"
+          class="size-9 text-(--text-main)"
           :aria-label="t('order.manage.export')"
           :title="t('order.manage.export')"
           @click="$emit('export')"

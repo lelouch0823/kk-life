@@ -45,8 +45,7 @@
           role="status"
           aria-live="polite"
           data-testid="sales-header-loading-pill"
-          class="pointer-events-none absolute top-full left-1/2 z-30 mt-2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-(--border-hover) px-3 py-1 text-[11px] font-medium text-(--text-main) shadow-md backdrop-blur-md"
-          style="background-color: var(--sales-frosted-pill)"
+          class="pointer-events-none absolute top-full left-1/2 z-30 mt-2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-(--border-hover) bg-(--sales-frosted-pill) px-3 py-1 text-[11px] font-medium text-(--text-main) shadow-md backdrop-blur-md"
         >
           <span class="kk-rhythm-bars" aria-hidden="true">
             <span />
