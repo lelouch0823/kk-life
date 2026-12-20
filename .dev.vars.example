@@ -1,5 +1,6 @@
 # =============================================================================
 # 本地开发环境敏感变量与可配置运行参数
+# 单一真源契约：functions/lib/config/env-schema.js（全部 env.* 键受单测门禁强制覆盖）
 # SOTA: 根据 Cloudflare 官方文档，敏感凭据应放在此文件而非 wrangler.toml
 # ⚠️ 此文件不应提交到 Git！请确保 .gitignore 包含 .dev.vars*
 # =============================================================================
@@ -20,9 +21,11 @@ ERP_ENCRYPTION_SECRET="your-local-erp-encryption-secret-change-me"
 
 # 应用外部基准 URL（用于 Outbox 重放、邮件链接及公开分享 URL 拼接）
 APP_BASE_URL="http://localhost:8080"
+# PUBLIC_BASE_URL="http://localhost:8080"
 
 # 邮件通知配置（EmailService 默认关闭，显式设 true 并绑定 Cloudflare Email/SMTP 凭据后启用）
 EMAIL_ENABLED="false"
+# EMAIL_ALLOW_MOCK="false"
 EMAIL_FROM="noreply@example.com"
 
 # 可选：全局只读集成默认 API Key（高危：默认留空，生产推荐在数据库 api_keys 表按最小权限与门店作用域签发）
@@ -41,18 +44,46 @@ S3_BUCKET=""
 S3_ACCESS_KEY_ID=""
 S3_SECRET_ACCESS_KEY=""
 
-# AI 助手 API Key
+# AI 助手 API Key 与可选运行时调优（完整参数目录与默认值见 functions/lib/config/env-schema.js）
 AI_API_KEY=""
+# AI_MODEL=""
+# AI_DYNAMIC_FALLBACK_ENABLED="true"
+# AI_RATE_LIMIT_ENABLED="true"
+# AI_RATE_LIMIT_RPM="20"
+# AI_RATE_LIMIT_IMAGE_RPM="5"
+# AI_RATE_LIMIT_TPD="200000"
+# AI_REQUEST_TIMEOUT_MS="45000"
+# AI_STREAM_TIMEOUT_MS="90000"
+# AI_RETRY_ATTEMPTS="3"
+# AI_ENABLE_PROMPT_INJECTION_CHECK="true"
+# AI_ENABLE_DATA_MASKING="true"
 
-# Sentry 错误监控 DSN
+# 视觉检索外部向量服务凭据（仅当 VISUAL_EMBEDDING_PROVIDER != workers-ai 时需配置）
+VISUAL_EMBEDDING_API_KEY=""
+# VISUAL_EMBEDDING_API_URL=""
+# VISUAL_SEARCH_MAX_IMAGE_BYTES="5242880"
+
+# Sentry 错误监控 DSN 与采样率
 SENTRY_DSN=""
+# SENTRY_TRACES_SAMPLE_RATE="0.1"
 
 # Turnstile 防滥用验证
 TURNSTILE_SECRET_KEY=""
+# TURNSTILE_TIMEOUT_MS="5000"
+# TURNSTILE_RATE_LIMIT_MAX="30"
+# TURNSTILE_RATE_LIMIT_WINDOW_MS="60000"
 
 # 微信小程序配置
 WECHAT_APPID=""
 WECHAT_SECRET=""
+
+# 其他可选运维参数（仅按需覆盖默认值，详见 functions/lib/config/env-schema.js）
+# ENABLE_PUBLIC_API_DOCS="false"
+# MAX_UPLOAD_SIZE="26214400"
+# BLOB_GC_GRACE_MS="86400000"
+# COMMAND_IDEMPOTENCY_RETENTION_DAYS="30"
+# COMMAND_IDEMPOTENCY_STALE_MS="900000"
+# ALLOW_LOCALHOST_WEBHOOKS="false"
 
 # -----------------------------------------------------------------------------
 # KV 命名空间独立运维提示（ARCH-04）：

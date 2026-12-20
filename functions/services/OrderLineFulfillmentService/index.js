@@ -312,12 +312,12 @@ export class OrderLineFulfillmentService {
             WHERE a.variant_id = ? AND a.status = 'active'
           ) + ? <= COALESCE(
             (
-              SELECT MAX(0, COALESCE(ib.on_hand, 0))
+              SELECT COALESCE(ib.on_hand, 0)
               FROM inventory_balances ib
               WHERE ib.variant_id = ?
             ),
             (
-              SELECT MAX(0, COALESCE(pv.stock_quantity, 0))
+              SELECT COALESCE(pv.stock_quantity, 0)
               FROM product_variants pv
               WHERE pv.id = ?
             ),

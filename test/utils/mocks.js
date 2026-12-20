@@ -107,7 +107,6 @@ class MockD1PreparedStatement {
   }
 
   async all() {
-    const q = this.query.trim().toUpperCase();
     return {
       results: [
         { id: 'mock_id_1', name: 'Item 1' },
@@ -144,13 +143,13 @@ export class MockKVNamespace {
 }
 
 export class MockR2Bucket {
-  async delete(key) {
+  async delete(_key) {
     return;
   }
-  async put(key, body) {
+  async put(key, _body) {
     return { key };
   }
-  async get(key) {
+  async get(_key) {
     return null;
   }
 }

@@ -9,8 +9,16 @@ import {
   extractScheduledAuditActionsFromSource,
   extractScheduledAuditPropertyLiterals,
   loadDeclarations,
+  verifyFileAuditCoverage,
 } from '../check-audit-route-coverage.mjs';
-import { normalizeAuditRouteKey } from '../../../functions/lib/hono/_shared/audit-route-contract.js';
+import {
+  extractPagesWriteRoutesFromSource,
+  extractWriteRoutesFromSource,
+} from '../extract-write-routes.mjs';
+import {
+  declareAuditRoutes,
+  normalizeAuditRouteKey,
+} from '../../../functions/lib/hono/_shared/audit-route-contract.js';
 
 describe('audit coverage consistency helpers', () => {
   it('extracts action values from scheduleAuditEvent calls', () => {
@@ -140,4 +148,112 @@ describe('audit coverage consistency helpers', () => {
       `Missing runtime alignment test coverage for runtimeAssertionLevel="runtime" routes:\n${missingRuntimeTests.join('\n')}`
     ).toEqual([]);
   }, 60000);
+
+  it('enforces per-route handler block binding (prevents sibling route audit piggybacking)', () => {
+    const source = `
+      app.post('/a', async (c) => {
+        scheduleAuditEvent(c, {
+          domain: 'demo',
+          action: 'demo.write',
+          targetType: 'item',
+          severity: 'normal',
+        });
+        return c.json({ ok: true });
+      });
+
+      app.post('/b', async (c) => {
+        // Missing scheduleAuditEvent — must NOT borrow /a's audit call!
+        return c.json({ ok: true });
+      });
+    `;
+    const file = 'functions/lib/hono/routes/manage/demo.js';
+    const discoveredRoutes = extractWriteRoutesFromSource(source, file);
+    const declarations = declareAuditRoutes([
+      { method: 'POST', path: '/a', domain: 'demo', action: 'demo.write', targetType: 'item', severity: 'normal' },
+      { method: 'POST', path: '/b', domain: 'demo', action: 'demo.write', targetType: 'item', severity: 'normal' },
+    ]);
+
+    const violations = verifyFileAuditCoverage({
+      file,
+      source,
+      discoveredRoutes,
+      declarations,
+      ignoredRouteKeys: new Set(),
+    });
+
+    expect(violations).toEqual([
+      expect.stringContaining('POST /b handler block has no scheduleAuditEvent call'),
+    ]);
+  });
+
+  it('enforces per-call 4-tuple alignment inside a route handler (rejects cross-call field mixing)', () => {
+    const source = `
+      app.post('/mixed', async (c) => {
+        scheduleAuditEvent(c, {
+          domain: 'demo',
+          action: 'demo.create',
+          targetType: 'item',
+          severity: 'normal',
+        });
+        scheduleAuditEvent(c, {
+          domain: 'demo',
+          action: 'demo.escalate',
+          targetType: 'item',
+          severity: 'high',
+        });
+        return c.json({ ok: true });
+      });
+    `;
+    const file = 'functions/lib/hono/routes/manage/mixed.js';
+    const discoveredRoutes = extractWriteRoutesFromSource(source, file);
+    const declarations = declareAuditRoutes([
+      { method: 'POST', path: '/mixed', domain: 'demo', action: 'demo.create', targetType: 'item', severity: 'high' },
+    ]);
+
+    const violations = verifyFileAuditCoverage({
+      file,
+      source,
+      discoveredRoutes,
+      declarations,
+      ignoredRouteKeys: new Set(),
+    });
+
+    expect(violations).toEqual([
+      expect.stringContaining('no single scheduleAuditEvent call in handler matches tuple'),
+    ]);
+  });
+
+  it('discovers Pages file-based write routes (onRequestPost & cron POST) while skipping read-only GET/HEAD routes', () => {
+    const postPages = extractPagesWriteRoutesFromSource(
+      'export async function onRequestPost(context) { return new Response("ok"); }',
+      'functions/api/gallery/[token].js'
+    );
+    expect(postPages).toEqual([
+      {
+        file: 'functions/api/gallery/[token].js',
+        method: 'POST',
+        path: '/api/gallery/:token',
+        kind: 'pages',
+      },
+    ]);
+
+    const cronPages = extractPagesWriteRoutesFromSource(
+      "export async function onRequest(ctx) { return guardCronRoute(ctx, { allowedMethods: ['GET', 'POST'] }); }",
+      'functions/api/cron/backup.js'
+    );
+    expect(cronPages).toEqual([
+      {
+        file: 'functions/api/cron/backup.js',
+        method: 'POST',
+        path: '/api/cron/backup',
+        kind: 'pages',
+      },
+    ]);
+
+    const readOnlyPages = extractPagesWriteRoutesFromSource(
+      "export function onRequest(ctx) { if (method !== 'GET' && method !== 'HEAD') return new Response('', { status: 405 }); return new Response('Pong'); }",
+      'functions/api/ping.js'
+    );
+    expect(readOnlyPages).toEqual([]);
+  });
 });

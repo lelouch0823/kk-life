@@ -382,14 +382,14 @@ async function getValidApiKey(apiKey, env) {
       let row = null;
       try {
         row = await env.DB.prepare(
-          'SELECT * FROM api_keys WHERE (key_hash = ? OR key_value = ?) AND disabled = 0 LIMIT 1'
+          'SELECT id, name, permissions, created_at, expires_at, disabled, key_hash, scope_type, scope_id FROM api_keys WHERE (key_hash = ? OR key_value = ?) AND disabled = 0 LIMIT 1'
         )
           .bind(keyHash, apiKey)
           .first();
       } catch (queryErr) {
         if (/no such column:\s*key_hash/i.test(String(queryErr?.message || queryErr || ''))) {
           row = await env.DB.prepare(
-            'SELECT * FROM api_keys WHERE key_value = ? AND disabled = 0 LIMIT 1'
+            'SELECT id, name, permissions, created_at, expires_at, disabled FROM api_keys WHERE key_value = ? AND disabled = 0 LIMIT 1'
           )
             .bind(apiKey)
             .first();

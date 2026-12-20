@@ -395,10 +395,3 @@ describeIfRealApi('kk-life API v1 Tests', function () {
     });
   });
 });
-
-// 辅助函数
-function createTestImage() {
-  // 创建一个简单的测试图片数据
-  // 实际项目中应该使用真实的图片文件
-  return Buffer.from('fake-image-data');
-}

@@ -168,7 +168,7 @@ describe('Auth Utils 100% Coverage Final', () => {
 
       expect(res.id).toBe('k3');
       expect(db.prepare).toHaveBeenCalledWith(
-        'SELECT * FROM api_keys WHERE (key_hash = ? OR key_value = ?) AND disabled = 0 LIMIT 1'
+        'SELECT id, name, permissions, created_at, expires_at, disabled, key_hash, scope_type, scope_id FROM api_keys WHERE (key_hash = ? OR key_value = ?) AND disabled = 0 LIMIT 1'
       );
       expect(db.bind).toHaveBeenCalledWith(expect.stringMatching(/^[a-f0-9]{64}$/), 'v3');
       expect(db.all).not.toHaveBeenCalled();

@@ -131,6 +131,17 @@ export interface CustomerTag {
 /** 沟通记录类型（与 0087 CHECK 约束一致） */
 export type CommunicationType = 'note' | 'call' | 'email' | 'meeting' | 'wechat' | 'other';
 
+/** 沟通记录数据库原始行（customer_communications 表） */
+export interface CustomerCommunicationRow {
+  id: string;
+  customer_id: string;
+  type: CommunicationType;
+  content: string;
+  created_at: number;
+  created_by: string | null;
+  store_id: string | null;
+}
+
 /** 沟通记录 */
 export interface Communication {
   id: string;
@@ -151,13 +162,13 @@ export interface FavoriteProduct {
 
 // ==================== 系统设置 (Settings) ====================
 
-/** 系统设置行 */
+/** 系统设置行（SystemSettings 表，updatedAt 在 DB 中可空） */
 export interface SettingRow {
   key: string;
   value: string;
   category: string;
   description: string | null;
-  updatedAt: number;
+  updatedAt: number | null;
 }
 
 /** 创建/更新设置参数 */
@@ -594,7 +605,7 @@ export interface SalespersonRow {
   access_token: string;
   password_hash: string;
   plain_password: string | null;
-  is_active: number;
+  is_active: number | null;
   wechat_openid: string | null;
   last_login_at: number | null;
   last_login_ip: string | null;
@@ -752,19 +763,19 @@ export interface SpaceRow {
   parent_id: string | null;
   name: string;
   description: string | null;
-  is_public: number;
+  is_public: number | null;
   password: string | null;
   share_token: string | null;
   expires_at: number | null;
   template: string | null;
   template_data: string | null;
-  share_mode: SpaceShareMode;
+  share_mode: SpaceShareMode | null;
   product_id: string | null;
   variant_id: string | null;
   cover_file_id: string | null;
-  view_count: number;
-  download_count: number;
-  sort_order: number;
+  view_count: number | null;
+  download_count: number | null;
+  sort_order: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -1070,6 +1081,8 @@ export interface StocktakeRow {
   adjusting_at: number | null;
 }
 
+export type StocktakeItemResolutionStatus = 'pending' | 'adjusted' | 'skipped_missing_variant' | string;
+
 export interface StocktakeItemRow {
   id: string;
   stocktake_id: string;
@@ -1080,6 +1093,7 @@ export interface StocktakeItemRow {
   notes: string | null;
   adjusted_at: number | null;
   counted_at: number | null;
+  resolution_status: StocktakeItemResolutionStatus;
 }
 
 // ==================== 文件、目录、CAS、相册与变体图 (Files & Storage) ====================
@@ -1626,6 +1640,265 @@ export interface VariantSnapshotProjectionRow {
   snapshot_specs: string | null;
   snapshot_image: string | null;
   updated_at: number;
+}
+
+// ==================== 关联表、观测表、维度表与 0129 台账表 (0001..0130 全表覆盖) ====================
+
+export interface AiRequestSpanRow {
+  id: string;
+  request_id: string;
+  span_type: string;
+  status: string | null;
+  detail: string | null;
+  duration_ms: number | null;
+  created_at: number;
+}
+
+export interface AiRequestTraceRow {
+  request_id: string;
+  trace_id: string;
+  user_id: string | null;
+  route_type: string | null;
+  model: string | null;
+  retry_count: number | null;
+  tool_rounds: number | null;
+  quota_decision: string | null;
+  safety_decision: string | null;
+  final_status: string | null;
+  cancellation_reason: string | null;
+  created_at: number;
+}
+
+export interface AiRequestUsageDailyRow {
+  usage_date: string;
+  user_id: string;
+  request_count: number | null;
+  estimated_tokens: number | null;
+}
+
+export interface AlbumFileRow {
+  album_id: string;
+  file_id: string;
+  sort_order: number | null;
+}
+
+export interface ErpWebhookEventRow {
+  id: string;
+  connection_id: string;
+  event_key: string;
+  created_at: number;
+}
+
+export interface FileTagRow {
+  file_id: string;
+  tag_id: string;
+  created_at: number;
+}
+
+export interface OrderFileRow {
+  id: string;
+  order_id: string;
+  file_id: string;
+  section: string | null;
+  sort_order: number | null;
+  added_at: number;
+}
+
+export interface OrderLineReservationRow {
+  order_line_id: string;
+  order_id: string;
+  variant_id: string;
+  held_qty: number;
+  version: number;
+  updated_at: number;
+}
+
+export interface ProductCategoryRow {
+  product_id: string;
+  category_id: string;
+}
+
+export interface ProductDimensionRow {
+  id: string;
+  product_id: string;
+  name: string;
+  status: 'active' | 'archived' | string;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProductDimensionValueRow {
+  id: string;
+  dimension_id: string;
+  value: string;
+  status: 'active' | 'archived' | string;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+  meta: string | null;
+}
+
+export interface ProductDimensionAliasRow {
+  id: string;
+  dimension_id: string;
+  from_name: string;
+  to_name: string;
+  created_at: number;
+}
+
+export interface PurchaseOrderCostAllocationRow {
+  id: string;
+  purchase_order_id: string;
+  po_item_id: string;
+  variant_id: string;
+  target_version: number;
+  prev_landed_cost: number;
+  next_landed_cost: number;
+  applied_at: number | null;
+  created_at: number;
+}
+
+export interface SpaceAccessLogRow {
+  id: string;
+  space_id: string;
+  ip_address: string | null;
+  user_agent: string | null;
+  referrer: string | null;
+  accessed_at: number;
+}
+
+export interface SpaceFileRow {
+  id: string;
+  space_id: string;
+  file_id: string;
+  section: string | null;
+  sort_order: number | null;
+  added_at: number;
+}
+
+export interface SpaceSalespersonShareRow {
+  space_id: string;
+  salesperson_id: string;
+  shared_at: number;
+}
+
+export interface StorageMirrorRow {
+  file_id: string;
+  provider: string;
+  provider_file_id: string | null;
+  status: 'pending' | 'synced' | 'failed' | string | null;
+  error: string | null;
+  synced_at: number | null;
+}
+
+export interface VariantAuditLogRow {
+  id: string;
+  variant_id: string;
+  product_id: string;
+  actor_type: string;
+  actor_id: string | null;
+  action: string;
+  changes_json: string;
+  created_at: number;
+}
+
+/**
+ * 全库现役基表 -> Row 接口单一真源映射表（受 init-database-bootstrap-consistency 自动化门禁强制校验）
+ * 新增、修改或删除迁移表时必须同步维护本映射与对应 Row 接口。
+ */
+export interface DatabaseTableRowMap {
+  SystemSettings: SettingRow;
+  ai_action_sessions: AiActionSessionRow;
+  ai_rate_limit_buckets: AiRateLimitBucketRow;
+  ai_request_spans: AiRequestSpanRow;
+  ai_request_traces: AiRequestTraceRow;
+  ai_request_usage_daily: AiRequestUsageDailyRow;
+  album_files: AlbumFileRow;
+  albums: AlbumRow;
+  api_keys: ApiKeyRow;
+  audit_logs: AuditLogRow;
+  blobs: BlobRow;
+  categories: CategoryRow;
+  command_idempotency: CommandIdempotencyRow;
+  customer_communications: CustomerCommunicationRow;
+  customer_tags: CustomerTag;
+  customers: CustomerRow;
+  domain_outbox: DomainOutboxRow;
+  email_delivery_logs: EmailDeliveryLogRow;
+  erp_connections: ErpConnectionRow;
+  erp_entity_mappings: ErpEntityMappingRow;
+  erp_sync_logs: ErpSyncLogRow;
+  erp_webhook_events: ErpWebhookEventRow;
+  file_tags: FileTagRow;
+  files: FileRow;
+  folders: FolderRow;
+  inventory_balances: InventoryBalanceRow;
+  inventory_events: InventoryEventRow;
+  inventory_ledger: InventoryLedgerRow;
+  login_lockouts: LoginLockoutRow;
+  notifications: NotificationRow;
+  oauth_authorization_codes: OAuthAuthorizationCodeRow;
+  oauth_clients: OAuthClientRow;
+  oauth_tokens: OAuthTokenRow;
+  order_files: OrderFileRow;
+  order_line_allocations: OrderLineAllocationRow;
+  order_line_reservations: OrderLineReservationRow;
+  order_lines: OrderLineRow;
+  order_payloads: OrderPayloadRow;
+  order_returns: OrderReturnRow;
+  order_shipments: OrderShipmentRow;
+  order_summary_projection: OrderSummaryProjectionRow;
+  order_timeline: OrderTimelineRow;
+  orders: OrderRow;
+  outbox_consumer_jobs: OutboxConsumerJobRow;
+  outbox_replay_runs: OutboxReplayRunRow;
+  outbox_runtime_state: OutboxRuntimeStateRow;
+  payments: PaymentRow;
+  price_rules: PriceRuleRow;
+  product_categories: ProductCategoryRow;
+  product_dimension_aliases: ProductDimensionAliasRow;
+  product_dimension_values: ProductDimensionValueRow;
+  product_dimensions: ProductDimensionRow;
+  product_image_embeddings: ProductImageEmbedding;
+  product_projection: ProductProjectionRow;
+  product_variants: ProductVariantRow;
+  products: ProductRow;
+  purchase_order_cost_allocations: PurchaseOrderCostAllocationRow;
+  purchase_order_items: PurchaseOrderItemRow;
+  purchase_orders: PurchaseOrderRow;
+  purchase_receipt_reversals: PurchaseReceiptReversalRow;
+  purchase_receipts: PurchaseReceiptRow;
+  sales_favorites: SalesFavoriteRow;
+  sales_sessions: SalesSessionRow;
+  salespersons: SalespersonRow;
+  space_access_logs: SpaceAccessLogRow;
+  space_files: SpaceFileRow;
+  space_salesperson_shares: SpaceSalespersonShareRow;
+  spaces: SpaceRow;
+  stocktake_items: StocktakeItemRow;
+  stocktakes: StocktakeRow;
+  storage_mirrors: StorageMirrorRow;
+  store_inventory_balances: StoreInventoryBalanceRow;
+  store_inventory_ledger: StoreInventoryLedgerRow;
+  store_inventory_transfers: StoreInventoryTransferRow;
+  stores: StoreRow;
+  system_stats_projection: SystemStatsProjectionRow;
+  tags: Tag;
+  user_role_assignments: UserRoleAssignmentRow;
+  user_sessions: UserSessionRow;
+  users: UserRow;
+  variant_audit_logs: VariantAuditLogRow;
+  variant_demand_projection: VariantDemandProjectionRow;
+  variant_images: VariantImageRow;
+  variant_snapshot_projection: VariantSnapshotProjectionRow;
+  variant_upstream_codes: VariantUpstreamCodeRow;
+  visual_search_quota: VisualSearchQuota;
+  visual_search_snapshots: VisualSearchSnapshot;
+  webhook_deliveries: WebhookDeliveryRow;
+  webhook_event_subscriptions: WebhookEventSubscriptionRow;
+  webhook_logs: WebhookLogRow;
+  webhooks: WebhookRow;
 }
 
 // ==================== 通用工具类型 ====================

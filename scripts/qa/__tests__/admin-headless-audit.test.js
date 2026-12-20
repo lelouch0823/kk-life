@@ -206,7 +206,7 @@ describe('admin-headless-audit-lib', () => {
         }),
       },
       pathModule: path,
-      spawnImpl: vi.fn((command, args) => {
+      spawnImpl: vi.fn((_command, _args) => {
         const child = {
           kill,
           on(event, cb) {

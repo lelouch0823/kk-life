@@ -16,7 +16,6 @@ export function countEffectiveLines(source) {
 
     for (let index = 0; index < line.length; index += 1) {
       const char = line[index];
-      const next = line[index + 1] || '';
       const nextTwo = line.slice(index, index + 2);
       const nextThree = line.slice(index, index + 3);
       const nextFour = line.slice(index, index + 4);

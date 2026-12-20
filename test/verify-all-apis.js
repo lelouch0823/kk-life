@@ -10,7 +10,6 @@ const USERNAME = 'admin';
 const PASSWORD = '123';
 
 let cookie = '';
-let userId = '';
 let testFolderId = null;
 let testFileId = null;
 // New variables for Order System
@@ -86,7 +85,7 @@ async function runTests() {
   // User Me (Auth)
   const meRes = await request('GET', '/api/v1/auth/me');
   assertStatus(meRes, 200, 'Get Me failed');
-  userId = meRes.data.data.id;
+  assert.ok(meRes.data?.data?.id, 'Get Me should return user id');
   logSuccess('GET /api/v1/auth/me');
 
   // Logout (then re-login)

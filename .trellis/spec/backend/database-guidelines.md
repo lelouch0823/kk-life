@@ -73,10 +73,10 @@ export function buildPreviousWriteAssertionStatement(db) {
 
 ## Migrations & Schema Governance
 
-- **Single source of truth**: `migrations/` (**124 files**, `0001_` through `0122_` currently; new migrations start at `0123_`).
-  - **Forbidden**: adding `.sql` files under `scripts/migrations/`.
-  - **Bootstrap & type parity**: `scripts/init-database.sql` and `functions/types/entities.ts` are synchronized to the `0122` schema state and enforced by `scripts/__tests__/init-database-bootstrap-consistency.test.js` (full table/view/index/trigger parity & migration guardrails); `migrations/` remains the sole authoritative schema source of truth.
-- **Mandatory prefix & coding guardrail gates**: run `pnpm db:migrations:check-prefix` and `pnpm qa:check-db-guardrails` before committing any migration or DB layer change (historical duplicate prefixes are frozen in `scripts/migration-prefix-allowlist.json`).
+- **Single source of truth**: `migrations/` (synchronized through `0130_`; new migrations increment from the highest numeric prefix in `migrations/`).
+  - **Forbidden**: adding `.sql` files under `scripts/migrations/` (enforced by both `init-database-bootstrap-consistency.test.js` and `pnpm qa:check-db-guardrails`).
+  - **Bootstrap & type parity**: `scripts/init-database.sql` and `functions/types/entities.ts` (via `DatabaseTableRowMap` covering every base table) are kept synchronized with `migrations/` and enforced by `scripts/__tests__/init-database-bootstrap-consistency.test.js` using full normalized schema parity (columns, nullability, defaults, foreign keys, CHECK constraints, normalized index/view/trigger SQL, 78 atomic category seed rows, and 100% TS Row interface alignment); `migrations/` remains the sole authoritative schema source of truth.
+- **Mandatory prefix & coding guardrail gates**: run `pnpm db:migrations:check-prefix` and `pnpm qa:check-db-guardrails` before committing any migration or DB layer change (historical duplicate prefixes are frozen in `scripts/migration-prefix-allowlist.json`). The guardrail enforces 9 static rules: expanded sensitive-table `SELECT *` (covering FROM/JOIN/comma joins), double-quoted `""`, trigger+ALTER separation (`> 0113`), unwrapped `MAX(cost_price/stock_quantity)`, soft-delete index breakers (`COALESCE(is_deleted)` / `is_deleted IS NULL OR is_deleted = 0`), silent `MAX(0, on_hand)` clamps, module-level cross-request Promise/inflight caches, raw `c.get('user')` in Outbox payloads, and `scripts/migrations/*.sql` prohibition.
 - **Execution commands**:
   - Local: `pnpm db:migrate:local`
   - Remote (only with explicit user confirmation): `pnpm db:migrate:preview` / `pnpm db:migrate:prod` (uses `scripts/d1-safe-migrate.mjs`; `:raw` is emergency-only).

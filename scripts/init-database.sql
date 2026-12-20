@@ -1,13 +1,13 @@
 -- ===========================================================================
--- kk-life 数据库初始化脚本 (与 migrations/0001..0122 终态 100% 对齐)
--- 权威真源：migrations/ 目录；本文件与 0001..0122 真实终态严格同步
--- 包含：89 张表（含 4 张 FTS5 虚表）、1 个视图、230 个显式索引、47 个触发器
+-- kk-life 数据库初始化脚本 (与 migrations/0001..0130 终态 100% 对齐)
+-- 权威真源：migrations/ 目录；本文件与 0001..0130 真实终态严格同步
+-- 包含：95 张表（91 张基表 + 4 张 FTS5 虚表）、1 个视图、268 个显式索引、51 个触发器
 -- ===========================================================================
 
 PRAGMA foreign_keys = ON;
 
 -- ===========================================================================
--- 1. 核心业务与系统表 (85 tables)
+-- 1. 核心业务与系统表 (91 tables)
 -- ===========================================================================
 
 CREATE TABLE IF NOT EXISTS ai_action_sessions (
@@ -449,6 +449,18 @@ CREATE TABLE IF NOT EXISTS order_line_allocations (
   FOREIGN KEY (inventory_event_id) REFERENCES inventory_events(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS order_line_reservations (
+  order_line_id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  variant_id TEXT NOT NULL,
+  held_qty INTEGER NOT NULL DEFAULT 0 CHECK (held_qty >= 0),
+  version INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (order_line_id) REFERENCES order_lines(id) ON DELETE CASCADE,
+  FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (variant_id) REFERENCES product_variants(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS order_lines (
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL,
@@ -784,6 +796,21 @@ CREATE TABLE IF NOT EXISTS products (
     updated_at INTEGER NOT NULL
 , currency TEXT DEFAULT 'CNY');
 
+CREATE TABLE IF NOT EXISTS purchase_order_cost_allocations (
+  id TEXT PRIMARY KEY,
+  purchase_order_id TEXT NOT NULL,
+  po_item_id TEXT NOT NULL,
+  variant_id TEXT NOT NULL,
+  target_version INTEGER NOT NULL,
+  prev_landed_cost REAL NOT NULL,
+  next_landed_cost REAL NOT NULL,
+  applied_at INTEGER,
+  created_at INTEGER NOT NULL,
+  UNIQUE(po_item_id, target_version),
+  FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  FOREIGN KEY (po_item_id) REFERENCES purchase_order_items(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS purchase_order_items (
     id TEXT PRIMARY KEY,                        -- UUID
     po_id TEXT NOT NULL,                        -- 所属采购单
@@ -962,7 +989,7 @@ CREATE TABLE IF NOT EXISTS stocktake_items (
     system_qty INTEGER NOT NULL DEFAULT 0,
     actual_qty INTEGER CHECK(actual_qty >= 0),
     difference INTEGER,
-    notes TEXT, adjusted_at INTEGER, counted_at INTEGER,
+    notes TEXT, adjusted_at INTEGER, counted_at INTEGER, resolution_status TEXT NOT NULL DEFAULT 'pending',
     FOREIGN KEY (stocktake_id) REFERENCES stocktakes(id) ON DELETE CASCADE,
     FOREIGN KEY (variant_id) REFERENCES product_variants(id) ON DELETE CASCADE
 );
@@ -1488,6 +1515,8 @@ CREATE INDEX IF NOT EXISTS idx_file_tags_tag_id ON file_tags(tag_id);
 
 CREATE INDEX IF NOT EXISTS idx_files_content_hash ON files(content_hash);
 
+CREATE INDEX IF NOT EXISTS idx_files_active_created ON files(created_at DESC, id DESC) WHERE is_deleted = 0;
+
 CREATE INDEX IF NOT EXISTS idx_files_created ON files(created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_files_created_by ON files(created_by);
@@ -1495,8 +1524,6 @@ CREATE INDEX IF NOT EXISTS idx_files_created_by ON files(created_by);
 CREATE INDEX IF NOT EXISTS idx_files_deleted_at ON files(deleted_at);
 
 CREATE INDEX IF NOT EXISTS idx_files_folder_deleted_created ON files(folder_id, is_deleted, created_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_files_is_deleted ON files(is_deleted);
 
 CREATE INDEX IF NOT EXISTS idx_files_mime_type ON files(mime_type);
 
@@ -1576,6 +1603,10 @@ CREATE INDEX IF NOT EXISTS idx_order_line_allocations_variant_id ON order_line_a
 
 CREATE INDEX IF NOT EXISTS idx_order_line_allocations_variant_active ON order_line_allocations(variant_id, order_line_id) WHERE status = 'active';
 
+CREATE INDEX IF NOT EXISTS idx_order_line_reservations_order ON order_line_reservations(order_id);
+
+CREATE INDEX IF NOT EXISTS idx_order_line_reservations_variant_held ON order_line_reservations(variant_id, held_qty) WHERE held_qty > 0;
+
 CREATE INDEX IF NOT EXISTS idx_order_lines_display_status ON order_lines(display_status);
 
 CREATE INDEX IF NOT EXISTS idx_order_lines_order_created ON order_lines(order_id, created_at ASC);
@@ -1646,7 +1677,7 @@ CREATE INDEX IF NOT EXISTS idx_orders_variant_id ON orders(variant_id);
 
 CREATE INDEX IF NOT EXISTS idx_orders_store_all ON orders(store_id);
 
-CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_claim ON outbox_consumer_jobs(consumer_name, status, available_at);
+CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_claim ON outbox_consumer_jobs(consumer_name, status, available_at, created_at);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_consumer_event ON outbox_consumer_jobs(consumer_name, event_id);
 
@@ -1660,7 +1691,7 @@ CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_status_processed ON outbox_c
 
 CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_status_updated ON outbox_consumer_jobs(status, updated_at);
 
-CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_processing_lease ON outbox_consumer_jobs(consumer_name, leased_until) WHERE status = 'processing';
+CREATE INDEX IF NOT EXISTS idx_outbox_consumer_jobs_processing_lease ON outbox_consumer_jobs(consumer_name, leased_until, created_at) WHERE status = 'processing';
 
 CREATE INDEX IF NOT EXISTS idx_outbox_replay_runs_scope ON outbox_replay_runs(scope_type, scope_id, created_at DESC);
 
@@ -1671,6 +1702,10 @@ CREATE INDEX IF NOT EXISTS idx_outbox_runtime_state_lease_until ON outbox_runtim
 CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id, received_at DESC);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_order_reference ON payments(order_id, reference_no) WHERE reference_no IS NOT NULL AND reference_no != '';
+
+CREATE INDEX IF NOT EXISTS idx_po_cost_allocations_po_version_pending ON purchase_order_cost_allocations(purchase_order_id, target_version, applied_at);
+
+CREATE INDEX IF NOT EXISTS idx_po_cost_allocations_item_applied ON purchase_order_cost_allocations(po_item_id, applied_at DESC, target_version DESC);
 
 CREATE INDEX IF NOT EXISTS idx_po_items_po ON purchase_order_items(po_id);
 
@@ -1766,8 +1801,6 @@ CREATE INDEX IF NOT EXISTS idx_spaces_category ON spaces(category);
 
 CREATE INDEX IF NOT EXISTS idx_spaces_cover ON spaces(cover_file_id);
 
-CREATE INDEX IF NOT EXISTS idx_spaces_parent ON spaces(parent_id);
-
 CREATE INDEX IF NOT EXISTS idx_spaces_price ON spaces(price);
 
 CREATE INDEX IF NOT EXISTS idx_spaces_product_id ON spaces(product_id);
@@ -1853,7 +1886,7 @@ CREATE INDEX IF NOT EXISTS idx_pie_status_updated ON product_image_embeddings(st
 
 CREATE INDEX IF NOT EXISTS idx_pie_content_hash_model_ready ON product_image_embeddings(content_hash, model_id, dimensions) WHERE status = 'ready' AND vector_int8 IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_pie_pending_priority ON product_image_embeddings(status, is_primary DESC, updated_at ASC) WHERE status IN ('pending', 'failed');
+CREATE INDEX IF NOT EXISTS idx_pie_pending_priority ON product_image_embeddings(is_primary DESC, updated_at ASC) WHERE status IN ('pending', 'failed');
 
 CREATE INDEX IF NOT EXISTS idx_vss_active ON visual_search_snapshots(is_active, created_at DESC);
 
@@ -1924,7 +1957,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_action_sessions_idempotency_key ON ai_a
 CREATE INDEX IF NOT EXISTS idx_ai_rate_limit_buckets_expires ON ai_rate_limit_buckets(expires_at);
 
 -- ===========================================================================
--- 5. 触发器 (42 triggers)
+-- 5. 触发器 (51 triggers)
 -- ===========================================================================
 
 CREATE TRIGGER IF NOT EXISTS customers_fts_ad AFTER DELETE ON customers BEGIN
@@ -3121,6 +3154,38 @@ BEGIN
       AND NEW.user_id != OLD.user_id;
 END;
 
+CREATE TRIGGER IF NOT EXISTS trg_files_reject_null_is_deleted_insert
+BEFORE INSERT ON files
+FOR EACH ROW
+WHEN NEW.is_deleted IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'files.is_deleted cannot be NULL');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_files_reject_null_is_deleted_update
+BEFORE UPDATE OF is_deleted ON files
+FOR EACH ROW
+WHEN NEW.is_deleted IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'files.is_deleted cannot be NULL');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_folders_reject_null_is_deleted_insert
+BEFORE INSERT ON folders
+FOR EACH ROW
+WHEN NEW.is_deleted IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'folders.is_deleted cannot be NULL');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_folders_reject_null_is_deleted_update
+BEFORE UPDATE OF is_deleted ON folders
+FOR EACH ROW
+WHEN NEW.is_deleted IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'folders.is_deleted cannot be NULL');
+END;
+
 -- ===========================================================================
 -- 6. 基础种子数据 (Initial Seed Data)
 -- ===========================================================================
@@ -3142,3 +3207,99 @@ VALUES (
     '跨店库存可见性模式：off(严格隔离) | availability_only(仅显示有货门店) | exact_quantity(显示精确现货件数)',
     strftime('%s', 'now')
 );
+
+-- 标准品类树种子行（与 migrations/0112_atomic_product_categories.sql 终态 78 条保持一致）
+INSERT OR IGNORE INTO categories (id, name, parent_id, sort_order) VALUES
+  ('cat_tableware', '餐桌器皿', NULL, 10),
+  ('cat_homedecor', '家居陈设', NULL, 20),
+  ('cat_fragrance', '家居香氛', NULL, 30),
+  ('cat_perfume_care', '香水洗护', NULL, 40),
+  ('cat_stationery', '文具出版', NULL, 50),
+  ('cat_accessories', '配饰织物', NULL, 60),
+  ('cat_boutique_vm', '专柜物料与试用装', NULL, 70),
+  ('cat_dev_seed', '测试与待清理商品', NULL, 90);
+
+INSERT OR IGNORE INTO categories (id, name, parent_id, sort_order) VALUES
+  -- ① 餐桌器皿 (32 个原子品类)
+  ('cat_tw_dinner_plate', '餐盘', 'cat_tableware', 105),
+  ('cat_tw_flat_plate', '平盘', 'cat_tableware', 110),
+  ('cat_tw_dessert_plate', '甜品盘', 'cat_tableware', 115),
+  ('cat_tw_soup_plate', '汤盘', 'cat_tableware', 120),
+  ('cat_tw_deep_plate', '深盘', 'cat_tableware', 125),
+  ('cat_tw_tray', '托盘', 'cat_tableware', 130),
+  ('cat_tw_serving_platter', '服务盘', 'cat_tableware', 135),
+  ('cat_tw_cutting_board', '砧板', 'cat_tableware', 138),
+  ('cat_tw_footed_plate', '高足盘', 'cat_tableware', 140),
+  ('cat_tw_cake_stand', '蛋糕架', 'cat_tableware', 145),
+  ('cat_tw_bowl', '餐碗', 'cat_tableware', 150),
+  ('cat_tw_salad_bowl', '沙拉碗', 'cat_tableware', 155),
+  ('cat_tw_small_dish', '小碟', 'cat_tableware', 160),
+  ('cat_tw_saucer', '杯碟', 'cat_tableware', 165),
+  ('cat_tw_tea_cup', '茶杯', 'cat_tableware', 170),
+  ('cat_tw_coffee_cup', '咖啡杯', 'cat_tableware', 172),
+  ('cat_tw_espresso_cup', '意式浓缩杯', 'cat_tableware', 174),
+  ('cat_tw_chocolate_cup', '巧克力杯', 'cat_tableware', 176),
+  ('cat_tw_mugs', '马克杯', 'cat_tableware', 180),
+  ('cat_tw_ring_cup', '指环杯', 'cat_tableware', 185),
+  ('cat_tw_water_glass', '水杯', 'cat_tableware', 190),
+  ('cat_tw_wine_glass', '高脚酒杯', 'cat_tableware', 195),
+  ('cat_tw_pitcher', '水壶', 'cat_tableware', 200),
+  ('cat_tw_teapot', '茶壶', 'cat_tableware', 205),
+  ('cat_tw_coffee_pot', '咖啡壶', 'cat_tableware', 208),
+  ('cat_tw_tureen', '汤盅', 'cat_tableware', 210),
+  ('cat_tw_sauce_boat', '酱汁船', 'cat_tableware', 215),
+  ('cat_tw_sugar_bowl', '糖罐', 'cat_tableware', 220),
+  ('cat_tw_egg_cup', '蛋杯', 'cat_tableware', 225),
+  ('cat_tw_chopstick_rest', '筷架', 'cat_tableware', 230),
+  ('cat_tw_table_acc', '餐桌配件', 'cat_tableware', 235),
+  ('cat_tw_cutlery', '刀叉勺', 'cat_tableware', 290),
+
+  -- ② 家居陈设 (12 个原子品类)
+  ('cat_hd_vase', '花瓶', 'cat_homedecor', 210),
+  ('cat_hd_planter', '花盆', 'cat_homedecor', 215),
+  ('cat_hd_lamp', '灯具', 'cat_homedecor', 220),
+  ('cat_hd_candleholder', '烛台', 'cat_homedecor', 225),
+  ('cat_hd_lampshade', '灯罩', 'cat_homedecor', 230),
+  ('cat_hd_storage_box', '储物盒', 'cat_homedecor', 235),
+  ('cat_hd_jar', '盖罐', 'cat_homedecor', 240),
+  ('cat_hd_ashtray', '烟灰缸', 'cat_homedecor', 245),
+  ('cat_hd_sculpture', '雕塑摆件', 'cat_homedecor', 250),
+  ('cat_hd_wall_decor', '壁饰浮雕', 'cat_homedecor', 255),
+  ('cat_hd_furniture', '家居家具', 'cat_homedecor', 260),
+  ('cat_hd_kintsugi', '金缮孤品', 'cat_homedecor', 310),
+
+  -- ③ 家居香氛 (7 个原子品类)
+  ('cat_fr_candle', '香氛蜡烛', 'cat_fragrance', 310),
+  ('cat_fr_candle_refill', '蜡烛补充装', 'cat_fragrance', 315),
+  ('cat_fr_world_incense', '世界线香', 'cat_fragrance', 320),
+  ('cat_fr_gift_set', '香氛礼盒', 'cat_fragrance', 325),
+  ('cat_fr_incense_holder', '线香插', 'cat_fragrance', 330),
+  ('cat_fr_censer', '香炉', 'cat_fragrance', 335),
+  ('cat_fr_candle_acc', '蜡烛配件', 'cat_fragrance', 340),
+
+  -- ④ 香水洗护 (5 个原子品类)
+  ('cat_pc_eau_de_parfum', '香水', 'cat_perfume_care', 410),
+  ('cat_pc_cologne', '古龙水', 'cat_perfume_care', 415),
+  ('cat_pc_body_care', '身体洗护', 'cat_perfume_care', 420),
+  ('cat_pc_soap_dish', '皂碟', 'cat_perfume_care', 425),
+  ('cat_pc_home_clean', '家居清洁', 'cat_perfume_care', 450),
+
+  -- ⑤ 文具出版 (5 个原子品类)
+  ('cat_st_notebook', '笔记本', 'cat_stationery', 510),
+  ('cat_st_card', '艺术贺卡', 'cat_stationery', 520),
+  ('cat_st_writing', '书写笔', 'cat_stationery', 530),
+  ('cat_st_eraser', '香氛橡皮', 'cat_stationery', 535),
+  ('cat_st_book', '艺术画册', 'cat_stationery', 540),
+
+  -- ⑥ 配饰织物 (4 个原子品类)
+  ('cat_ac_necklace', '项链', 'cat_accessories', 610),
+  ('cat_ac_bag', '包袋', 'cat_accessories', 620),
+  ('cat_ac_apron', '围裙', 'cat_accessories', 630),
+  ('cat_ac_tea_towel', '茶巾', 'cat_accessories', 635),
+
+  -- 非卖隔离分类兜底
+  ('cat_vm_testers', '香水与香氛试用装', 'cat_boutique_vm', 710),
+  ('cat_vm_scenting', '闻香瓶与试香耗材', 'cat_boutique_vm', 720),
+  ('cat_vm_props', '陈列道具与展示底座', 'cat_boutique_vm', 730),
+  ('cat_vm_packaging', '礼品包装与客用物料', 'cat_boutique_vm', 740),
+  ('cat_dev_local_seed', '本地开发演示商品', 'cat_dev_seed', 910);

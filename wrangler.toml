@@ -210,14 +210,16 @@ database_id = "690592a1-a785-4c89-8acb-22a741ab3718"
 migrations_dir = "migrations"
 
 # 预览环境 KV 命名空间绑定
-# 运维提示（ARCH-04）：建议在 Cloudflare Dashboard 为预览环境 AI_KV 创建独立 Namespace 并替换下方 id。
+# ⚠️ 运维隔离待办（ARCH-04）：当前 preview 的 AI_KV 暂指向同一测试 Namespace 以保持既有预览部署兼容；
+# 请在 Cloudflare Dashboard 新建独立的 `kk-life-preview-ai-kv` Namespace，并将下方 AI_KV id
+# 替换为该独立 Namespace ID（避免预览环境视觉检索/AI 限流写入挤占核心鉴权 KV 配额）。
 [[env.preview.kv_namespaces]]
 binding = "KV"
 id = "a340bc51219c4e8cb7e9608d44928015"
 
 [[env.preview.kv_namespaces]]
 binding = "AI_KV"
-id = "a340bc51219c4e8cb7e9608d44928015"
+id = "a340bc51219c4e8cb7e9608d44928015" # TODO(ARCH-04): replace with dedicated preview AI_KV namespace ID
 
 # 预览环境 R2 存储桶绑定
 [[env.preview.r2_buckets]]
@@ -233,34 +235,35 @@ bucket_name = "kk-life-backup-test"
 binding = "AI"
 
 # =============================================================================
-# 顶层绑定 (本地开发默认使用)
-# SOTA: Bindings 不可继承，每个环境需单独定义
+# 顶层绑定 (仅用于本地 wrangler --local 开发，安全隔离严禁引用生产真实资源 ID/桶名)
+# SOTA: Bindings 不可继承，每个远端环境在 [env.production] / [env.preview] 单独声明；
+#       顶层使用本地占位 ID 与独立 -dev 名称，杜绝误执行 --remote 命令直击生产资源。
 # =============================================================================
 
-# R2 存储桶 (本地开发)
+# R2 存储桶 (本地开发隔离名称)
 [[r2_buckets]]
 binding = "R2_BUCKET"
-bucket_name = "kk-life-storage"
+bucket_name = "kk-life-storage-dev"
 
 [[r2_buckets]]
 binding = "R2_BACKUP_BUCKET"
-bucket_name = "kk-life-backup"
+bucket_name = "kk-life-backup-dev"
 
-# D1 数据库 (本地开发)
+# D1 数据库 (本地开发安全占位 ID)
 [[d1_databases]]
 binding = "DB"
-database_name = "kk-life-db"
-database_id = "bfd7eb68-12c5-4a4e-ad5b-baf03abfe296"
+database_name = "kk-life-db-local"
+database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
-# KV 命名空间 (本地开发 - wrangler 自动创建本地存储)
+# KV 命名空间 (本地开发安全占位 ID - wrangler --local 自动创建本地存储)
 [[kv_namespaces]]
 binding = "KV"
-id = "2286642261a149b29d8dd755529b7f4b"
+id = "local-dev-kv-namespace-placeholder"
 
 [[kv_namespaces]]
 binding = "AI_KV"
-id = "1d3be3aed30149c0909912f8bcc45b0f"
+id = "local-dev-ai-kv-namespace-placeholder"
 
 # Workers AI 绑定 (本地开发)
 [ai]

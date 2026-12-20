@@ -117,12 +117,16 @@ export class SettingsRepository {
     let row;
     if (category !== undefined && category !== null && category !== '') {
       row = await this.db
-        .prepare('SELECT * FROM SystemSettings WHERE "key" = ? AND category = ? LIMIT 1')
+        .prepare(
+          'SELECT "key", "value", category, description, updatedAt FROM SystemSettings WHERE "key" = ? AND category = ? LIMIT 1'
+        )
         .bind(key, category)
         .first();
     } else {
       row = await this.db
-        .prepare('SELECT * FROM SystemSettings WHERE "key" = ? LIMIT 1')
+        .prepare(
+          'SELECT "key", "value", category, description, updatedAt FROM SystemSettings WHERE "key" = ? LIMIT 1'
+        )
         .bind(key)
         .first();
     }
@@ -139,7 +143,9 @@ export class SettingsRepository {
   async listByCategory(category) {
     if (!category) return [];
     const { results } = await this.db
-      .prepare('SELECT * FROM SystemSettings WHERE category = ? ORDER BY "key" ASC')
+      .prepare(
+        'SELECT "key", "value", category, description, updatedAt FROM SystemSettings WHERE category = ? ORDER BY "key" ASC'
+      )
       .bind(category)
       .all();
     if (!Array.isArray(results) || results.length === 0) {
@@ -168,7 +174,9 @@ export class SettingsRepository {
    */
   async getAllGrouped() {
     const { results } = await this.db
-      .prepare('SELECT * FROM SystemSettings ORDER BY category, "key"')
+      .prepare(
+        'SELECT "key", "value", category, description, updatedAt FROM SystemSettings ORDER BY category, "key"'
+      )
       .all();
     if (!results || results.length === 0) return null;
     const hydrated = await Promise.all(results.map((row) => this._hydrateRow(row)));

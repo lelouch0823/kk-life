@@ -18,6 +18,7 @@ import { NotFoundError, BadRequestError } from '../../errors.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
 import { publishSingleDomainEventAndPoll } from '../../_shared/domain-outbox.js';
+import { toSafeEventActor } from '../../../../services/_shared/event-payload-sanitizer.js';
 import { storeFile } from '../../../../api/utils/file-utils.js';
 import {
   CreateFolderSchema,
@@ -437,7 +438,7 @@ app.post('/:id/upload', requirePermission('files:write'), async (c) => {
           url: getFileUrl(result.storageKey),
           uploader: user.name || user.username || user.id,
         },
-        user,
+        user: toSafeEventActor(user),
       },
     },
     `file-uploaded:${result.id}`

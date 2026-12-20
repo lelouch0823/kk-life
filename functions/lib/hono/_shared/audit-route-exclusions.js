@@ -81,4 +81,61 @@ export const ignoredAuditRoutes = [
     reason:
       'non-mutating visual image search query using POST to carry multipart image payload; rate-limited and quota-guarded',
   }),
+  // Pages 文件式写路由显式策略登记（禁止未评审新增 Pages 写端点游离在审计门禁之外）
+  defineAuditRouteExclusion({
+    file: 'functions/api/gallery/[token].js',
+    method: 'POST',
+    path: '/api/gallery/:token',
+    classification: 'non_mutating_post',
+    reason: 'non-mutating public gallery password verification endpoint protected by LoginLockoutService',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/api/space/[token].js',
+    method: 'POST',
+    path: '/api/space/:token',
+    classification: 'non_mutating_post',
+    reason: 'non-mutating public space password verification endpoint protected by LoginLockoutService',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/api/turnstile/verify.js',
+    method: 'POST',
+    path: '/api/turnstile/verify',
+    classification: 'non_mutating_post',
+    reason: 'non-mutating Cloudflare Turnstile challenge verification endpoint',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/api/cron/backup.js',
+    method: 'POST',
+    path: '/api/cron/backup',
+    classification: 'system_cron_runner',
+    reason: 'machine-to-machine scheduled backup runner authenticated via CRON_SECRET and guardCronRoute',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/api/cron/outbox.js',
+    method: 'POST',
+    path: '/api/cron/outbox',
+    classification: 'system_cron_runner',
+    reason: 'machine-to-machine scheduled outbox dispatch & maintenance runner guarded by guardCronRoute',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/api/cron/reconcile.js',
+    method: 'POST',
+    path: '/api/cron/reconcile',
+    classification: 'system_cron_runner',
+    reason: 'machine-to-machine scheduled 4D inventory reconciliation runner guarded by guardCronRoute',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/api/cron/reminders.js',
+    method: 'POST',
+    path: '/api/cron/reminders',
+    classification: 'system_cron_runner',
+    reason: 'machine-to-machine scheduled deadline reminders runner guarded by guardCronRoute',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/api/cron/visual-index.js',
+    method: 'POST',
+    path: '/api/cron/visual-index',
+    classification: 'system_cron_runner',
+    reason: 'machine-to-machine scheduled visual embedding index builder guarded by guardCronRoute',
+  }),
 ];

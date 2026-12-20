@@ -3,7 +3,6 @@ import {
   describeIfRealApi,
   getBearerToken,
   apiRequest,
-  getBaseUrl,
   uniqueSeed,
   waitFor,
 } from './utils/manage-products-real-api.js';

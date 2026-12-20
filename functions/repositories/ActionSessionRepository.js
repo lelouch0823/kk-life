@@ -129,7 +129,9 @@ export class ActionSessionRepository {
     return this.db
       .prepare(
         `
-      SELECT *
+      SELECT id, user_id, action_type, entity_type, status, slots_json, preview_json,
+             expires_at, created_at, updated_at, version, lease_until,
+             idempotency_key, actor_scope_hash, effect_status
       FROM ai_action_sessions
       WHERE user_id = ?
         AND status NOT IN ('completed', 'cancelled', 'failed')
@@ -155,7 +157,9 @@ export class ActionSessionRepository {
     return this.db
       .prepare(
         `
-      SELECT *
+      SELECT id, user_id, action_type, entity_type, status, slots_json, preview_json,
+             expires_at, created_at, updated_at, version, lease_until,
+             idempotency_key, actor_scope_hash, effect_status
       FROM ai_action_sessions
       WHERE id = ?
         AND user_id = ?

@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = process.cwd();
 const MIGRATIONS_DIR = path.resolve(ROOT, 'migrations');
 const LEGACY_MIGRATIONS_DIR = path.resolve(ROOT, 'scripts/migrations');
 const INIT_SCHEMA_PATH = path.resolve(ROOT, 'scripts/init-database.sql');
+const ENTITIES_TYPES_PATH = path.resolve(ROOT, 'functions/types/entities.ts');
 
 function loadInitSchema() {
   return fs.readFileSync(INIT_SCHEMA_PATH, 'utf8');
@@ -39,6 +41,57 @@ function stripSqlComments(sql) {
     .replace(/--[^\n]*/g, '');
 }
 
+function normalizeSql(sql) {
+  return stripSqlComments(sql)
+    .replace(/\bIF\s+NOT\s+EXISTS\s+/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/\s*\(\s*/g, '(')
+    .replace(/\s*\)\s*/g, ') ')
+    .replace(/\s*;\s*/g, '; ')
+    .replace(/"/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractCheckConstraints(sql) {
+  const clean = stripSqlComments(sql);
+  const checks = [];
+  const re = /\bCHECK\s*\(/gi;
+  let match;
+  while ((match = re.exec(clean)) !== null) {
+    let depth = 1;
+    let i = match.index + match[0].length;
+    const start = i;
+    while (i < clean.length && depth > 0) {
+      if (clean[i] === "'") {
+        i++;
+        while (i < clean.length) {
+          if (clean[i] === "'" && clean[i + 1] === "'") {
+            i += 2;
+            continue;
+          }
+          if (clean[i] === "'") break;
+          i++;
+        }
+      } else if (clean[i] === '(') {
+        depth++;
+      } else if (clean[i] === ')') {
+        depth--;
+      }
+      i++;
+    }
+    const expr = normalizeSql(clean.slice(start, i - 1));
+    checks.push(expr);
+  }
+  return checks.sort();
+}
+
+function normalizeDefaultValue(val) {
+  if (val === null || val === undefined) return null;
+  return String(val).replace(/\s+/g, ' ').trim();
+}
+
 function extractSchemaSnapshot(db) {
   const rows = db
     .prepare(
@@ -55,44 +108,108 @@ function extractSchemaSnapshot(db) {
     .sort();
   const shadowPrefixes = virtualTables.map((name) => `${name}_`);
 
-  const tables = rows
-    .filter(
-      (row) =>
-        row.type === 'table' &&
-        !shadowPrefixes.some((prefix) => row.name.startsWith(prefix))
-    )
-    .map((row) => row.name)
-    .sort();
+  const tableRows = rows.filter(
+    (row) =>
+      row.type === 'table' &&
+      !shadowPrefixes.some((prefix) => row.name.startsWith(prefix))
+  );
+  const tables = tableRows.map((row) => row.name).sort();
+  const baseTables = tables.filter((name) => !virtualTables.includes(name));
+  const tableSqlByName = Object.fromEntries(tableRows.map((row) => [row.name, row.sql]));
 
   const columnsByTable = {};
-  for (const table of tables) {
-    if (virtualTables.includes(table)) continue;
+  const foreignKeysByTable = {};
+  const checksByTable = {};
+
+  for (const table of baseTables) {
     const cols = db.prepare(`PRAGMA table_info("${table}")`).all();
     columnsByTable[table] = cols.map((col) => ({
       name: col.name,
       type: String(col.type || '').toUpperCase(),
       notnull: Number(col.notnull || 0),
-      dflt_value: col.dflt_value ?? null,
+      dflt_value: normalizeDefaultValue(col.dflt_value),
       pk: Number(col.pk || 0),
     }));
+
+    const fkRows = db.prepare(`PRAGMA foreign_key_list("${table}")`).all();
+    foreignKeysByTable[table] = fkRows
+      .map((fk) => ({
+        table: fk.table,
+        from: fk.from,
+        to: fk.to,
+        on_update: String(fk.on_update || '').toUpperCase(),
+        on_delete: String(fk.on_delete || '').toUpperCase(),
+        match: String(fk.match || '').toUpperCase(),
+      }))
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+    checksByTable[table] = extractCheckConstraints(tableSqlByName[table]);
   }
 
-  const views = rows
-    .filter((row) => row.type === 'view')
-    .map((row) => row.name)
-    .sort();
+  const viewRows = rows.filter((row) => row.type === 'view');
+  const views = viewRows.map((row) => row.name).sort();
+  const viewSqlByName = Object.fromEntries(
+    viewRows.map((row) => [row.name, normalizeSql(row.sql)])
+  );
 
-  const indexes = rows
-    .filter((row) => row.type === 'index')
-    .map((row) => row.name)
-    .sort();
+  const indexRows = rows.filter((row) => row.type === 'index');
+  const indexes = indexRows.map((row) => row.name).sort();
+  const indexSqlByName = Object.fromEntries(
+    indexRows.map((row) => [row.name, normalizeSql(row.sql)])
+  );
 
-  const triggers = rows
-    .filter((row) => row.type === 'trigger')
-    .map((row) => row.name)
-    .sort();
+  const triggerRows = rows.filter((row) => row.type === 'trigger');
+  const triggers = triggerRows.map((row) => row.name).sort();
+  const triggerSqlByName = Object.fromEntries(
+    triggerRows.map((row) => [row.name, normalizeSql(row.sql)])
+  );
 
-  return { tables, virtualTables, columnsByTable, views, indexes, triggers };
+  return {
+    tables,
+    baseTables,
+    virtualTables,
+    columnsByTable,
+    foreignKeysByTable,
+    checksByTable,
+    views,
+    viewSqlByName,
+    indexes,
+    indexSqlByName,
+    triggers,
+    triggerSqlByName,
+  };
+}
+
+function parseEntitiesTypeMap() {
+  const source = fs.readFileSync(ENTITIES_TYPES_PATH, 'utf8');
+  const sf = ts.createSourceFile('entities.ts', source, ts.ScriptTarget.Latest, true);
+  const interfaces = new Map();
+  let tableRowMap = null;
+
+  for (const stmt of sf.statements) {
+    if (!ts.isInterfaceDeclaration(stmt)) continue;
+    const fields = new Map();
+    for (const member of stmt.members) {
+      if (ts.isPropertySignature(member) && member.name) {
+        const name = member.name.getText(sf).replace(/^['"]|['"]$/g, '');
+        const typeText = member.type ? member.type.getText(sf).trim() : '';
+        fields.set(name, {
+          typeText,
+          optional: Boolean(member.questionToken),
+          nullable: /\bnull\b/.test(typeText),
+        });
+      }
+    }
+    if (stmt.name.text === 'DatabaseTableRowMap') {
+      tableRowMap = new Map(
+        [...fields.entries()].map(([tableName, info]) => [tableName, info.typeText])
+      );
+    } else {
+      interfaces.set(stmt.name.text, fields);
+    }
+  }
+
+  return { interfaces, tableRowMap };
 }
 
 function buildMigratedDatabase() {
@@ -340,9 +457,10 @@ describe('init-database bootstrap consistency', () => {
 });
 
 describe('SQLite full migration replay and bootstrap parity', () => {
-  it('applies all migrations 0001..latest cleanly and matches scripts/init-database.sql across all 77 tables, views, indexes, and triggers', () => {
+  it('applies all migrations 0001..latest cleanly and matches scripts/init-database.sql across all tables, columns, FKs, CHECKs, normalized indexes/views/triggers, and seeds', () => {
     const migratedDb = buildMigratedDatabase();
     const bootstrapDb = new DatabaseSync(':memory:');
+    bootstrapDb.exec('PRAGMA foreign_keys = ON;');
     const initSql = loadInitSchema();
 
     // 验证 init-database.sql 可完整执行且支持幂等重放
@@ -352,18 +470,50 @@ describe('SQLite full migration replay and bootstrap parity', () => {
     const migrated = extractSchemaSnapshot(migratedDb);
     const bootstrapped = extractSchemaSnapshot(bootstrapDb);
 
-    expect(migrated.tables.length).toBeGreaterThanOrEqual(77);
+    expect(migrated.baseTables.length).toBeGreaterThanOrEqual(91);
     expect(bootstrapped.tables).toEqual(migrated.tables);
     expect(bootstrapped.virtualTables).toEqual(migrated.virtualTables);
     expect(bootstrapped.views).toEqual(migrated.views);
     expect(bootstrapped.indexes).toEqual(migrated.indexes);
     expect(bootstrapped.triggers).toEqual(migrated.triggers);
 
-    for (const table of migrated.tables) {
-      if (migrated.virtualTables.includes(table)) continue;
+    // 全量基表：列定义、外键约束、CHECK 约束规范化对拍
+    for (const table of migrated.baseTables) {
       expect(bootstrapped.columnsByTable[table], `Column mismatch on table "${table}"`).toEqual(
         migrated.columnsByTable[table]
       );
+      expect(
+        bootstrapped.foreignKeysByTable[table],
+        `Foreign key mismatch on table "${table}"`
+      ).toEqual(migrated.foreignKeysByTable[table]);
+      expect(
+        bootstrapped.checksByTable[table],
+        `CHECK constraint mismatch on table "${table}"`
+      ).toEqual(migrated.checksByTable[table]);
+    }
+
+    // 全量显式索引：规范化完整 SQL 对拍（含 UNIQUE、排序方向与 partial WHERE 谓词）
+    for (const idxName of migrated.indexes) {
+      expect(
+        bootstrapped.indexSqlByName[idxName],
+        `Normalized index SQL mismatch on "${idxName}"`
+      ).toEqual(migrated.indexSqlByName[idxName]);
+    }
+
+    // 全量视图：规范化完整 SQL 对拍
+    for (const viewName of migrated.views) {
+      expect(
+        bootstrapped.viewSqlByName[viewName],
+        `Normalized view SQL mismatch on "${viewName}"`
+      ).toEqual(migrated.viewSqlByName[viewName]);
+    }
+
+    // 全量触发器：规范化完整定义体对拍
+    for (const triggerName of migrated.triggers) {
+      expect(
+        bootstrapped.triggerSqlByName[triggerName],
+        `Normalized trigger SQL mismatch on "${triggerName}"`
+      ).toEqual(migrated.triggerSqlByName[triggerName]);
     }
 
     // 验证 products 表已移除历史业务字段，且 0107 已清理 4 个冗余索引
@@ -484,14 +634,110 @@ describe('SQLite full migration replay and bootstrap parity', () => {
       .get();
     expect(String(vucUniqueIdx?.sql || '')).toMatch(/CREATE\s+UNIQUE\s+INDEX/i);
 
+    // 验证 0129 领域不变量与成本分摊台账表/列/索引已同步
+    expect(migrated.tables).toContain('order_line_reservations');
+    expect(migrated.tables).toContain('purchase_order_cost_allocations');
+    expect(migrated.columnsByTable.stocktake_items.map((c) => c.name)).toContain(
+      'resolution_status'
+    );
+    expect(migrated.indexes).toContain('idx_order_line_reservations_order');
+    expect(migrated.indexes).toContain('idx_order_line_reservations_variant_held');
+    expect(migrated.indexes).toContain('idx_po_cost_allocations_po_version_pending');
+    expect(migrated.indexes).toContain('idx_po_cost_allocations_item_applied');
+
+    // 验证 0130 索引治理与 files/folders.is_deleted 防 NULL 触发器已同步
+    expect(migrated.indexes).toContain('idx_files_active_created');
+    expect(migrated.indexes).not.toContain('idx_files_is_deleted');
+    expect(migrated.indexes).not.toContain('idx_spaces_parent');
+    for (const triggerName of [
+      'trg_files_reject_null_is_deleted_insert',
+      'trg_files_reject_null_is_deleted_update',
+      'trg_folders_reject_null_is_deleted_insert',
+      'trg_folders_reject_null_is_deleted_update',
+    ]) {
+      expect(migrated.triggers).toContain(triggerName);
+      expect(bootstrapped.triggers).toContain(triggerName);
+    }
+
+    // 验证系统基础种子数据（folders / SystemSettings / 0112 标准品类树 78 条）双库一致
     const seedFolderIds = bootstrapDb
       .prepare("SELECT id FROM folders WHERE id IN ('root', 'sys_root', 'sys_products') ORDER BY id")
       .all()
       .map((row) => row.id);
     expect(seedFolderIds).toEqual(['root', 'sys_products', 'sys_root']);
 
+    const migratedSettings = migratedDb
+      .prepare('SELECT "key", "value", "category" FROM SystemSettings ORDER BY "key"')
+      .all();
+    const bootstrapSettings = bootstrapDb
+      .prepare('SELECT "key", "value", "category" FROM SystemSettings ORDER BY "key"')
+      .all();
+    expect(bootstrapSettings).toEqual(migratedSettings);
+
+    const migratedCategories = migratedDb
+      .prepare('SELECT id, name, parent_id, sort_order FROM categories ORDER BY id')
+      .all();
+    const bootstrapCategories = bootstrapDb
+      .prepare('SELECT id, name, parent_id, sort_order FROM categories ORDER BY id')
+      .all();
+    expect(migratedCategories).toHaveLength(78);
+    expect(bootstrapCategories).toEqual(migratedCategories);
+
     migratedDb.close();
     bootstrapDb.close();
+  });
+
+  it('keeps functions/types/entities.ts DatabaseTableRowMap 100% synchronized with all base tables, columns, and nullability', () => {
+    const migratedDb = buildMigratedDatabase();
+    const migrated = extractSchemaSnapshot(migratedDb);
+    const { interfaces, tableRowMap } = parseEntitiesTypeMap();
+
+    expect(tableRowMap, 'DatabaseTableRowMap interface must exist in functions/types/entities.ts').toBeTruthy();
+
+    const mappedTables = [...tableRowMap.keys()].sort();
+    expect(mappedTables).toEqual(migrated.baseTables);
+
+    const driftReport = [];
+    for (const table of migrated.baseTables) {
+      const interfaceName = tableRowMap.get(table);
+      const fields = interfaces.get(interfaceName);
+      if (!fields) {
+        driftReport.push(`Table "${table}" maps to missing interface "${interfaceName}"`);
+        continue;
+      }
+
+      const dbCols = migrated.columnsByTable[table];
+      const dbColNames = dbCols.map((c) => c.name);
+      const tsFieldNames = [...fields.keys()];
+
+      const missingInTs = dbColNames.filter((c) => !fields.has(c));
+      const extraInTs = tsFieldNames.filter((f) => !dbColNames.includes(f));
+      if (missingInTs.length > 0) {
+        driftReport.push(`${table} (${interfaceName}): missing TS columns [${missingInTs.join(', ')}]`);
+      }
+      if (extraInTs.length > 0) {
+        driftReport.push(`${table} (${interfaceName}): extra TS columns [${extraInTs.join(', ')}]`);
+      }
+
+      for (const col of dbCols) {
+        const tsField = fields.get(col.name);
+        if (!tsField) continue;
+        if (tsField.optional) {
+          driftReport.push(
+            `${table}.${col.name} (${interfaceName}): Row interface fields must not be optional (?)`
+          );
+        }
+        const dbNullable = col.notnull === 0 && col.pk === 0;
+        if (dbNullable !== tsField.nullable) {
+          driftReport.push(
+            `${table}.${col.name} (${interfaceName}): nullability drift (DB nullable=${dbNullable}, TS="${tsField.typeText}")`
+          );
+        }
+      }
+    }
+
+    migratedDb.close();
+    expect(driftReport, `entities.ts schema drift:\n${driftReport.join('\n')}`).toEqual([]);
   });
 
   it('forbids legacy .sql files under scripts/migrations/', () => {

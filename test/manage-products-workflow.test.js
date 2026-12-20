@@ -12,7 +12,6 @@ describeIfRealApi('Manage Products Real API Workflow', function () {
   vi.setConfig({ testTimeout: resolveRealApiTestTimeoutMs(300000) });
 
   let productId = '';
-  let colorDimensionId = '';
   let redValueId = '';
   let materialDimensionId = '';
   let keepVariantId = '';
@@ -102,7 +101,6 @@ describeIfRealApi('Manage Products Real API Workflow', function () {
       assert.ok(redValue?.id, 'Red value id missing');
       assert.ok(variants.length >= 2, 'expected at least 2 variants after create');
 
-      colorDimensionId = colorDimension.id;
       redValueId = redValue.id;
       keepVariantId = variants[0].id;
       removedVariantId = variants[1].id;
