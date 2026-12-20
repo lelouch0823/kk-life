@@ -9,15 +9,30 @@ const SAFE_IN_CHUNK_SIZE = 90;
 // 单次原子 batch 上限 100 条：保留 1 条 purchase_orders.updated_at + 1 条整批校验断言
 const ATOMIC_ITEM_CHUNK_SIZE = 98;
 
-function buildInsertPurchaseOrderItemStatement(db, { id, poId, item, now }) {
+export function buildInsertPurchaseOrderItemStatement(
+  db,
+  { id, poId, item, now, requireConfirmedPreOrder = false }
+) {
   const preOrderId = item.pre_order_id || null;
   const orderLineId = item.order_line_id || null;
 
   let duplicateGuardSql = '';
   const extraParams = [];
 
+  if (requireConfirmedPreOrder && preOrderId) {
+    duplicateGuardSql += `
+        AND EXISTS (
+          SELECT 1
+          FROM orders o
+          WHERE o.id = ?
+            AND o.status = 'confirmed'
+            AND o.archived_at IS NULL
+        )`;
+    extraParams.push(preOrderId);
+  }
+
   if (preOrderId && orderLineId) {
-    duplicateGuardSql = `
+    duplicateGuardSql += `
         AND NOT EXISTS (
           SELECT 1
           FROM purchase_order_items existing_poi
@@ -28,7 +43,7 @@ function buildInsertPurchaseOrderItemStatement(db, { id, poId, item, now }) {
         )`;
     extraParams.push(preOrderId, orderLineId);
   } else if (preOrderId) {
-    duplicateGuardSql = `
+    duplicateGuardSql += `
         AND NOT EXISTS (
           SELECT 1
           FROM purchase_order_items existing_poi

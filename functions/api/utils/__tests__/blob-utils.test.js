@@ -190,30 +190,62 @@ describe('Blob Utils', () => {
   });
 
   describe('uploadToBlobStorage', () => {
-    it('should put to R2 and create blob', async () => {
-      env.DB.run.mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
-      const res = await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
-      expect(res).toEqual({ storageKey: 'h1' });
-      expect(env.R2_BUCKET.put).toHaveBeenCalledWith('h1', 'stream', expect.anything());
-      expect(env.DB.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO blobs'));
+    it('claims active blob via UPDATE ... RETURNING without writing R2 on instant-upload hit', async () => {
+      env.DB.first.mockResolvedValueOnce({
+        content_hash: 'h1',
+        storage_key: 'cas/h1/existing-uuid',
+        size: 10,
+        mime_type: 'image/png',
+        ref_count: 2,
+      });
+
+      const res = await uploadToBlobStorage(env, 'h1', 'stream', 'image/png', 10);
+      expect(res).toEqual({ storageKey: 'cas/h1/existing-uuid' });
+      expect(env.R2_BUCKET.put).not.toHaveBeenCalled();
+      const claimSql = env.DB.prepare.mock.calls[0][0];
+      expect(claimSql).toContain('RETURNING');
+      expect(claimSql).toContain("gc_state != 'deleting'");
     });
 
-    it('increments ref_count when createBlob hits primary key conflict', async () => {
-      env.DB.run
-        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
-        .mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
+    it('writes immutable cas/<hash>/<uuid> key to R2 and inserts blob on miss', async () => {
+      env.DB.first.mockResolvedValueOnce(null);
+      env.DB.run.mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
 
-      await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
-      const incrementSql = env.DB.prepare.mock.calls
-        .map((call) => call[0])
-        .find((sql) => sql.includes('ref_count = ref_count + 1'));
-      expect(incrementSql).toContain('gc_eligible_at = NULL');
-      expect(incrementSql).toContain("gc_state != 'deleting'");
+      const res = await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
+      expect(res.storageKey).toMatch(/^cas\/h1\/.+$/);
+      expect(res.storageKey).not.toBe('h1');
+      expect(env.R2_BUCKET.put).toHaveBeenCalledWith(res.storageKey, 'stream', expect.anything());
+      expect(env.DB.prepare).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO blobs'));
+      expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
+    });
+
+    it('reclaims winner storageKey via RETURNING and deletes orphan freshKey when concurrent uploader wins', async () => {
+      env.DB.first
+        .mockResolvedValueOnce(null) // initial claim miss
+        .mockResolvedValueOnce({
+          content_hash: 'h1',
+          storage_key: 'cas/h1/winner-uuid',
+          size: 10,
+          mime_type: 'm',
+          ref_count: 2,
+        }); // reclaim winner after create & replace miss
+      env.DB.run
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } }) // create conflict
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } }); // replace deleting miss
+
+      const res = await uploadToBlobStorage(env, 'h1', 'stream', 'm', 10);
+      expect(res).toEqual({ storageKey: 'cas/h1/winner-uuid' });
+      const uploadedFreshKey = env.R2_BUCKET.put.mock.calls[0][0];
+      expect(uploadedFreshKey).toMatch(/^cas\/h1\/.+$/);
+      expect(uploadedFreshKey).not.toBe('cas/h1/winner-uuid');
+      expect(env.R2_BUCKET.delete).toHaveBeenCalledWith(uploadedFreshKey);
     });
 
     it('allocates an immutable physical key and replaces deleting tombstone row', async () => {
-      env.DB.first.mockResolvedValueOnce({ content_hash: 'h1', gc_state: 'deleting' });
-      env.DB.run.mockResolvedValueOnce({ success: true, meta: { changes: 1 } });
+      env.DB.first.mockResolvedValueOnce(null); // initial claim skips deleting row
+      env.DB.run
+        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } }) // create hits existing tombstone
+        .mockResolvedValueOnce({ success: true, meta: { changes: 1 } }); // replace deleting succeeds
 
       const result = await uploadToBlobStorage(env, 'h1', 'stream', 'image/png', 10);
       expect(result.storageKey).toMatch(/^cas\/h1\/.+$/);
@@ -225,18 +257,18 @@ describe('Blob Utils', () => {
       expect(env.DB.prepare).toHaveBeenCalledWith(
         expect.stringContaining("WHERE content_hash = ?\n           AND gc_state = 'deleting'")
       );
+      expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
     });
 
-    it('throws when blob cannot be created or claimed even after retry', async () => {
-      env.DB.run
-        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
-        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
-        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } })
-        .mockResolvedValueOnce({ success: true, meta: { changes: 0 } });
+    it('deletes orphan freshKey and throws when blob cannot be created or claimed even after retry', async () => {
+      env.DB.first.mockResolvedValue(null);
+      env.DB.run.mockResolvedValue({ success: true, meta: { changes: 0 } });
 
       await expect(uploadToBlobStorage(env, 'h1', 'stream', 'm', 10)).rejects.toThrow(
         'Failed to claim CAS blob reference'
       );
+      const uploadedFreshKey = env.R2_BUCKET.put.mock.calls[0][0];
+      expect(env.R2_BUCKET.delete).toHaveBeenCalledWith(uploadedFreshKey);
     });
   });
 });

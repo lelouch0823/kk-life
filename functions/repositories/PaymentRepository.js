@@ -47,8 +47,18 @@ function runGuardedPaymentInsert(run) {
   };
 }
 
+function buildOrderNetAmountSubquerySql(orderIdExpr) {
+  return `COALESCE((
+    SELECT SUM(${ORDER_LINE_NET_AMOUNT_SQL})
+    FROM order_lines ol
+    LEFT JOIN product_variants pv ON ol.variant_id = pv.id
+    WHERE ol.order_id = ${orderIdExpr}
+  ), 0)`;
+}
+
 function normalizeStoreIdsFilter(storeIds) {
-  if (!Array.isArray(storeIds)) return null;
+  if (storeIds === undefined || storeIds === null) return null;
+  if (!Array.isArray(storeIds)) return [];
   return [...new Set(storeIds.filter(Boolean))];
 }
 
@@ -174,6 +184,7 @@ export class PaymentRepository {
            LEFT JOIN payments p ON p.order_id = order_amounts.order_id
            GROUP BY order_amounts.order_id, order_amounts.total_amount
            HAVING ROUND(COALESCE(SUM(p.amount), 0) + ?, 2) <= ROUND(order_amounts.total_amount, 2)
+              AND ROUND(COALESCE(SUM(p.amount), 0), 2) >= 0
          )`
       )
       .bind(
@@ -221,7 +232,8 @@ export class PaymentRepository {
   }
 
   /**
-   * 删除付款记录（冲正手段，带删后净已付 >= 0 守卫）。
+   * 删除付款/退款记录（冲正手段，P1-7 统一强制 0 <= net_paid <= order_net_amount 双边不变量，
+   * 彻底杜绝删正额收款致净已付为负或删退款致净已付超付）。
    */
   async delete(id, orderId = null) {
     const statement = orderId
@@ -234,9 +246,13 @@ export class PaymentRepository {
              AND ROUND((
                SELECT COALESCE(SUM(p2.amount), 0) FROM payments p2
                WHERE p2.order_id = ? AND p2.id != ?
-             ), 2) >= 0`
+             ), 2) >= 0
+             AND ROUND((
+               SELECT COALESCE(SUM(p2.amount), 0) FROM payments p2
+               WHERE p2.order_id = ? AND p2.id != ?
+             ), 2) <= ROUND(${buildOrderNetAmountSubquerySql('?')}, 2)`
           )
-          .bind(id, orderId, orderId, orderId, id)
+          .bind(id, orderId, orderId, orderId, id, orderId, id, orderId)
       : this.db
           .prepare(
             `DELETE FROM payments WHERE id = ?
@@ -246,7 +262,11 @@ export class PaymentRepository {
              AND ROUND((
                SELECT COALESCE(SUM(p2.amount), 0) FROM payments p2
                WHERE p2.order_id = payments.order_id AND p2.id != payments.id
-             ), 2) >= 0`
+             ), 2) >= 0
+             AND ROUND((
+               SELECT COALESCE(SUM(p2.amount), 0) FROM payments p2
+               WHERE p2.order_id = payments.order_id AND p2.id != payments.id
+             ), 2) <= ROUND(${buildOrderNetAmountSubquerySql('payments.order_id')}, 2)`
           )
           .bind(id);
     const result = await statement.run();
@@ -254,25 +274,31 @@ export class PaymentRepository {
     if (result.meta?.changes > 0) {
       return true;
     }
-    if (!orderId) {
-      return false;
-    }
 
-    const existing = await this.db
-      .prepare('SELECT id FROM payments WHERE id = ? AND order_id = ?')
-      .bind(id, orderId)
-      .first();
+    const existing = orderId
+      ? await this.db
+          .prepare('SELECT id, order_id, amount FROM payments WHERE id = ? AND order_id = ?')
+          .bind(id, orderId)
+          .first()
+      : await this.db
+          .prepare('SELECT id, order_id, amount FROM payments WHERE id = ?')
+          .bind(id)
+          .first();
     if (!existing) {
       return false;
     }
+    const targetOrderId = orderId || existing.order_id;
     const order = await this.db
       .prepare('SELECT archived_at FROM orders WHERE id = ?')
-      .bind(orderId)
+      .bind(targetOrderId)
       .first();
     if (order?.archived_at) {
       throw new BadRequestError('订单已归档，请先恢复后再操作');
     }
-    throw new ConflictError('删除该收款将使订单净已付为负，无法执行；请先删除关联退款记录');
+    if (Number(existing.amount || 0) < 0) {
+      throw new ConflictError('删除该退款将使订单净已付超过订单净应收金额，无法执行');
+    }
+    throw new ConflictError('删除该收款将使订单净已付为负或超出订单净应收范围，无法执行；请先删除关联退款记录');
   }
 
   /**

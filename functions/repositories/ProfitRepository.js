@@ -37,8 +37,10 @@ function resolveProfitLinesLimit(limit) {
 }
 
 function normalizeStoreIdsFilter(storeIds) {
-  if (!Array.isArray(storeIds)) return null;
-  return [...new Set(storeIds.filter(Boolean))];
+  if (storeIds === undefined || storeIds === null) return null;
+  // P1-7：门店作用域类型非法时严格 Fail-Closed 返回空集，绝不静默放行全库数据
+  if (!Array.isArray(storeIds)) return [];
+  return [...new Set(storeIds.filter((id) => typeof id === 'string' && id.trim() !== ''))];
 }
 
 function weightedCostExpr(column) {
@@ -551,6 +553,15 @@ export class ProfitRepository {
 
   async findOrderLinesForProfitTrend(startTimestamp, options = {}) {
     const safeLimit = resolveProfitLinesLimit(options?.limit);
+    // P1-7：与 getProfitTrendSql 共享同一 buildOrderFilterClause，严格强制 storeIds、endTimestamp、status 过滤且非法/空作用域 Fail-Closed
+    const { empty, whereClause, params } = buildOrderFilterClause({
+      ...options,
+      startTimestamp,
+    });
+    if (empty) {
+      return attachTruncationMeta([], safeLimit, 'profit.trend.lines');
+    }
+
     const { ctes, joins } = buildDeduplicatedPoCostCtes('target_lines');
     const { results } = await query(
       this.db,
@@ -568,9 +579,7 @@ export class ProfitRepository {
           ol.unit_price
         FROM orders o
         INNER JOIN order_lines ol ON ol.order_id = o.id
-        WHERE o.archived_at IS NULL
-          AND o.status NOT IN ('void', 'rejected')
-          AND o.created_at >= ?
+        WHERE ${whereClause}
         ORDER BY o.created_at DESC, ol.id DESC
         LIMIT ? + 1
       ),
@@ -594,7 +603,7 @@ export class ProfitRepository {
       ${joins}
       ORDER BY ol.order_created_at DESC, ol.id DESC
       `,
-      [startTimestamp, safeLimit],
+      [...params, safeLimit],
       { label: 'profit.trend.lines' }
     );
     return attachTruncationMeta(results, safeLimit, 'profit.trend.lines');

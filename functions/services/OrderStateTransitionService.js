@@ -152,32 +152,64 @@ export class OrderStateTransitionService {
       };
     }
 
-    const orderLines = Array.isArray(order?.lines) && order.lines.length > 0
-      ? order.lines
-      : (await fetchOrderLinesByOrderIds(this.db, [order.id])).get(order.id) || [];
+    // P0-1：严禁盲信调用方入参 order.lines 旧快照！必须从 DB 实时重查 order_lines 与 order_line_reservations，
+    // 防止多行订单在并发 shipLine 后仍按旧 shipped_qty=0 释放全额 ordered_qty 盗扣他单预留。
+    const freshOrderLines = (await fetchOrderLinesByOrderIds(this.db, [order.id])).get(order.id) || [];
+    const orderLines =
+      freshOrderLines.length > 0
+        ? freshOrderLines
+        : Array.isArray(order?.lines) && order.lines.length > 0
+          ? order.lines
+          : [];
+    const existingReservations =
+      typeof this.demandService.queryOrderLineReservationsByOrderIds === 'function'
+        ? (await this.demandService.queryOrderLineReservationsByOrderIds([order.id])).get(order.id) || []
+        : [];
 
     const nextOrderLines = normalizeLinesForNextStatus(orderLines, statusPrepared.toStatus);
-    const demandTransitions = buildOrderDemandSyncTransitionsByLines({
-      orderId: order.id,
-      previousStatus: statusPrepared.fromStatus,
-      nextStatus: statusPrepared.toStatus,
-      previousLines: orderLines,
-      nextLines: nextOrderLines,
-      previousFallback: {
-        productId: order.productId ?? null,
-        variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
-        quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
-      },
-      nextFallback: {
-        productId: order.productId ?? null,
-        variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
-        quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
-      },
-    });
-    const { statements: demandStatements } = this.demandService.buildSyncStatements(
-      demandTransitions,
-      { timestamp }
-    );
+    let demandStatements = [];
+    if (typeof this.demandService.buildOrderLineReservationSyncStatements === 'function') {
+      const builtDemand = this.demandService.buildOrderLineReservationSyncStatements({
+        orderId: order.id,
+        previousStatus: statusPrepared.fromStatus,
+        nextStatus: statusPrepared.toStatus,
+        previousLines: orderLines,
+        nextLines: nextOrderLines,
+        existingReservations,
+        previousFallback: {
+          productId: order.productId ?? null,
+          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
+          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
+        },
+        nextFallback: {
+          productId: order.productId ?? null,
+          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
+          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
+        },
+        timestamp,
+      });
+      demandStatements = builtDemand.statements;
+    } else {
+      const demandTransitions = buildOrderDemandSyncTransitionsByLines({
+        orderId: order.id,
+        previousStatus: statusPrepared.fromStatus,
+        nextStatus: statusPrepared.toStatus,
+        previousLines: orderLines,
+        nextLines: nextOrderLines,
+        previousFallback: {
+          productId: order.productId ?? null,
+          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
+          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
+        },
+        nextFallback: {
+          productId: order.productId ?? null,
+          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
+          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
+        },
+      });
+      demandStatements = this.demandService.buildSyncStatements(demandTransitions, { timestamp })
+        .statements;
+    }
     const affectedVariantIds = collectAffectedVariantIds({
       previousLines: orderLines,
       nextLines: orderLines,
@@ -337,6 +369,10 @@ export class OrderStateTransitionService {
 
     const transitionedIds = batchPrepared.transitionedOrders.map((row) => row.id);
     const linesByOrderId = await fetchOrderLinesByOrderIds(this.db, transitionedIds);
+    const reservationsByOrderId =
+      typeof this.demandService.queryOrderLineReservationsByOrderIds === 'function'
+        ? await this.demandService.queryOrderLineReservationsByOrderIds(transitionedIds)
+        : new Map();
     const demandStatements = [];
     const affectedVariantIdsSet = new Set();
     const rawOutboxEvents = [];
@@ -346,25 +382,47 @@ export class OrderStateTransitionService {
       const fromStatus = normalizeOrderStatus(expectedStatusById.get(orderId) ?? orderRow.status);
       const orderMeta = orderInfoById.get(orderId) || orderRow;
       const orderLines = linesByOrderId.get(orderId) || [];
+      const existingReservations = reservationsByOrderId.get(orderId) || [];
 
       const nextOrderLines = normalizeLinesForNextStatus(orderLines, normalizedTarget);
-      const demandTransitions = buildOrderDemandSyncTransitionsByLines({
-        orderId,
-        previousStatus: fromStatus,
-        nextStatus: normalizedTarget,
-        previousLines: orderLines,
-        nextLines: nextOrderLines,
-        previousFallback: {
-          variantId: orderRow.variant_id ?? null,
-          quantity: orderRow.quantity ?? 0,
-        },
-        nextFallback: {
-          variantId: orderRow.variant_id ?? null,
-          quantity: orderRow.quantity ?? 0,
-        },
-      });
-      const builtDemand = this.demandService.buildSyncStatements(demandTransitions, { timestamp });
-      demandStatements.push(...builtDemand.statements);
+      if (typeof this.demandService.buildOrderLineReservationSyncStatements === 'function') {
+        const builtDemand = this.demandService.buildOrderLineReservationSyncStatements({
+          orderId,
+          previousStatus: fromStatus,
+          nextStatus: normalizedTarget,
+          previousLines: orderLines,
+          nextLines: nextOrderLines,
+          existingReservations,
+          previousFallback: {
+            variantId: orderRow.variant_id ?? null,
+            quantity: orderRow.quantity ?? 0,
+          },
+          nextFallback: {
+            variantId: orderRow.variant_id ?? null,
+            quantity: orderRow.quantity ?? 0,
+          },
+          timestamp,
+        });
+        demandStatements.push(...builtDemand.statements);
+      } else {
+        const demandTransitions = buildOrderDemandSyncTransitionsByLines({
+          orderId,
+          previousStatus: fromStatus,
+          nextStatus: normalizedTarget,
+          previousLines: orderLines,
+          nextLines: nextOrderLines,
+          previousFallback: {
+            variantId: orderRow.variant_id ?? null,
+            quantity: orderRow.quantity ?? 0,
+          },
+          nextFallback: {
+            variantId: orderRow.variant_id ?? null,
+            quantity: orderRow.quantity ?? 0,
+          },
+        });
+        const builtDemand = this.demandService.buildSyncStatements(demandTransitions, { timestamp });
+        demandStatements.push(...builtDemand.statements);
+      }
 
       const orderVariantIds = collectAffectedVariantIds({
         previousLines: orderLines,

@@ -12,18 +12,20 @@ import { InventoryService } from '../InventoryService.js';
 import { ProductProjectionRefreshService } from '../ProductProjectionRefreshService.js';
 import { VariantDemandProjectionRefreshService } from '../VariantDemandProjectionRefreshService.js';
 import {
-  buildAtomicFulfillmentShipBalanceStatement,
-  buildBalanceDeltaUpsertStatement,
-  buildVariantStockDeltaStatement,
+  buildEnsureBalanceRowFromVariantStatement,
+  buildHardAllocationLowerBoundAssertionStatement,
+  buildUnifiedFulfillmentShipStatements,
+  buildUnifiedFulfillmentUnshipStatements,
 } from '../_shared/inventory-write-statements.js';
 import {
   parsePositiveLineCommandQuantity,
+  queryActiveAllocationsQuantity,
   queryInventoryBalance,
+  queryOrderLineReservation,
 } from '../order-line-shared.js';
 
 import {
   getRemainingLineQuantity,
-  getReadyLineQuantity,
   getAllocationRemaining,
   parseReturnReason,
   normalizeLedgerNote,
@@ -51,7 +53,6 @@ import {
   buildOrderTouchStatement,
   buildOrderDeliveryStatusRecomputeStatement,
   buildShipmentLedgerStatement,
-  buildInventoryAuditStatements,
   buildOutboxStatements,
   buildCommandResult,
 } from './statement-builders.js';
@@ -60,17 +61,6 @@ const ALLOCATION_BATCH_COLLAPSE_THRESHOLD = 80;
 const SAFE_ALLOCATION_ID_CHUNK_SIZE = 90;
 
 const RESERVATION_ACTIVE_STATUS_SQL_LIST = "('confirmed', 'production', 'shipping', 'arrived')";
-
-function buildEnsureBalanceRowFromVariantStatement(db, variantId, timestamp) {
-  return db
-    .prepare(
-      `INSERT OR IGNORE INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
-       SELECT id, MAX(COALESCE(stock_quantity, 0), 0), 0, MAX(COALESCE(stock_quantity, 0), 0), ?
-       FROM product_variants
-       WHERE id = ?`
-    )
-    .bind(timestamp, variantId);
-}
 
 function buildBatchSafeAllocationReleaseStatements(
   db,
@@ -282,11 +272,9 @@ export class OrderLineFulfillmentService {
     }
 
     const inventory = await queryInventoryBalance(this.db, line.variant_id);
-    const readyQuantity = getReadyLineQuantity(line);
-    // ORD-01：活跃订单已在 DemandService 持有本单预留份额，硬分配上限以在手实物 on_hand 与在途就绪量为准，
-    // 解除现货订单 confirmed(reserved == on_hand, available == 0) 时的结构性死锁；
-    // 跨行/跨单物理防超卖由下方原子 SQL 对 variant 全部活跃 allocation 求和与 on_hand 仲裁兜底。
-    const reserveCapacity = Math.max(readyQuantity, toNonNegativeInt(inventory.on_hand));
+    // P1-3：硬分配上限严格以真实物理在手库存 on_hand 为准（缺 inventory_balances 行时已回退
+    // product_variants.stock_quantity 并在下方 batch 内幂等初始化账本），彻底消除超实物锁货死锁。
+    const reserveCapacity = toNonNegativeInt(inventory.on_hand);
     if (quantity > reserveCapacity) {
       throw new BadRequestError(`reserve quantity exceeds available stock: ${reserveCapacity}`);
     }
@@ -306,10 +294,10 @@ export class OrderLineFulfillmentService {
         `EXISTS (SELECT 1 FROM orders WHERE id = ? AND archived_at IS NULL AND status IN ${RESERVATION_ACTIVE_STATUS_SQL_LIST})`,
         [orderId]
       ),
-      // 容量仲裁下沉到 batch 内——左右式统一按 variant_id 作用域对齐：
-      // 左式统计该 variant_id 全部活跃 allocation + 本次请求，
-      // 右式取 MAX(活跃非终态订单行在途可履约就绪量之和, COALESCE(on_hand, 0))，
-      // 既防多行超额锁货，又彻底避免现货已确认单在 available=0 时自锁死锁。
+      // 若 inventory_balances 尚缺该变体行，先于硬分配容量校验前幂等按 product_variants.stock_quantity 初始化
+      buildEnsureBalanceRowFromVariantStatement(this.db, line.variant_id, timestamp),
+      // P1-3 容量仲裁严格以真实物理在手库存 on_hand 为上限：
+      // 该变体全部活跃 allocation 之和 + 本次锁定量 <= COALESCE(ib.on_hand, pv.stock_quantity, 0)
       this.db
         .prepare(
           `INSERT INTO order_line_allocations (
@@ -322,26 +310,18 @@ export class OrderLineFulfillmentService {
             SELECT COALESCE(SUM(a.allocated_qty - a.released_qty), 0)
             FROM order_line_allocations a
             WHERE a.variant_id = ? AND a.status = 'active'
-          ) + ? <= MAX(
-            COALESCE(
-              (
-                SELECT SUM(MAX(COALESCE(ol.received_qty, 0) - COALESCE(ol.shipped_qty, 0), 0))
-                FROM order_lines ol
-                JOIN orders o ON o.id = ol.order_id
-                WHERE ol.variant_id = ?
-                  AND o.archived_at IS NULL
-                  AND o.status NOT IN ('void', 'rejected', 'fulfilled', 'delivered')
-              ),
-              0
+          ) + ? <= COALESCE(
+            (
+              SELECT MAX(0, COALESCE(ib.on_hand, 0))
+              FROM inventory_balances ib
+              WHERE ib.variant_id = ?
             ),
-            COALESCE(
-              (
-                SELECT MAX(0, COALESCE(ib.on_hand, 0))
-                FROM inventory_balances ib
-                WHERE ib.variant_id = ?
-              ),
-              0
-            )
+            (
+              SELECT MAX(0, COALESCE(pv.stock_quantity, 0))
+              FROM product_variants pv
+              WHERE pv.id = ?
+            ),
+            0
           )`
         )
         .bind(
@@ -518,13 +498,13 @@ export class OrderLineFulfillmentService {
 
     const currentReserved = toNonNegativeInt(line.reserved_qty);
     const reservedConsumed = Math.min(currentReserved, quantity);
-    // ORD-01 统一预留与履约账本：
-    // 活跃态（confirmed/production/shipping/arrived）订单已在 DemandService 持有本单未发需求份额，
-    // 发货即在同 batch 单语句内原子扣减 on_hand 并同步消费本单持有 reserved，彻底根除：
-    // 1) 现货售罄单确认后 available=0 无法发货的死锁；
-    // 2) 部分发货后已发数量同时留在 reserved 导致的双计；
-    // 3) 并发发货击穿 on_hand / 盗发他单硬分配库存的超发漏洞。
-    const consumeReservedQty = Math.min(quantity, toNonNegativeInt(inventory.reserved));
+    // P0-1 B1 订单行粒度预留台账：
+    // consumeReservedQty 严格以本行在 order_line_reservations 中实际持有的 held_qty 为上限
+    // （绝不读取全局 inventory.reserved 误吞他单预留），并通过统一库存事件引擎同 batch 成对写入
+    // order_shipment(-quantity) 与 reservation_release(-consumeReservedQty)。
+    const lineReservation = await queryOrderLineReservation(this.db, lineId);
+    const lineHeldQty = toNonNegativeInt(lineReservation?.held_qty);
+    const consumeReservedQty = Math.min(quantity, lineHeldQty);
 
     const timestamp = this.now();
     const nextLineState = buildNextLineState(line, {
@@ -556,31 +536,19 @@ export class OrderLineFulfillmentService {
       }
     }
 
-    const stockDelta = buildVariantStockDeltaStatement(this.db, {
-      variantId: line.variant_id,
-      quantityDelta: -quantity,
-      timestamp,
-    });
-    const atomicBalanceStatements = buildAtomicFulfillmentShipBalanceStatement(this.db, {
+    const unifiedShipStatements = buildUnifiedFulfillmentShipStatements(this.db, {
+      orderId,
+      orderLineId: lineId,
       variantId: line.variant_id,
       shipQty: quantity,
       consumeReservedQty,
-      timestamp,
-    });
-    const inventoryAuditStatements = buildInventoryAuditStatements(this.db, this.uuid, {
-      variantId: line.variant_id,
-      orderId,
-      orderLineId: lineId,
-      eventType: 'order_shipment',
-      quantityDelta: -quantity,
-      referenceType: 'order',
-      referenceId: orderId,
+      expectedLineHeldQty: lineReservation ? lineHeldQty : null,
+      expectedLineResVersion: lineReservation ? lineReservation.version : null,
       metadata: {
-        action: 'ship',
         actorName: options.actorName || null,
-        consumeReservedQty,
       },
       timestamp,
+      uuidFn: this.uuid,
     });
 
     const outboxStatements = buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
@@ -599,10 +567,7 @@ export class OrderLineFulfillmentService {
       1 +
       1 +
       1 +
-      1 +
-      2 +
-      atomicBalanceStatements.length +
-      inventoryAuditStatements.length +
+      unifiedShipStatements.length +
       1 +
       outboxStatements.length +
       extraSlots;
@@ -621,11 +586,12 @@ export class OrderLineFulfillmentService {
         fixedStatementsCount
       ),
       // 原子防盗发其他行硬分配：当前物理在手库存扣除他行活跃 allocation 后必须 >= 本次发货量
-      buildBooleanAssertionStatement(
-        this.db,
-        `(COALESCE((SELECT on_hand FROM inventory_balances WHERE variant_id = ?), COALESCE((SELECT MAX(COALESCE(stock_quantity, 0), 0) FROM product_variants WHERE id = ?), 0)) - COALESCE((SELECT SUM(allocated_qty - released_qty) FROM order_line_allocations WHERE variant_id = ? AND order_line_id != ? AND status = 'active'), 0)) >= ?`,
-        [line.variant_id, line.variant_id, line.variant_id, lineId, quantity]
-      ),
+      buildHardAllocationLowerBoundAssertionStatement(this.db, {
+        variantId: line.variant_id,
+        deductQty: quantity,
+        excludeOrderLineId: lineId,
+        afterBalanceUpdated: false,
+      }),
       buildShipmentLedgerStatement(this.db, this.uuid, {
         orderId,
         lineId,
@@ -636,12 +602,7 @@ export class OrderLineFulfillmentService {
         note: normalizeLedgerNote(payload?.note),
         timestamp,
       }),
-      // 若 inventory_balances 尚缺该变体行，先于 product_variants 扣减前幂等补齐基线
-      buildEnsureBalanceRowFromVariantStatement(this.db, line.variant_id, timestamp),
-      stockDelta.statement,
-      buildPreviousWriteAssertionStatement(this.db),
-      ...atomicBalanceStatements,
-      ...inventoryAuditStatements,
+      ...unifiedShipStatements,
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...outboxStatements,
     ];
@@ -708,40 +669,30 @@ export class OrderLineFulfillmentService {
       shipped_qty: Math.max(currentShipped - quantity, 0),
     });
 
-    // ORD-01：对处于预留活跃态的订单撤销发货时，同步恢复 on_hand 与本单持有的 reserved，
-    // 保证 available = MAX(on_hand - reserved, 0) 严格守恒且该单未发需求继续被预留保护。
+    // P0-1 / ORD-01：对处于预留活跃态的订单撤销发货时，经由 B1 统一库存引擎同步恢复 on_hand、
+    // 本行 order_line_reservations.held_qty、inventory_balances.reserved，并成对写入
+    // order_unshipment(+quantity) 与 reservation_hold(+restoreReservedQty) 事件。
     const restoreReservedQty = ORDER_RESERVATION_ACTIVE_STATUSES.has(
       normalizeOrderStatus(line.order_status)
     )
       ? quantity
       : 0;
+    const lineReservation =
+      restoreReservedQty > 0 ? await queryOrderLineReservation(this.db, lineId) : null;
 
-    const stockDelta = buildVariantStockDeltaStatement(this.db, {
-      variantId: line.variant_id,
-      quantityDelta: quantity,
-      timestamp,
-    });
-    const balanceRestoreStatement = buildBalanceDeltaUpsertStatement(this.db, {
-      variantId: line.variant_id,
-      onHandDelta: quantity,
-      reservedDelta: restoreReservedQty,
-      timestamp,
-      variantStockAlreadyApplied: true,
-    });
-    const inventoryAuditStatements = buildInventoryAuditStatements(this.db, this.uuid, {
-      variantId: line.variant_id,
+    const unifiedUnshipStatements = buildUnifiedFulfillmentUnshipStatements(this.db, {
       orderId,
       orderLineId: lineId,
-      eventType: 'order_unshipment',
-      quantityDelta: quantity,
-      referenceType: 'order',
-      referenceId: orderId,
+      variantId: line.variant_id,
+      unshipQty: quantity,
+      restoreReservedQty,
+      expectedLineHeldQty: lineReservation ? lineReservation.held_qty : null,
+      expectedLineResVersion: lineReservation ? lineReservation.version : null,
       metadata: {
-        action: 'unship',
         actorName: options.actorName || null,
-        restoreReservedQty,
       },
       timestamp,
+      uuidFn: this.uuid,
     });
 
     // ORD-01：批内强校验订单状态仍与预读时是否属于预留活跃态一致，
@@ -769,7 +720,7 @@ export class OrderLineFulfillmentService {
                WHERE id = ?
                  AND archived_at IS NULL
                  AND status NOT IN ${RESERVATION_ACTIVE_STATUS_SQL_LIST}
-                 AND status NOT IN ('void', 'rejected', 'fulfilled')
+                 AND status NOT IN ('void', 'rejected', 'fulfilled', 'delivered')
                  AND LOWER(COALESCE(delivery_status, 'not_shipped')) NOT IN ('delivered', 'partially_returned', 'returned')
              )`,
             [orderId]
@@ -802,10 +753,7 @@ export class OrderLineFulfillmentService {
         note: normalizeLedgerNote(payload?.note),
         timestamp,
       }),
-      stockDelta.statement,
-      buildPreviousWriteAssertionStatement(this.db),
-      balanceRestoreStatement,
-      ...inventoryAuditStatements,
+      ...unifiedUnshipStatements,
       buildOrderTouchStatement(this.db, orderId, timestamp),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,
@@ -949,6 +897,15 @@ export class OrderLineFulfillmentService {
       }),
     ];
 
+    const nextOnHand = toNonNegativeInt(inventory.on_hand) + quantity;
+    const nextReserved = toNonNegativeInt(inventory.reserved);
+    const nextInventory = {
+      variant_id: line.variant_id,
+      on_hand: nextOnHand,
+      reserved: nextReserved,
+      available: Math.max(nextOnHand - nextReserved, 0),
+    };
+
     return {
       statements,
       conflictMessage: 'order was modified concurrently',
@@ -961,7 +918,7 @@ export class OrderLineFulfillmentService {
         quantity,
         nextLineState,
         returnedQtyAfter: nextReturnedQty,
-        inventory,
+        inventory: nextInventory,
       }),
     };
   }
@@ -1000,6 +957,12 @@ export class OrderLineFulfillmentService {
         `当前库存不足以冲正退货（需扣回 ${quantity} 件，现有 ${inventory.on_hand} 件）`
       );
     }
+    const activeAllocations = await queryActiveAllocationsQuantity(this.db, line.variant_id);
+    if (toNonNegativeInt(inventory.on_hand) - quantity < activeAllocations) {
+      throw new BadRequestError(
+        `当前可扣减库存不足以冲正退货（现有 ${inventory.on_hand} 件，其中 ${activeAllocations} 件已被活跃订单硬分配锁定，需扣回 ${quantity} 件）`
+      );
+    }
 
     const timestamp = this.now();
     const nextReturnedQty = Math.max(
@@ -1023,6 +986,10 @@ export class OrderLineFulfillmentService {
         orderReturnId: returnId,
       },
     });
+    const reversalStatements = Array.isArray(reversal?.statements) ? reversal.statements : [];
+    const hasAllocationLowerBoundGuard = reversalStatements.some((stmt) =>
+      String(stmt?.sql || stmt?._sql || '').includes('order_line_allocations')
+    );
 
     const statements = [
       this.db
@@ -1044,7 +1011,15 @@ export class OrderLineFulfillmentService {
       buildPreviousWriteAssertionStatement(this.db),
       buildOrderDeliveryStatusRecomputeStatement(this.db, orderId, timestamp),
       buildPreviousWriteAssertionStatement(this.db),
-      ...(reversal?.statements || []),
+      ...reversalStatements,
+      ...(hasAllocationLowerBoundGuard
+        ? []
+        : [
+            buildHardAllocationLowerBoundAssertionStatement(this.db, {
+              variantId: line.variant_id,
+              afterBalanceUpdated: true,
+            }),
+          ]),
       ...buildOutboxStatements(this.domainOutboxRepo, this.uuid, {
         order: line,
         orderId,
@@ -1058,9 +1033,18 @@ export class OrderLineFulfillmentService {
       }),
     ];
 
+    const nextOnHand = Math.max(toNonNegativeInt(inventory.on_hand) - quantity, 0);
+    const nextReserved = toNonNegativeInt(inventory.reserved);
+    const nextInventory = {
+      variant_id: line.variant_id,
+      on_hand: nextOnHand,
+      reserved: nextReserved,
+      available: Math.max(nextOnHand - nextReserved, 0),
+    };
+
     return {
       statements,
-      conflictMessage: 'order was modified concurrently',
+      conflictMessage: 'order was modified concurrently or stock fell below active allocations',
       variantId: line.variant_id,
       refreshProjections: true,
       result: buildCommandResult({
@@ -1070,7 +1054,7 @@ export class OrderLineFulfillmentService {
         quantity,
         nextLineState,
         returnedQtyAfter: nextReturnedQty,
-        inventory,
+        inventory: nextInventory,
       }),
     };
   }

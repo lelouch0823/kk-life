@@ -418,7 +418,7 @@ export async function assertSalesScopedFileIds(db, fileIds, salespersonId, { ord
             ) as linked_to_target_order
          FROM files f
          WHERE f.id IN ${inClause(idChunk)}
-           AND (f.is_deleted IS NULL OR f.is_deleted = 0)`
+           AND f.is_deleted = 0`
       )
       .bind(orderId || '', ...idChunk)
       .all();
@@ -783,10 +783,30 @@ export async function buildCompatibilityLineProgressStatements(
     ];
   }
 
-  // 3. 多行订单从取消态恢复（total_cancelled_qty > 0 → 非取消态）：全行恢复未取消并重算 display_status
+  // 3. 多行订单常规流转与取消态恢复：
+  //    P0-1：绝不可返回空数组无守卫放行！附加多行聚合进度 CAS 断言（行数 + shipped/reserved/cancelled 总量），
+  //    防止并发 shipLine/unshipLine 与多行状态强退竞态导致跨单盗扣预留。
   if (lineCount > 1) {
+    const multiLineProgressGuard = buildBooleanAssertionStatement(
+      db,
+      `(SELECT COUNT(*) FROM order_lines WHERE order_id = ?) = ?
+       AND COALESCE((SELECT SUM(shipped_qty) FROM order_lines WHERE order_id = ?), 0) = ?
+       AND COALESCE((SELECT SUM(reserved_qty) FROM order_lines WHERE order_id = ?), 0) = ?
+       AND COALESCE((SELECT SUM(cancelled_qty) FROM order_lines WHERE order_id = ?), 0) = ?`,
+      [
+        orderId,
+        lineCount,
+        orderId,
+        toNonNegativeInt(existingLine?.total_shipped_qty),
+        orderId,
+        toNonNegativeInt(existingLine?.total_reserved_qty),
+        orderId,
+        toNonNegativeInt(existingLine?.total_cancelled_qty),
+      ]
+    );
     if (toNonNegativeInt(existingLine?.total_cancelled_qty) > 0) {
       return [
+        multiLineProgressGuard,
         db
           .prepare(
             `UPDATE order_lines
@@ -807,7 +827,7 @@ export async function buildCompatibilityLineProgressStatements(
           .bind(timestamp, orderId),
       ];
     }
-    return [];
+    return [multiLineProgressGuard];
   }
 
   // 4. 单行订单常规流转（不伪造 received_qty，不覆写缺省 ordered_qty）

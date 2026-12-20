@@ -188,11 +188,92 @@ export async function queryInventoryBalance(db, variantId) {
     .bind(variantId)
     .first();
 
+  if (balance) {
+    const onHand = toNonNegativeInt(balance.on_hand);
+    const reserved = toNonNegativeInt(balance.reserved);
+    return {
+      variant_id: variantId,
+      on_hand: onHand,
+      reserved,
+      available:
+        balance.available !== undefined && balance.available !== null
+          ? toNonNegativeInt(balance.available)
+          : Math.max(onHand - reserved, 0),
+    };
+  }
+
+  // P1-3：inventory_balances 缺行时回退读取 product_variants.stock_quantity，避免将有货变体误判为 0 库存
+  let fallbackOnHand = 0;
+  try {
+    const variantRow = await db
+      .prepare('SELECT stock_quantity FROM product_variants WHERE id = ?')
+      .bind(variantId)
+      .first();
+    fallbackOnHand = toNonNegativeInt(variantRow?.stock_quantity);
+  } catch {
+    fallbackOnHand = 0;
+  }
+
   return {
     variant_id: variantId,
-    on_hand: toNonNegativeInt(balance?.on_hand),
-    reserved: toNonNegativeInt(balance?.reserved),
-    available: toNonNegativeInt(balance?.available),
+    on_hand: fallbackOnHand,
+    reserved: 0,
+    available: fallbackOnHand,
+  };
+}
+
+/**
+ * 查询变体当前所有活跃硬分配总量（P1-3 全局物理扣减下界前置校验）。
+ */
+export async function queryActiveAllocationsQuantity(db, variantId, { excludeLineId = null } = {}) {
+  if (!variantId || typeof db?.prepare !== 'function') return 0;
+  try {
+    const stmt = excludeLineId
+      ? db
+          .prepare(
+            `SELECT COALESCE(SUM(allocated_qty - released_qty), 0) AS allocated_qty
+             FROM order_line_allocations
+             WHERE variant_id = ?
+               AND order_line_id != ?
+               AND status = 'active'`
+          )
+          .bind(variantId, excludeLineId)
+      : db
+          .prepare(
+            `SELECT COALESCE(SUM(allocated_qty - released_qty), 0) AS allocated_qty
+             FROM order_line_allocations
+             WHERE variant_id = ?
+               AND status = 'active'`
+          )
+          .bind(variantId);
+    const row = await stmt.first();
+    return toNonNegativeInt(row?.allocated_qty);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * 查询订单行在 order_line_reservations 台账中的权威预留记录（P0-1）。
+ */
+export async function queryOrderLineReservation(db, orderLineId) {
+  if (!orderLineId || typeof db?.prepare !== 'function') return null;
+  const row = await db
+    .prepare(
+      `SELECT order_line_id, order_id, variant_id, held_qty, version, updated_at
+       FROM order_line_reservations
+       WHERE order_line_id = ?`
+    )
+    .bind(orderLineId)
+    .first();
+  if (!row) return null;
+  return {
+    order_line_id: row.order_line_id,
+    order_id: row.order_id,
+    variant_id: row.variant_id,
+    held_qty: toNonNegativeInt(row.held_qty),
+    version: toNonNegativeInt(row.version),
+    updated_at: Number(row.updated_at) || 0,
   };
 }
 

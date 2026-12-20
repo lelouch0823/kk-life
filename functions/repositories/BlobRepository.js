@@ -73,6 +73,33 @@ export class BlobRepository {
   }
 
   /**
+   * 原子认领活跃（非 deleting）blob 并通过 RETURNING 同步返回真实活跃物理键与元数据。
+   * 单条 SQL 同时完成状态校验、ref_count + 1 与 storage_key 读取，
+   * 彻底根除 `findByHash -> incrementRefCount` 两步读后改导致的 ABA 物理键错绑。
+   *
+   * @param {string} hash - SHA-256 哈希
+   * @returns {Promise<{ content_hash: string, storage_key: string, size: number, mime_type: string, ref_count: number }|null>}
+   */
+  async claimActiveBlobReturning(hash) {
+    if (!hash) return null;
+    const row = await this.db
+      .prepare(
+        `UPDATE blobs
+         SET ref_count = ref_count + 1,
+             gc_eligible_at = NULL,
+             gc_state = 'active',
+             gc_lease_until = NULL,
+             gc_token = NULL
+         WHERE content_hash = ?
+           AND gc_state != 'deleting'
+         RETURNING content_hash, COALESCE(storage_key, content_hash) AS storage_key, size, mime_type, ref_count`
+      )
+      .bind(hash)
+      .first();
+    return row || null;
+  }
+
+  /**
    * 增加 blob 引用计数并恢复活跃状态（仅允许 gc_state != 'deleting' 的行）。
    * 若返回 false，可能因行已删除或正处于 deleting 墓碑锁，调用方不得秒传复用旧物理键。
    *

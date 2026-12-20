@@ -12,6 +12,7 @@ import { queryOrderLineCandidates, resolveOrderLineId } from './order-line-share
 import {
   buildBalanceDeltaUpsertStatement,
   buildChangesAssertionStatement,
+  buildHardAllocationLowerBoundAssertionStatement,
   buildVariantStockDeltaStatement,
   normalizeInventoryWriteError,
 } from './_shared/inventory-write-statements.js';
@@ -120,6 +121,17 @@ export class InventoryService {
           timestamp,
           variantStockAlreadyApplied: true,
         }),
+        // P1-3 全局硬分配下界不变量：所有非发货类物理扣减必须保证扣减后 on_hand >= SUM(active order_line_allocations)
+        ...(mutation.quantityDelta < 0 &&
+        mutation.type !== 'order_shipment' &&
+        payload.skipHardAllocationGuard !== true
+          ? [
+              buildHardAllocationLowerBoundAssertionStatement(this.db, {
+                variantId: mutation.variantId,
+                afterBalanceUpdated: true,
+              }),
+            ]
+          : []),
         this.db
           .prepare(
             `INSERT INTO inventory_ledger (id, variant_id, event_type, quantity_delta, reference_type, reference_id, occurred_at, metadata, created_at)

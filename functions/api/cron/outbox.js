@@ -486,11 +486,102 @@ async function processOutboxJob({
   }
 }
 
+export const RETENTION_LEASE_SCOPE = 'outbox:retention';
+export const BLOB_GC_LEASE_SCOPE = 'outbox:blob_gc';
+const DEFAULT_RETENTION_MIN_INTERVAL_MS = 5 * 60 * 1000;
+const DEFAULT_BLOB_GC_MIN_INTERVAL_MS = 60 * 1000;
+
+/**
+ * P1-10：独立于 Outbox 事件投递的后台维护任务（Retention 9 表清理 & 延迟 Blob R2 GC），
+ * 各自持有独立 `OutboxRuntimeStateRepository` 租约 scope，绝不与高频 Outbox 投递争抢 `default` 租约。
+ */
+export async function runOutboxMaintenance({
+  env,
+  nowTs = Date.now(),
+  workerId = null,
+  retentionMinIntervalMs = DEFAULT_RETENTION_MIN_INTERVAL_MS,
+  blobGcMinIntervalMs = DEFAULT_BLOB_GC_MIN_INTERVAL_MS,
+  force = false,
+} = {}) {
+  const runtimeStateRepo = new OutboxRuntimeStateRepository(env.DB);
+  const baseWorkerPrefix = workerId ? String(workerId) : `maintenance:${nowTs}`;
+  let retention = null;
+  let blobGc = null;
+
+  let retentionLease = null;
+  try {
+    retentionLease = await runtimeStateRepo.tryAcquire({
+      scope: RETENTION_LEASE_SCOPE,
+      workerId: `${baseWorkerPrefix}:retention:${crypto.randomUUID()}`,
+      nowTs,
+      leaseMs: 120_000,
+      minRunIntervalMs: retentionMinIntervalMs,
+      force,
+    });
+  } catch (acquireErr) {
+    console.error('[OutboxRetention] Lease acquire failed:', acquireErr?.message || acquireErr);
+  }
+  if (retentionLease) {
+    try {
+      retention = await runOutboxRetentionCleanup(env.DB, nowTs, env);
+    } catch (cleanupError) {
+      console.error('[OutboxRetention] Cleanup failed:', cleanupError?.message || cleanupError);
+    } finally {
+      try {
+        await runtimeStateRepo.finishLease({
+          scope: retentionLease.scope || RETENTION_LEASE_SCOPE,
+          leaseToken: retentionLease.leaseToken,
+          nowTs: Date.now(),
+        });
+      } catch (releaseErr) {
+        console.error('[OutboxRetention] finishLease failed:', releaseErr?.message || releaseErr);
+      }
+    }
+  }
+
+  let blobGcLease = null;
+  if (env?.R2_BUCKET) {
+    try {
+      blobGcLease = await runtimeStateRepo.tryAcquire({
+        scope: BLOB_GC_LEASE_SCOPE,
+        workerId: `${baseWorkerPrefix}:blob_gc:${crypto.randomUUID()}`,
+        nowTs,
+        leaseMs: 120_000,
+        minRunIntervalMs: blobGcMinIntervalMs,
+        force,
+      });
+    } catch (acquireErr) {
+      console.error('[BlobGC] Lease acquire failed:', acquireErr?.message || acquireErr);
+    }
+    if (blobGcLease) {
+      try {
+        blobGc = await runDelayedBlobGc(env.DB, env, nowTs);
+      } catch (gcError) {
+        console.error('[BlobGC] Cleanup failed:', gcError?.message || gcError);
+      } finally {
+        try {
+          await runtimeStateRepo.finishLease({
+            scope: blobGcLease.scope || BLOB_GC_LEASE_SCOPE,
+            leaseToken: blobGcLease.leaseToken,
+            nowTs: Date.now(),
+          });
+        } catch (releaseErr) {
+          console.error('[BlobGC] finishLease failed:', releaseErr?.message || releaseErr);
+        }
+      }
+    }
+  }
+
+  return { retention, blobGc };
+}
+
 export async function runOutboxPoller({
   env,
   requestUrl,
   workerId = null,
   mode = undefined,
+  dispatchOnly = false,
+  scope = undefined,
   nowTs = undefined,
   now = undefined,
   jobConcurrency = undefined,
@@ -534,6 +625,7 @@ export async function runOutboxPoller({
   const activeConsumers = resolveActiveConsumerEntries();
 
   const lease = await runtimeStateRepo.tryAcquire({
+    ...(scope ? { scope } : {}),
     workerId: resolvedWorkerId,
     nowTs: startTs,
     force: resolvedForce,
@@ -661,10 +753,10 @@ export async function runOutboxPoller({
 
     const finishTs = getNow();
 
-    // 保留期清理与 CAS 延迟 GC 仅在 Cron 路径执行，彻底移出写请求热路径
+    // P1-10：保留期清理与 CAS 延迟 GC 彻底移出写请求热路径与 dispatchOnly 轻量投递（如 reminders 唤醒）
     let retention = null;
     let blobGc = null;
-    if (!isRequestPathRun) {
+    if (!isRequestPathRun && !dispatchOnly) {
       try {
         retention = await runOutboxRetentionCleanup(env.DB, finishTs, env);
       } catch (cleanupError) {
@@ -718,12 +810,44 @@ export async function onRequest(context) {
     // runOutboxPoller 内部已持有共享的 default 租约（与请求路径热唤醒互斥），此处不重复加第二道锁
     useLease: false,
     handler: async ({ env, request }) => {
-      const result = await runOutboxPoller({
-        env,
-        requestUrl: request.url,
-        mode: 'cron',
-      });
-      return success(result, 'Outbox poller completed');
+      let phase = 'all';
+      try {
+        const rawPhase = String(new URL(request.url).searchParams.get('phase') || '').toLowerCase();
+        if (rawPhase === 'dispatch' || rawPhase === 'maintenance') {
+          phase = rawPhase;
+        }
+      } catch {
+        // 忽略非法 URL
+      }
+
+      // P1-10：Outbox 事件投递（dispatchOnly）与 Retention / R2 Blob GC（独立租约维护）解耦执行，
+      // 防止慢 R2 删除或 9 表保留清理拖慢/饿死事件投递主租约
+      const dispatchResult =
+        phase === 'maintenance'
+          ? { claimed: 0, published: 0, failed: 0, rounds: 0, skipped: true }
+          : await runOutboxPoller({
+              env,
+              requestUrl: request.url,
+              mode: 'cron',
+              dispatchOnly: true,
+            });
+
+      const maintenanceResult =
+        phase === 'dispatch'
+          ? { retention: null, blobGc: null }
+          : await runOutboxMaintenance({
+              env,
+              nowTs: Date.now(),
+            });
+
+      return success(
+        {
+          ...dispatchResult,
+          ...(maintenanceResult.retention ? { retention: maintenanceResult.retention } : {}),
+          ...(maintenanceResult.blobGc ? { blobGc: maintenanceResult.blobGc } : {}),
+        },
+        'Outbox poller completed'
+      );
     },
   });
 }

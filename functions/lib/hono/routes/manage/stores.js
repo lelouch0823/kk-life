@@ -319,6 +319,7 @@ app.post(
     const scope = getScope(c);
     const actor = c.get('user');
 
+    let mapBatchError = null;
     return runIdempotentCommand(c, {
       commandType: 'store_inventory_adjust',
       scopeKey: `${getCommandScopeKey(c, 'store_inventory_adjust')}:${id}`,
@@ -333,14 +334,21 @@ app.post(
       inFlightMessage: '门店库存调整正在处理中，请稍后重试',
       requireIdempotencyKey: true,
       deleteReservationOnFailure: true,
-      execute: async ({ reservation }) => {
+      prepareAtomicBatch: async ({ reservation }) => {
         const service = new StoreInventoryService(c.env.DB);
-        const updated = await service.adjustStoreInventory(id, body.variantId, body, {
+        const prepared = await service.prepareAdjustStoreInventoryBatch(id, body.variantId, body, {
           scope,
           actor,
           referenceId: reservation?.record?.command_id || null,
         });
-        return { success: true, data: updated };
+        mapBatchError = prepared.mapError;
+        return {
+          statements: prepared.statements,
+          responseBody: { success: true, data: prepared.data },
+        };
+      },
+      mapDomainError: (error) => {
+        throw typeof mapBatchError === 'function' ? mapBatchError(error) : error;
       },
       onSuccess: async (responseBody) => {
         const updated = responseBody?.data || {};

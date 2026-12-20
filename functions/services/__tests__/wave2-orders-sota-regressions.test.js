@@ -27,6 +27,10 @@ const INIT_SQL = fs.readFileSync(
   path.resolve(process.cwd(), 'scripts/init-database.sql'),
   'utf8'
 );
+const MIGRATION_0129_SQL = fs.readFileSync(
+  path.resolve(process.cwd(), 'migrations/0129_domain_invariants_and_ledgers.sql'),
+  'utf8'
+);
 
 /**
  * 真实 `node:sqlite` D1 事务适配器：
@@ -36,6 +40,7 @@ function createRealD1() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = OFF;');
   sqlite.exec(INIT_SQL);
+  sqlite.exec(MIGRATION_0129_SQL);
 
   const db = {
     sqlite,

@@ -1,8 +1,13 @@
 import { buildSetClause } from '../api/utils/sql.js';
 import { hasChanges } from '../api/utils/result.js';
+import { ConflictError } from '../lib/hono/errors.js';
+import { buildBooleanAssertionStatement } from '../lib/db/assertions.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
+import { isPreviousWriteAssertionError } from '../lib/db/errors.js';
 // Read-model shaping is delegated to ./purchase-order-read-model.js.
 // Snapshot normalization is delegated to ./purchase-order-snapshot.js.
 // Snapshot hydration is delegated to ./purchase-order-item-snapshots.js.
+import { hydratePurchaseItemSnapshots } from './purchase-order-item-snapshots.js';
 import {
   findActiveBindingsByPreOrderIds,
   getLastPurchasePricesByVariant,
@@ -21,6 +26,7 @@ import {
 } from './purchase-order-queries.js';
 import {
   addPurchaseOrderItems,
+  buildInsertPurchaseOrderItemStatement,
   removePurchaseOrderItem,
   updatePurchaseOrderItem,
 } from './purchase-order-item-mutations.js';
@@ -106,6 +112,125 @@ export class PurchaseOrderRepository {
     }
 
     throw new Error('failed to create purchase order');
+  }
+
+  /**
+   * P1-6：单 batch 原子创建采购单头 + 明细 + 批内断言关联预订单仍为 confirmed 且未归档。
+   * 单批 <= 98 明细时零草稿残留；超 98 明细时回退分块写入并带批内订单状态守卫。
+   */
+  async createWithItemsAtomic(data = {}, items = [], { requiredConfirmedOrderIds = [] } = {}) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return this.create(data);
+    }
+
+    const uniqueConfirmedIds = [...new Set((requiredConfirmedOrderIds || []).filter(Boolean))];
+    const hydratedItems = await hydratePurchaseItemSnapshots({ db: this.db, items });
+    for (const item of hydratedItems) {
+      if (!item.product_id) throw new Error('product_id is required');
+      if (!item.variant_id) throw new Error('variant_id is required');
+    }
+
+    const now = Date.now();
+    // 1 条头 INSERT + N 条明细 INSERT + 1 条整批联合断言 <= 100
+    if (hydratedItems.length <= 98 && typeof this.db?.batch === 'function') {
+      const poId = crypto.randomUUID();
+      const itemIds = hydratedItems.map(() => crypto.randomUUID());
+
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const poNo = await this.generatePoNo();
+        const headerStatement = this.db
+          .prepare(
+            `
+              INSERT INTO purchase_orders (id, po_no, status, estimated_shipping_cost, estimated_tariff_cost, currency, allocation_method, remark, created_at, updated_at)
+              VALUES (?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)
+            `
+          )
+          .bind(
+            poId,
+            poNo,
+            data.estimated_shipping_cost || 0,
+            data.estimated_tariff_cost || 0,
+            data.currency || 'CNY',
+            data.allocation_method || 'by_quantity',
+            data.remark || null,
+            now,
+            now
+          );
+
+        const itemStatements = hydratedItems.map((item, idx) =>
+          buildInsertPurchaseOrderItemStatement(this.db, {
+            id: itemIds[idx],
+            poId,
+            item,
+            now,
+            requireConfirmedPreOrder: uniqueConfirmedIds.length > 0,
+          })
+        );
+
+        const assertionParts = [
+          `(SELECT COUNT(*) FROM purchase_order_items WHERE po_id = ? AND id IN (SELECT value FROM json_each(?))) = ?`,
+        ];
+        const assertionParams = [poId, JSON.stringify(itemIds), itemIds.length];
+        if (uniqueConfirmedIds.length > 0) {
+          assertionParts.push(
+            `(SELECT COUNT(*) FROM orders WHERE id IN (SELECT value FROM json_each(?)) AND status = 'confirmed' AND archived_at IS NULL) = ?`
+          );
+          assertionParams.push(JSON.stringify(uniqueConfirmedIds), uniqueConfirmedIds.length);
+        }
+
+        const assertionStatement = buildBooleanAssertionStatement(
+          this.db,
+          assertionParts.join(' AND '),
+          assertionParams
+        );
+
+        try {
+          await executeAtomicBatch(this.db, [
+            headerStatement,
+            ...itemStatements,
+            assertionStatement,
+          ]);
+          return { id: poId, po_no: poNo, status: 'draft', created_at: now };
+        } catch (error) {
+          if (isPurchaseOrderNoConflictError(error) && attempt < 4) {
+            continue;
+          }
+          if (isPreviousWriteAssertionError(error)) {
+            throw new ConflictError(
+              '关联预订单状态已变化、已归档或已绑定其他采购单，请刷新后重试'
+            );
+          }
+          throw error;
+        }
+      }
+      throw new Error('failed to create purchase order');
+    }
+
+    // 超 98 明细回退：先建草稿头 + 分块加明细（带 confirmed 守卫）+ 失败清理草稿
+    const po = await this.create(data);
+    try {
+      await this.addItems(po.id, hydratedItems);
+      if (uniqueConfirmedIds.length > 0 && typeof this.db?.batch === 'function') {
+        await executeAtomicBatch(this.db, [
+          buildBooleanAssertionStatement(
+            this.db,
+            `(SELECT COUNT(*) FROM orders WHERE id IN (SELECT value FROM json_each(?)) AND status = 'confirmed' AND archived_at IS NULL) = ?`,
+            [JSON.stringify(uniqueConfirmedIds), uniqueConfirmedIds.length]
+          ),
+        ]);
+      }
+      return po;
+    } catch (error) {
+      try {
+        await this.deleteIfEmptyDraft(po.id);
+      } catch (cleanupError) {
+        console.error('Purchase-order draft cleanup failed:', cleanupError);
+      }
+      if (isPreviousWriteAssertionError(error)) {
+        throw new ConflictError('关联预订单状态已变化或已归档，请刷新后重试');
+      }
+      throw error;
+    }
   }
 
   async deleteIfEmptyDraft(id) {

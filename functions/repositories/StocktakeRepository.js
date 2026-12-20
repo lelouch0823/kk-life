@@ -393,10 +393,10 @@ export class StocktakeRepository {
         p.name AS product_name,
         pv.options_values
       FROM stocktake_items si
-      JOIN product_variants pv ON pv.id = si.variant_id
-      JOIN products p ON p.id = pv.product_id
+      LEFT JOIN product_variants pv ON pv.id = si.variant_id
+      LEFT JOIN products p ON p.id = pv.product_id
       WHERE si.stocktake_id = ?
-      ORDER BY p.name ASC, pv.sku ASC
+      ORDER BY COALESCE(p.name, '') ASC, COALESCE(pv.sku, si.variant_id) ASC
       LIMIT ${MAX_STOCKTAKE_ITEMS_LIMIT}
     `
       )
@@ -413,14 +413,16 @@ export class StocktakeRepository {
       items: items.map((item) => ({
         id: item.id,
         variantId: item.variant_id,
-        sku: item.sku,
-        productName: item.product_name,
-        optionsValues: item.options_values,
+        sku: item.sku ?? null,
+        productName: item.product_name ?? null,
+        optionsValues: item.options_values ?? null,
         systemQty: item.system_qty,
         actualQty: item.actual_qty,
         difference: item.difference,
         countedAt: item.counted_at ?? null,
         adjustedAt: item.adjusted_at ?? null,
+        resolutionStatus:
+          item.resolution_status || (item.adjusted_at != null ? 'adjusted' : 'pending'),
         notes: item.notes,
       })),
     };
@@ -708,9 +710,21 @@ export class StocktakeRepository {
   buildMarkItemAdjustedStatement({ itemId, adjustedAt, systemQty, difference }) {
     return this.db
       .prepare(
-        'UPDATE stocktake_items SET adjusted_at = ?, system_qty = ?, difference = ? WHERE id = ? AND adjusted_at IS NULL'
+        "UPDATE stocktake_items SET adjusted_at = ?, system_qty = ?, difference = ?, resolution_status = 'adjusted' WHERE id = ? AND adjusted_at IS NULL"
       )
       .bind(adjustedAt, systemQty, difference, itemId);
+  }
+
+  /**
+   * P2-1：将硬删除缺失变体的盘点明细标记为可审计终态 `skipped_missing_variant`，
+   * 避免回退 baselineOnHand = 0 或写入不存在的 product_variants 行卡死整张盘点单。
+   */
+  buildMarkItemSkippedMissingVariantStatement({ itemId, adjustedAt }) {
+    return this.db
+      .prepare(
+        "UPDATE stocktake_items SET adjusted_at = ?, difference = 0, resolution_status = 'skipped_missing_variant' WHERE id = ? AND adjusted_at IS NULL"
+      )
+      .bind(adjustedAt, itemId);
   }
 
   /**

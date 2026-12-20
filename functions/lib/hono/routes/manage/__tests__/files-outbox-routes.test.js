@@ -14,8 +14,7 @@ const mocks = vi.hoisted(() => ({
   fileCheckNameConflict: vi.fn(),
   fileFindConflictingNames: vi.fn(),
   folderFindById: vi.fn(),
-  getBlobByHash: vi.fn(),
-  incrementRefCount: vi.fn(),
+  claimActiveBlobReturning: vi.fn(),
   decrementRefCount: vi.fn(),
   scheduleAuditEvent: vi.fn(),
   publishSingleDomainEventAndPoll: vi.fn(async () => []),
@@ -52,14 +51,13 @@ vi.mock('../../../../../repositories/FolderRepository.js', () => ({
 }));
 
 vi.mock('../../../../../api/utils/blob-utils.js', () => ({
-  getBlobByHash: mocks.getBlobByHash,
-  incrementRefCount: mocks.incrementRefCount,
+  claimActiveBlobReturning: mocks.claimActiveBlobReturning,
   decrementRefCount: mocks.decrementRefCount,
 }));
 
 vi.mock('../../../middleware/auth.js', () => ({
   requirePermission: () => async (c, next) => {
-    c.set('user', { id: 'admin-1', name: 'Admin' });
+    c.set('user', { id: 'admin-1', name: 'Admin', role: 'admin', permissions: ['admin:full'] });
     await next();
   },
 }));
@@ -124,13 +122,13 @@ describe('manage files outbox routes', () => {
     });
     mocks.fileFindByNameInFolder.mockResolvedValue(null);
     mocks.fileCreate.mockResolvedValue({ id: 'new-file-1' });
-    mocks.getBlobByHash.mockResolvedValue({
+    mocks.claimActiveBlobReturning.mockResolvedValue({
       content_hash: 'hash-hero',
+      storage_key: 'cas/hash-hero/active-uuid',
       size: 1024,
       mime_type: 'image/jpeg',
-      ref_count: 1,
+      ref_count: 2,
     });
-    mocks.incrementRefCount.mockResolvedValue(true);
     mocks.decrementRefCount.mockResolvedValue(false);
     mocks.folderFindById.mockResolvedValue({
       id: 'folder-target',
@@ -272,7 +270,7 @@ describe('manage files outbox routes', () => {
       { waitUntil: vi.fn() }
     );
     expect(missingRes.status).toBe(404);
-    expect(mocks.incrementRefCount).not.toHaveBeenCalled();
+    expect(mocks.claimActiveBlobReturning).not.toHaveBeenCalled();
     expect(mocks.fileCreate).not.toHaveBeenCalled();
 
     mocks.folderFindById.mockResolvedValueOnce({
@@ -295,8 +293,46 @@ describe('manage files outbox routes', () => {
       { waitUntil: vi.fn() }
     );
     expect(trashedRes.status).toBe(404);
-    expect(mocks.incrementRefCount).not.toHaveBeenCalled();
+    expect(mocks.claimActiveBlobReturning).not.toHaveBeenCalled();
     expect(mocks.fileCreate).not.toHaveBeenCalled();
+  });
+
+  it('claims active blob atomically via RETURNING and emits only safe { id, name } actor in file_uploaded', async () => {
+    const app = createApp();
+    const env = { DB: {} };
+
+    const res = await app.request(
+      'http://localhost/api/manage/files/instant-upload',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          original_hash: 'orig-hash-1',
+          folderId: 'folder-target',
+          name: 'hero.jpg',
+        }),
+      },
+      env,
+      { waitUntil: vi.fn() }
+    );
+
+    expect(res.status).toBe(200);
+    expect(mocks.claimActiveBlobReturning).toHaveBeenCalledWith(env, 'hash-hero');
+    expect(mocks.fileCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storageKey: 'cas/hash-hero/active-uuid',
+      })
+    );
+    expect(mocks.publishSingleDomainEventAndPoll).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        event_type: 'file_uploaded',
+        payload: expect.objectContaining({
+          user: { id: 'admin-1', name: 'Admin' },
+        }),
+      }),
+      expect.any(String)
+    );
   });
 
   it('compensates blob ref_count via decrementRefCount when instant-upload fails during fileRepo.create', async () => {
@@ -320,7 +356,7 @@ describe('manage files outbox routes', () => {
     );
 
     expect(res.status).toBe(500);
-    expect(mocks.incrementRefCount).toHaveBeenCalledWith(env, 'hash-hero');
+    expect(mocks.claimActiveBlobReturning).toHaveBeenCalledWith(env, 'hash-hero');
     expect(mocks.decrementRefCount).toHaveBeenCalledTimes(1);
     expect(mocks.decrementRefCount).toHaveBeenCalledWith(env, 'hash-hero');
   });

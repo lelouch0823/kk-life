@@ -24,14 +24,15 @@ import {
   buildPreviousWriteAssertionStatement,
   buildPurchaseOrderItemCancelledQtyStatement,
   buildFinalizeCommandStatements,
-  cleanupReservedCommand,
   isPreviousWriteAssertionError,
   queryCompatibilityProcurementAggregate,
+  queryOrderLineNetProcuredQty,
   replayReservedCommand,
   resolveReservationOwnership,
   requirePurchaseOrder,
   requirePurchaseOrderItemForPo,
   requireOrderLine,
+  safeCleanupReservedCommand,
 } from './order-procurement-shared.js';
 import { projectOrderLineStatus } from './OrderStatusProjectionService.js';
 
@@ -179,17 +180,21 @@ export class PurchaseOrderShortageClosureService {
     const cleanupReservation = async () => {
       if (cleanedUpReservation) return;
       cleanedUpReservation = true;
-      await cleanupReservedCommand({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        db: this.db,
-        ownsReservation,
-        commandId: commandReservation.record?.command_id,
-      });
+      await safeCleanupReservedCommand(
+        {
+          commandIdempotencyRepo: this.commandIdempotencyRepo,
+          db: this.db,
+          ownsReservation,
+          commandId: commandReservation.record?.command_id,
+        },
+        'ShortageClosure'
+      );
     };
 
     const statements = [];
     const orderStatements = [];
     const orderLineTransitions = new Map();
+    const orderLineOverridesByLineId = new Map();
     const orderAggregateTransitions = new Map();
     const orderProjectableCache = new Map();
     const closingQtyByItemId = new Map();
@@ -283,11 +288,28 @@ export class PurchaseOrderShortageClosureService {
 
             const existingLineTransition = orderLineTransitions.get(compatibilityOrderLine.id);
             const currentLineState = existingLineTransition?.next || compatibilityOrderLine;
+            let lineOverrides = orderLineOverridesByLineId.get(compatibilityOrderLine.id);
+            if (!lineOverrides) {
+              lineOverrides = new Map();
+              orderLineOverridesByLineId.set(compatibilityOrderLine.id, lineOverrides);
+            }
+            lineOverrides.set(purchaseOrderItemId, {
+              quantity: toNonNegativeInt(poItem.quantity),
+              cancelled_qty: nextCancelledQty,
+              received_qty: toNonNegativeInt(poItem.received_qty),
+            });
+
+            // P1-4：从关联有效未取消 PO 明细精确聚合关闭后的净承诺量，彻底告别在虚增 procured_qty 上盲减
+            const deterministicProcuredQty = await queryOrderLineNetProcuredQty(
+              this.db,
+              compatibilityOrderLine,
+              { poItemOverrides: lineOverrides }
+            );
             const nextLineState = {
               ...currentLineState,
               procured_qty: Math.max(
                 toNonNegativeInt(currentLineState.received_qty),
-                toNonNegativeInt(currentLineState.procured_qty) - closeQty
+                deterministicProcuredQty
               ),
             };
             nextLineState.display_status = projectOrderLineStatus(nextLineState);
@@ -307,15 +329,13 @@ export class PurchaseOrderShortageClosureService {
                 next: { ...currentAggregate },
               };
             }
-            const procuredDelta = Math.max(
-              toNonNegativeInt(currentLineState.procured_qty) -
-                toNonNegativeInt(nextLineState.procured_qty),
-              0
-            );
+            const procuredDelta =
+              toNonNegativeInt(nextLineState.procured_qty) -
+              toNonNegativeInt(currentLineState.procured_qty);
             aggregateTransition.next = {
               ...aggregateTransition.next,
               procured_qty: Math.max(
-                toNonNegativeInt(aggregateTransition.next.procured_qty) - procuredDelta,
+                toNonNegativeInt(aggregateTransition.next.procured_qty) + procuredDelta,
                 0
               ),
             };

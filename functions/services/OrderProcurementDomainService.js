@@ -21,15 +21,16 @@ import {
   buildPreviousWriteAssertionStatement,
   buildPurchaseOrderItemReceivedQtyStatement,
   buildFinalizeCommandStatements,
-  cleanupReservedCommand,
   isPreviousWriteAssertionError,
   queryInventoryBalance,
   queryCompatibilityProcurementAggregate,
+  queryOrderLineNetProcuredQty,
   replayReservedCommand,
   resolveReservationOwnership,
   requirePurchaseOrder,
   requirePurchaseOrderItemForPo,
   requireOrderLine,
+  safeCleanupReservedCommand,
 } from './order-procurement-shared.js';
 import {
   computePurchaseOrderRemainingReceivable as computeRemainingReceivable,
@@ -171,10 +172,15 @@ export class OrderProcurementDomainService {
     if (safeDelta <= 0) return null;
 
     const ordered = toNonNegativeInt(orderLine.ordered_qty);
+    const nextReceived = Math.min(toNonNegativeInt(orderLine.received_qty) + safeDelta, ordered);
+    // P1-4：从关联有效未取消 PO 明细净承诺量精确派生 procured_qty（严禁虚增为 ordered_qty）
+    const deterministicProcured = await queryOrderLineNetProcuredQty(this.db, orderLine, {
+      fallbackProcuredQty: Math.max(toNonNegativeInt(orderLine.procured_qty), nextReceived),
+    });
     const next = {
       ordered_qty: ordered,
-      procured_qty: Math.max(toNonNegativeInt(orderLine.procured_qty), ordered),
-      received_qty: Math.min(toNonNegativeInt(orderLine.received_qty) + safeDelta, ordered),
+      procured_qty: Math.max(deterministicProcured, nextReceived),
+      received_qty: nextReceived,
       reserved_qty: toNonNegativeInt(orderLine.reserved_qty),
       shipped_qty: toNonNegativeInt(orderLine.shipped_qty),
       cancelled_qty: toNonNegativeInt(orderLine.cancelled_qty),
@@ -393,6 +399,23 @@ export class OrderProcurementDomainService {
         throw new BadRequestError('本次收货包含的写入过多，请拆分后重试');
       }
 
+      // 预按 orderLineId 收集本批关联 PO 明细，供 P1-4 精确重算订单行 procured_qty 投影
+      const poItemOverridesByOrderLineId = new Map();
+      for (const prepared of preparedReceipts) {
+        if (!prepared.compatibilityOrderLine?.id || !prepared.poItem?.id) continue;
+        let lineMap = poItemOverridesByOrderLineId.get(prepared.compatibilityOrderLine.id);
+        if (!lineMap) {
+          lineMap = new Map();
+          poItemOverridesByOrderLineId.set(prepared.compatibilityOrderLine.id, lineMap);
+        }
+        lineMap.set(prepared.poItem.id, {
+          quantity: toNonNegativeInt(prepared.poItem.quantity),
+          cancelled_qty: toNonNegativeInt(prepared.poItem.cancelled_qty),
+          received_qty: toNonNegativeInt(prepared.nextReceived),
+        });
+      }
+      const netProcuredByOrderLineId = new Map();
+
       // Phase 1：逐明细写入收货事实、库存账本，并在内存中累加同订单/同订单行的投影状态
       for (const prepared of preparedReceipts) {
         const {
@@ -459,13 +482,29 @@ export class OrderProcurementDomainService {
             cancelled_qty: toNonNegativeInt(compatibilityOrderLine.cancelled_qty),
           };
           const currentLineState = existingLineTransition?.next || baselineLineState;
+          let deterministicProcuredQty = netProcuredByOrderLineId.get(compatibilityOrderLine.id);
+          if (deterministicProcuredQty === undefined) {
+            deterministicProcuredQty = await queryOrderLineNetProcuredQty(
+              this.db,
+              baselineLineState,
+              {
+                poItemOverrides: poItemOverridesByOrderLineId.get(compatibilityOrderLine.id),
+              }
+            );
+            netProcuredByOrderLineId.set(compatibilityOrderLine.id, deterministicProcuredQty);
+          }
+          const nextReceivedQty = Math.min(
+            currentLineState.received_qty + receivedQty,
+            currentLineState.ordered_qty
+          );
           const nextLineState = {
             ...currentLineState,
-            procured_qty: Math.max(currentLineState.procured_qty, currentLineState.ordered_qty),
-            received_qty: Math.min(
-              currentLineState.received_qty + receivedQty,
+            // P1-4：按关联有效未取消 PO 明细净承诺量精确投影，严禁虚增为 ordered_qty
+            procured_qty: Math.min(
+              Math.max(deterministicProcuredQty, nextReceivedQty),
               currentLineState.ordered_qty
             ),
+            received_qty: nextReceivedQty,
           };
           nextLineState.display_status = projectOrderLineStatus(nextLineState);
           orderLineTransitions.set(compatibilityOrderLine.id, {
@@ -477,11 +516,13 @@ export class OrderProcurementDomainService {
           const currentAggregate =
             orderAggregateStates.get(poItem.pre_order_id) ||
             (await queryCompatibilityProcurementAggregate(this.db, poItem.pre_order_id));
+          const procuredDelta = nextLineState.procured_qty - currentLineState.procured_qty;
           const nextAggregate = {
             ...currentAggregate,
-            procured_qty:
-              toNonNegativeInt(currentAggregate.procured_qty) +
-              Math.max(nextLineState.procured_qty - currentLineState.procured_qty, 0),
+            procured_qty: Math.max(
+              toNonNegativeInt(currentAggregate.procured_qty) + procuredDelta,
+              0
+            ),
             received_qty:
               toNonNegativeInt(currentAggregate.received_qty) +
               Math.max(nextLineState.received_qty - currentLineState.received_qty, 0),
@@ -662,12 +703,15 @@ export class OrderProcurementDomainService {
       } catch (releaseError) {
         console.error('[OrderProcurement] Failed to release resource locks:', releaseError);
       }
-      await cleanupReservedCommand({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        db: this.db,
-        ownsReservation,
-        commandId: commandRecord.command_id,
-      });
+      await safeCleanupReservedCommand(
+        {
+          commandIdempotencyRepo: this.commandIdempotencyRepo,
+          db: this.db,
+          ownsReservation,
+          commandId: commandRecord.command_id,
+        },
+        'OrderProcurement'
+      );
       if (isPreviousWriteAssertionError(error)) {
         throw new ConflictError('采购单明细收货进度已变化，请刷新后重试');
       }

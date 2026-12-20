@@ -13,13 +13,7 @@
 
 import { generateId, now, sha256Hex } from './id.js';
 import { MSG } from './messages.js';
-import {
-  getBlobByHash,
-  createBlob,
-  incrementRefCount,
-  decrementRefCount,
-  replaceDeletingBlobWithNewPhysicalKey,
-} from './blob-utils.js';
+import { claimOrUploadCasBlob, decrementRefCount } from './blob-utils.js';
 import { FileRepository } from '../../repositories/FileRepository.js';
 import { AppError, BadRequestError } from '../../lib/hono/errors.js';
 
@@ -290,135 +284,29 @@ export async function storeFile(env, file, options = {}) {
     fileName = await generateUniqueName(fileRepo, folderId, fileName);
   }
 
-  // ── 4. CAS 秒传检测与 0123_ 两阶段墓碑锁适配 ──
+  // ── 4 & 5. 统一 CAS 写入状态机（不可变物理键 + UPDATE ... RETURNING 原子认领）──
   let storageKey;
   let isInstantUpload = false;
   let claimedBlobRef = false;
   let uploadedFallbackKey = false;
-  let existingBlob = null;
 
   if (contentHash) {
-    existingBlob = await getBlobByHash(env, contentHash);
-    if (existingBlob && existingBlob.gc_state !== 'deleting') {
-      // 认领检查（审查 B4 + 0123 墓碑锁）：仅当 gc_state != 'deleting' 且 changes()=1 时才拿到引用权
-      const claimed = await incrementRefCount(env, contentHash);
-      if (claimed) {
-        storageKey = existingBlob.storage_key || contentHash;
-        isInstantUpload = true;
-        claimedBlobRef = true;
-      }
-    }
-  }
-
-  // ── 5. 实际上传到 R2 ──
-  if (!storageKey) {
-    const cleanupOrphanImmutableKey = async (orphanKey) => {
-      if (!orphanKey || !env.R2_BUCKET || typeof env.R2_BUCKET.delete !== 'function') return;
-      try {
-        await env.R2_BUCKET.delete(orphanKey);
-      } catch (cleanupErr) {
-        console.warn(
-          '[storeFile] Failed to cleanup orphan immutable R2 object:',
-          orphanKey,
-          cleanupErr?.message || cleanupErr
-        );
-      }
-    };
-
-    /**
-     * CAT-11 / 0123 不可变物理键防 ABA 协议：
-     * - 永远写入全局唯一键 `cas/<hash>/<uuid>`，绝不覆写正在被 GC 删除的旧 `contentHash` 物理键；
-     * - 若竞争败北切回其他并发上传者的 `latestBlob.storage_key` 或认领失败，立即补偿删除未引用的 `freshKey`，杜绝 R2 孤儿对象。
-     */
-    const uploadAndClaimWithImmutableKey = async (errorMessage) => {
-      const freshKey = `cas/${contentHash}/${crypto.randomUUID()}`;
-      await env.R2_BUCKET.put(freshKey, fileBuffer || file, {
-        httpMetadata: { contentType: mimeType },
-      });
-
-      let claimedKey = null;
-      try {
-        const replaced =
-          typeof replaceDeletingBlobWithNewPhysicalKey === 'function'
-            ? await replaceDeletingBlobWithNewPhysicalKey(env, {
-                contentHash,
-                storageKey: freshKey,
-                size: fileSize,
-                mimeType,
-              })
-            : false;
-        if (replaced) {
-          claimedKey = freshKey;
-          return freshKey;
-        }
-
-        const insertedAfterGc = await createBlob(env, contentHash, fileSize, mimeType, {
-          storageKey: freshKey,
-        });
-        if (insertedAfterGc) {
-          claimedKey = freshKey;
-          return freshKey;
-        }
-
-        const reclaimed = await incrementRefCount(env, contentHash);
-        if (!reclaimed) {
-          throw new Error(errorMessage);
-        }
-        const latestBlob = await getBlobByHash(env, contentHash);
-        claimedKey = latestBlob?.storage_key || freshKey;
-        if (claimedKey !== freshKey) {
-          await cleanupOrphanImmutableKey(freshKey);
-        }
-        return claimedKey;
-      } catch (err) {
-        if (!claimedKey) {
-          await cleanupOrphanImmutableKey(freshKey);
-        }
-        throw err;
-      }
-    };
-
-    if (contentHash && existingBlob) {
-      // 无论读快照时已是 deleting 还是 incrementRefCount 因并发切入 deleting 返回 false，
-      // 只要已有 blob 记录但未能认领，严禁覆写旧 contentHash 物理键（防 ABA）
-      storageKey = await uploadAndClaimWithImmutableKey(
-        'Failed to claim CAS blob reference after deleting tombstone race'
-      );
-      claimedBlobRef = true;
-    } else {
-      storageKey =
-        contentHash || `fallback-${Date.now()}-${Math.random().toString(36).substring(2, 10)}`;
-
-      await env.R2_BUCKET.put(storageKey, fileBuffer || file, {
-        httpMetadata: { contentType: mimeType },
-      });
-
-      if (contentHash) {
-        const inserted = await createBlob(env, contentHash, fileSize, mimeType, {
-          storageKey,
-        });
-        if (inserted) {
-          claimedBlobRef = true;
-        } else {
-          const incremented = await incrementRefCount(env, contentHash);
-          if (incremented) {
-            const activeBlob = await getBlobByHash(env, contentHash);
-            if (activeBlob?.storage_key) {
-              storageKey = activeBlob.storage_key;
-            }
-            claimedBlobRef = true;
-          } else {
-            // 窗口内刚进入 deleting 墓碑锁或已被 GC 删除：切换不可变物理键防 ABA 并清理孤儿键
-            storageKey = await uploadAndClaimWithImmutableKey(
-              'Failed to claim CAS blob reference after retry'
-            );
-            claimedBlobRef = true;
-          }
-        }
-      } else {
-        uploadedFallbackKey = true;
-      }
-    }
+    const casResult = await claimOrUploadCasBlob(env, {
+      hash: contentHash,
+      body: fileBuffer || file,
+      mimeType,
+      size: fileSize,
+      tryClaimFirst: true,
+    });
+    storageKey = casResult.storageKey;
+    isInstantUpload = Boolean(casResult.instantUpload);
+    claimedBlobRef = Boolean(casResult.claimedBlobRef);
+  } else {
+    storageKey = `fallback-${Date.now()}-${Math.random().toString(36).substring(2, 10)}`;
+    await env.R2_BUCKET.put(storageKey, fileBuffer || file, {
+      httpMetadata: { contentType: mimeType },
+    });
+    uploadedFallbackKey = true;
   }
 
   // ── 6. 保存数据库记录（失败时补偿回滚 blob 引用或清理独占 fallback 对象）──

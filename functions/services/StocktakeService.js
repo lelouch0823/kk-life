@@ -342,6 +342,7 @@ export class StocktakeService {
     }
 
     let processedItemCount = 0;
+    let skippedMissingCount = 0;
     let appliedDeltaTotal = 0;
     const appliedVariantIds = [];
     const affectedProductIdSet = new Set();
@@ -371,8 +372,30 @@ export class StocktakeService {
       try {
         for (const item of pendingItems) {
           const baselineEntry = baselineMap.get(item.variant_id);
-          const hasBalanceRow = Boolean(baselineEntry?.hasBalanceRow);
-          const baselineOnHand = Math.max(0, baselineEntry?.onHand ?? 0);
+          // P2-1：过账前识别已被硬删的缺失变体，标记为可审计终态 skipped_missing_variant，
+          // 绝不回退 baselineOnHand = 0 或尝试写入缺失的 product_variants 导致整单失败
+          if (!baselineEntry) {
+            itemGroups.push({
+              item,
+              productId: null,
+              statements: [
+                this.repo.buildMarkItemSkippedMissingVariantStatement({
+                  itemId: item.item_id,
+                  adjustedAt: claimTimestamp,
+                }),
+                buildPreviousWriteAssertionStatement(this.db),
+              ],
+              variantWritten: false,
+              skippedMissingVariant: true,
+              absDelta: 0,
+            });
+            skippedMissingCount += 1;
+            processedItemCount += 1;
+            continue;
+          }
+
+          const hasBalanceRow = Boolean(baselineEntry.hasBalanceRow);
+          const baselineOnHand = Math.max(0, baselineEntry.onHand ?? 0);
           const actualQty = Number(item.actual_qty) || 0;
           const hasCountWatermark =
             item.counted_at != null && Number.isFinite(Number(item.counted_at));
@@ -456,15 +479,56 @@ export class StocktakeService {
       }
 
       let appliedCount = 0;
+      let chunkOutboxEmittedCount = 0;
+      const chunkOutboxStatementCount =
+        1 + (getDomainEventDefinition('stocktake_adjusted')?.consumers?.length || 0);
+      const totalItemStatementCount = itemGroups.reduce(
+        (sum, group) => sum + group.statements.length,
+        0
+      );
+      const usePerChunkOutbox = totalItemStatementCount > D1_MAX_BATCH_SIZE;
+      const maxChunkPayloadStatements = usePerChunkOutbox
+        ? D1_MAX_BATCH_SIZE - chunkOutboxStatementCount
+        : D1_MAX_BATCH_SIZE;
+
       try {
         let chunk = [];
         let chunkItemCount = 0;
         let chunkDelta = 0;
         let chunkVariantIds = [];
         let chunkProductIds = [];
+        let chunkSeq = 0;
+
         const flushChunk = async () => {
           if (chunk.length === 0) return;
-          await executeAtomicBatch(this.db, chunk);
+          chunkSeq += 1;
+          let batchStatements = chunk;
+          let emittedChunkOutbox = false;
+
+          // P2-1：多块提交时，每块自带事务性 stocktake_adjusted Outbox 失效事件，
+          // 即使进程在后续块崩溃退出也能保证已提交块的边缘缓存与看板即时失效。
+          if (usePerChunkOutbox && chunkVariantIds.length > 0) {
+            const uniqueChunkProducts = [...new Set(chunkProductIds.filter(Boolean))];
+            const chunkOutboxStmts = this._buildStocktakeAdjustedOutboxStatements({
+              stocktakeId,
+              adjustedBy: options.adjustedBy || null,
+              adjustedCount: chunkItemCount,
+              totalDelta: chunkDelta,
+              variantIds: chunkVariantIds,
+              productIds: uniqueChunkProducts,
+              partial: true,
+              commandId: `${options.commandId || `stocktake_adjust:${stocktakeId}:${claimTimestamp}`}:chunk-${chunkSeq}`,
+              correlationId: options.correlationId || options.commandId || null,
+              occurredAt: this.now(),
+            });
+            batchStatements = [...chunk, ...chunkOutboxStmts];
+            emittedChunkOutbox = true;
+          }
+
+          await executeAtomicBatch(this.db, batchStatements);
+          if (emittedChunkOutbox) {
+            chunkOutboxEmittedCount += 1;
+          }
           appliedCount += chunkItemCount;
           appliedDeltaTotal += chunkDelta;
           if (chunkVariantIds.length > 0) {
@@ -481,10 +545,10 @@ export class StocktakeService {
         };
 
         for (const group of itemGroups) {
-          if (group.statements.length > D1_MAX_BATCH_SIZE) {
+          if (group.statements.length > maxChunkPayloadStatements) {
             throw new BadRequestError('单条盘点明细写入语句超出 D1 事务上限');
           }
-          if (chunk.length > 0 && chunk.length + group.statements.length > D1_MAX_BATCH_SIZE) {
+          if (chunk.length > 0 && chunk.length + group.statements.length > maxChunkPayloadStatements) {
             await flushChunk();
           }
           chunk.push(...group.statements);
@@ -508,26 +572,28 @@ export class StocktakeService {
               refreshError
             );
           }
-          // 部分块已提交：补发一条 partial stocktake_adjusted 事件，确保边缘缓存/看板不滞后
-          try {
-            const partialOutboxStatements = this._buildStocktakeAdjustedOutboxStatements({
-              stocktakeId,
-              adjustedBy: options.adjustedBy || null,
-              adjustedCount: appliedCount,
-              totalDelta: appliedDeltaTotal,
-              variantIds: appliedVariantIds,
-              productIds: partialProductIds,
-              partial: true,
-              commandId: options.commandId || null,
-              correlationId: options.correlationId || null,
-              occurredAt: this.now(),
-            });
-            await executeAtomicBatch(this.db, partialOutboxStatements);
-          } catch (outboxError) {
-            console.error(
-              '[StocktakeService.adjustInventory] partial outbox emit failed:',
-              outboxError
-            );
+          // 若此前已随分块同批落盘 chunk-level Outbox，则无需重复补发；否则兜底补发一条 partial 事件
+          if (chunkOutboxEmittedCount === 0) {
+            try {
+              const partialOutboxStatements = this._buildStocktakeAdjustedOutboxStatements({
+                stocktakeId,
+                adjustedBy: options.adjustedBy || null,
+                adjustedCount: appliedCount,
+                totalDelta: appliedDeltaTotal,
+                variantIds: appliedVariantIds,
+                productIds: partialProductIds,
+                partial: true,
+                commandId: options.commandId || null,
+                correlationId: options.correlationId || null,
+                occurredAt: this.now(),
+              });
+              await executeAtomicBatch(this.db, partialOutboxStatements);
+            } catch (outboxError) {
+              console.error(
+                '[StocktakeService.adjustInventory] partial outbox emit failed:',
+                outboxError
+              );
+            }
           }
         }
 
@@ -585,6 +651,7 @@ export class StocktakeService {
 
     return {
       adjustedCount: processedItemCount,
+      skippedMissingCount,
       totalDelta: appliedDeltaTotal,
       appliedVariantIds,
       affectedProductIds,

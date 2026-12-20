@@ -166,20 +166,34 @@ describe('PaymentRepository delete net guard (审查 R1 / F1)', () => {
     const { sql, statement } = statements[0];
     expect(sql).toContain('DELETE FROM payments WHERE id = ? AND order_id = ?');
     expect(sql).toContain('o.archived_at IS NULL');
-    // R1：删除后剩余净额 ROUND(..., 2) >= 0 的条件子查询
+    // R1 + P1-7：删除后剩余净额 0 <= ROUND(..., 2) <= ROUND(order_net_amount, 2) 双边守卫
     expect(sql).toContain('ROUND(');
     expect(sql).toContain('p2.order_id = ?');
     expect(sql).toContain('p2.id != ?');
     expect(sql).toContain('>= 0');
-    expect(statement.bind).toHaveBeenCalledWith('pay-1', 'order-1', 'order-1', 'order-1', 'pay-1');
+    expect(sql).toContain('<= ROUND(');
+    expect(statement.bind).toHaveBeenCalledWith(
+      'pay-1',
+      'order-1',
+      'order-1',
+      'order-1',
+      'pay-1',
+      'order-1',
+      'pay-1',
+      'order-1'
+    );
   });
 
   it('throws 409 when the row exists but deleting it would make the net amount negative', async () => {
     const run = vi.fn(async () => ({ meta: { changes: 0 } }));
     const db = {
       prepare: vi.fn((sql) => {
-        if (sql.startsWith('SELECT id FROM payments')) {
-          return { bind: vi.fn(() => ({ first: vi.fn(async () => ({ id: 'pay-1' })) })) };
+        if (sql.startsWith('SELECT') && sql.includes('FROM payments WHERE id = ?')) {
+          return {
+            bind: vi.fn(() => ({
+              first: vi.fn(async () => ({ id: 'pay-1', order_id: 'order-1', amount: 100 })),
+            })),
+          };
         }
         if (sql.startsWith('SELECT archived_at FROM orders')) {
           return { bind: vi.fn(() => ({ first: vi.fn(async () => ({ archived_at: null })) })) };
@@ -193,11 +207,34 @@ describe('PaymentRepository delete net guard (审查 R1 / F1)', () => {
     await expect(repo.delete('pay-1', 'order-1')).rejects.toThrow(/净已付为负/);
   });
 
+  it('throws 409 when deleting a refund would push net paid above order net amount', async () => {
+    const run = vi.fn(async () => ({ meta: { changes: 0 } }));
+    const db = {
+      prepare: vi.fn((sql) => {
+        if (sql.startsWith('SELECT') && sql.includes('FROM payments WHERE id = ?')) {
+          return {
+            bind: vi.fn(() => ({
+              first: vi.fn(async () => ({ id: 'ref-1', order_id: 'order-1', amount: -40 })),
+            })),
+          };
+        }
+        if (sql.startsWith('SELECT archived_at FROM orders')) {
+          return { bind: vi.fn(() => ({ first: vi.fn(async () => ({ archived_at: null })) })) };
+        }
+        return { bind: vi.fn(() => ({ run })) };
+      }),
+    };
+    const repo = new PaymentRepository(db);
+
+    await expect(repo.delete('ref-1', 'order-1')).rejects.toThrow(ConflictError);
+    await expect(repo.delete('ref-1', 'order-1')).rejects.toThrow(/超过订单净应收/);
+  });
+
   it('returns false when the row does not exist (route maps to 404)', async () => {
     const run = vi.fn(async () => ({ meta: { changes: 0 } }));
     const db = {
       prepare: vi.fn((sql) => {
-        if (sql.startsWith('SELECT id FROM payments')) {
+        if (sql.startsWith('SELECT') && sql.includes('FROM payments WHERE id = ?')) {
           return { bind: vi.fn(() => ({ first: vi.fn(async () => null) })) };
         }
         return { bind: vi.fn(() => ({ run })) };

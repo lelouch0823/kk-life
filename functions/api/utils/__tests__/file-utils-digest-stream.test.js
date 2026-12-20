@@ -87,7 +87,8 @@ describe('storeFile with Cloudflare workerd crypto.DigestStream', () => {
       createdBy: 'admin',
     });
 
-    expect(result.storageKey).toBe(expectedHex);
+    expect(result.storageKey).toMatch(new RegExp(`^cas/${expectedHex}/[0-9a-f-]{36}$`, 'i'));
     expect(putSpy).toHaveBeenCalledTimes(1);
+    expect(putSpy.mock.calls[0][0]).toBe(result.storageKey);
   });
 });

@@ -15,6 +15,7 @@ import { BadRequestError, ConflictError, NotFoundError } from '../../lib/hono/er
 function buildDb({
   pendingItems = [],
   baselines = {},
+  variantOnlyBaselines = {},
   status = 'counting',
   adjustingAt = null,
   guardHits = 1,
@@ -54,12 +55,24 @@ function buildDb({
             const ids = statement.params || [];
             return {
               results: ids
-                .map((variantId) => ({
-                  variant_id: variantId,
-                  has_balance_row: baselines[variantId] !== undefined ? 1 : 0,
-                  on_hand: baselines[variantId] ?? 0,
-                }))
-                .filter((row) => baselines[row.variant_id] !== undefined),
+                .map((variantId) => {
+                  if (baselines[variantId] !== undefined) {
+                    return {
+                      variant_id: variantId,
+                      has_balance_row: 1,
+                      on_hand: baselines[variantId],
+                    };
+                  }
+                  if (variantOnlyBaselines[variantId] !== undefined) {
+                    return {
+                      variant_id: variantId,
+                      has_balance_row: 0,
+                      on_hand: variantOnlyBaselines[variantId],
+                    };
+                  }
+                  return null;
+                })
+                .filter(Boolean),
             };
           }
           if (sql.includes('adjusted_at IS NOT NULL')) {
@@ -192,7 +205,7 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
     const pendingItems = [
       { item_id: 'si-1', variant_id: 'var-1', system_qty: 0, actual_qty: 4, difference: 4 },
     ];
-    const { db, calls } = buildDb({ pendingItems, baselines: {} });
+    const { db, calls } = buildDb({ pendingItems, variantOnlyBaselines: { 'var-1': 0 } });
     const inventoryService = buildInventoryServiceStub();
     const repo = new StocktakeRepository(db, { InventoryServiceFactory: () => inventoryService });
 
@@ -210,6 +223,22 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
     expect(group[2].params).toEqual(['var-1', 0]);
     expect(group[3].sql).toContain('guard_ok');
     expect(group[4].sql).toContain('UPDATE product_variants');
+  });
+
+  it('marks hard-deleted missing variant as skipped_missing_variant without mutating inventory (P2-1)', async () => {
+    const pendingItems = [
+      { item_id: 'si-gone', variant_id: 'var-deleted', system_qty: 5, actual_qty: 4, difference: -1 },
+    ];
+    const { db, calls } = buildDb({ pendingItems, baselines: {} });
+    const inventoryService = buildInventoryServiceStub();
+    const repo = new StocktakeRepository(db, { InventoryServiceFactory: () => inventoryService });
+
+    const result = await repo.adjustInventory('st-1');
+
+    expect(result).toMatchObject({ adjustedCount: 1, skippedMissingCount: 1, totalDelta: 0 });
+    expect(inventoryService.buildMutationStatements).not.toHaveBeenCalled();
+    const group = calls.batches[0];
+    expect(group[0].sql).toContain("resolution_status = 'skipped_missing_variant'");
   });
 
   it('rolls back the chunk and asks for retry when the baseline drifted mid-adjust', async () => {

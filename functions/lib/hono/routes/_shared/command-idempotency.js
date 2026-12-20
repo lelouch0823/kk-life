@@ -18,10 +18,10 @@ import { buildPreviousWriteAssertionStatement } from '../../../db/assertions.js'
 import { executeAtomicBatch } from '../../../db/batch.js';
 import { AppError, BadRequestError, ConflictError } from '../../errors.js';
 import {
-  cleanupReservedCommand,
   parseStoredResponse,
   replayReservedCommand,
   resolveReservationOwnership,
+  safeCleanupReservedCommand,
 } from '../../../../services/order-procurement-shared.js';
 
 export function normalizeRequestFingerprintValue(value) {
@@ -83,12 +83,19 @@ function isClientSafeError(error) {
   );
 }
 
+const RETRYABLE_CLIENT_STATUS_CODES = new Set([408, 409, 425, 429]);
+
 /**
- * 确定性 4xx 客户端错误（排除 408 超时 / 429 限流等瞬态可重试错误）：
- * 仅此类错误默认允许落库为 failedReplay；5xx、未知异常与 408/429 默认释放 in_flight 预留以便安全同键重试。
+ * 确定性 4xx 客户端错误（P1-8：排除 408 超时 / 409 并发冲突 / 425 Too Early / 429 限流
+ * 以及显式标记 `error.retryable === true` 的可重试错误）：
+ * 仅确定性失败允许固化为 failedReplay；可重试冲突与 5xx 一律释放 in_flight 预留以便安全同键重试。
  */
 function isDeterministicClientError(error) {
-  return isClientSafeError(error) && error.statusCode !== 408 && error.statusCode !== 429;
+  return (
+    isClientSafeError(error) &&
+    !RETRYABLE_CLIENT_STATUS_CODES.has(error.statusCode) &&
+    error?.retryable !== true
+  );
 }
 
 /**
@@ -410,12 +417,15 @@ export async function runIdempotentCommand(
           console.error(`${commandType} idempotency finalize failed:`, finalizeError);
         }
       } else {
-        await cleanupReservedCommand({
-          commandIdempotencyRepo,
-          db: c.env.DB,
-          ownsReservation,
-          commandId,
-        });
+        await safeCleanupReservedCommand(
+          {
+            commandIdempotencyRepo,
+            db: c.env.DB,
+            ownsReservation,
+            commandId,
+          },
+          commandType
+        );
       }
     }
 

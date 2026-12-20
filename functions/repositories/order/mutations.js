@@ -55,6 +55,25 @@ const FULFILLED_COMPLETENESS_GUARD_SQL =
 const CANCEL_SHIPPED_GUARD_SQL =
   ' AND NOT EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND COALESCE(ol.shipped_qty, 0) > 0)';
 
+/**
+ * P1-2：历史 'delivered' 别名与规范态 'fulfilled' 互为规范等价集，
+ * 过渡期乐观锁按等价集匹配 `status IN ('fulfilled', 'delivered')`，
+ * 杜绝将归一化后的 'fulfilled' 绑定到 `WHERE status = ?` 对历史 'delivered' 行永久 409 死锁。
+ */
+function buildOrderStatusEquivalenceGuard(expectedStatus) {
+  const normalized = normalizeOrderStatus(expectedStatus) || expectedStatus;
+  if (normalized === 'fulfilled') {
+    return {
+      clause: " AND status IN ('fulfilled', 'delivered')",
+      params: [],
+    };
+  }
+  return {
+    clause: ' AND status = ?',
+    params: [normalized],
+  };
+}
+
 export { archive, restore, deleteWithRelations, markAsRead, setUnread } from './mutations-lifecycle.js';
 export { INSUFFICIENT_VARIANT_STOCK_ERROR, ORDER_SHIPPED_VOID_GUARD_ERROR, ORDER_DELIVERED_COMPLETENESS_ERROR };
 
@@ -406,9 +425,13 @@ export async function prepareUpdateCompositeStatements(
     actorType === 'sales';
   const isCancelTransition = normalizedStatus === 'void' || normalizedStatus === 'rejected';
   const isFulfilledTransition = normalizedStatus === 'fulfilled';
-  let guardClause = guardStatus ? ' AND status = ?' : '';
+  let guardClause = '';
   if (guardStatus) {
-    params.push(normalizedExpectedStatus || currentOrder?.status || null);
+    const statusGuard = buildOrderStatusEquivalenceGuard(
+      normalizedExpectedStatus || currentOrder?.status || null
+    );
+    guardClause += statusGuard.clause;
+    params.push(...statusGuard.params);
   }
   if (expectedUpdatedAt != null) {
     guardClause += ' AND updated_at = ?';
@@ -710,15 +733,16 @@ export async function prepareUpdateStatusStatements(db, id, newStatus, actorType
     (isCancelTransition ? CANCEL_SHIPPED_GUARD_SQL : '') +
     (isFulfilledTransition ? FULFILLED_COMPLETENESS_GUARD_SQL : '');
   const guardedStatus = normalizedExpectedStatus || currentOrder.status;
+  const statusGuard = buildOrderStatusEquivalenceGuard(guardedStatus);
   const statusUpdateStatement = db
     .prepare(
       `
       UPDATE orders
       SET status = ?, ${updateField} = 1, updated_at = ?
-      WHERE id = ? AND status = ? AND archived_at IS NULL${extraGuards}
+      WHERE id = ?${statusGuard.clause} AND archived_at IS NULL${extraGuards}
       `
     )
-    .bind(normalizedNextStatus, timestamp, id, guardedStatus);
+    .bind(normalizedNextStatus, timestamp, id, ...statusGuard.params);
 
   const primaryLine = getPrefetchedOrderLineState(orderLineStates, id);
   const lineProgressStatements = await buildCompatibilityLineProgressStatements(
@@ -929,16 +953,17 @@ export async function prepareBatchUpdateStatusStatements(
         : null) ||
       order?.status ||
       null;
+    const statusGuard = buildOrderStatusEquivalenceGuard(guardedStatus);
 
     statements.push(
       db
         .prepare(
           `
           UPDATE orders SET status = ?, unread_by_sales = 1, updated_at = ?
-          WHERE id = ? AND status = ? AND archived_at IS NULL${extraGuards}
+          WHERE id = ?${statusGuard.clause} AND archived_at IS NULL${extraGuards}
           `
         )
-        .bind(normalizedNextStatus, timestamp, id, guardedStatus)
+        .bind(normalizedNextStatus, timestamp, id, ...statusGuard.params)
     );
     statements.push(buildPreviousWriteAssertionStatement(db));
     const primaryLine = getPrefetchedOrderLineState(orderLineStates, id);

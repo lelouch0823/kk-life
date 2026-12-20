@@ -123,6 +123,7 @@ app.post(
     const actor = c.get('user');
     const scope = getScope(c);
 
+    let mapBatchError = null;
     return runIdempotentCommand(c, {
       commandType: 'store_transfer_create',
       scopeKey: getCommandScopeKey(c, 'store_transfer_create'),
@@ -138,10 +139,17 @@ app.post(
       successStatus: 201,
       requireIdempotencyKey: true,
       deleteReservationOnFailure: true,
-      execute: async () => {
+      prepareAtomicBatch: async () => {
         const service = new StoreInventoryService(c.env.DB);
-        const transfer = await service.createTransfer(body, { actor, scope });
-        return { success: true, data: transfer };
+        const prepared = await service.prepareCreateTransferBatch(body, { actor, scope });
+        mapBatchError = prepared.mapError;
+        return {
+          statements: prepared.statements,
+          responseBody: { success: true, data: prepared.transfer },
+        };
+      },
+      mapDomainError: (error) => {
+        throw typeof mapBatchError === 'function' ? mapBatchError(error) : error;
       },
       onSuccess: async (responseBody) => {
         const transfer = responseBody?.data || {};
@@ -170,6 +178,7 @@ function handleIdempotentTransferTransition(
   const scope = getScope(c);
   const commandType = `store_transfer_${action}`;
 
+  let mapBatchError = null;
   return runIdempotentCommand(c, {
     commandType,
     scopeKey: `${getCommandScopeKey(c, commandType)}:${id}`,
@@ -182,14 +191,21 @@ function handleIdempotentTransferTransition(
     inFlightMessage: '门店调拨状态变更正在处理中，请稍后重试',
     requireIdempotencyKey: true,
     deleteReservationOnFailure: true,
-    execute: async () => {
+    prepareAtomicBatch: async () => {
       const service = new StoreInventoryService(c.env.DB);
-      const transfer = await service.transitionTransfer(id, action, {
+      const prepared = await service.prepareTransitionTransferBatch(id, action, {
         actor,
         scope,
         cancelReason,
       });
-      return { success: true, data: transfer };
+      mapBatchError = prepared.mapError;
+      return {
+        statements: prepared.statements,
+        responseBody: { success: true, data: prepared.transfer },
+      };
+    },
+    mapDomainError: (error) => {
+      throw typeof mapBatchError === 'function' ? mapBatchError(error) : error;
     },
     onSuccess: async (responseBody) => {
       const transfer = responseBody?.data || {};

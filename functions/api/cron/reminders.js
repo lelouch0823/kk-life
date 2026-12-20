@@ -78,7 +78,8 @@ async function findUnremindedStalePendingOrders(db, pendingThreshold, todayKey, 
 }
 
 /**
- * 查询临近交期且本交期尚未生成管理员提醒事件的活跃订单（NOT EXISTS 防止 >200 订单饿死）
+ * P1-10：查询临近交期且本交期仍存在 `admin` 或 `sales` 提醒缺口的活跃订单
+ * （分别判定 admin 与 sales 幂等键，避免 admin 已写但 sales 部分失败或后补销售员时被永久跳过）。
  */
 async function findUnremindedApproachingDeadlineOrders(db, startDate, endDate, limit) {
   const { results = [] } = await db
@@ -89,10 +90,21 @@ async function findUnremindedApproachingDeadlineOrders(db, startDate, endDate, l
          AND o.archived_at IS NULL
          AND o.deadline_date IS NOT NULL
          AND o.deadline_date BETWEEN ? AND ?
-         AND NOT EXISTS (
-           SELECT 1
-           FROM domain_outbox d
-           WHERE d.idempotency_key = 'order_deadline_reminder_due:admin:' || o.id || ':' || o.deadline_date
+         AND (
+           NOT EXISTS (
+             SELECT 1
+             FROM domain_outbox d
+             WHERE d.idempotency_key = 'order_deadline_reminder_due:admin:' || o.id || ':' || o.deadline_date
+           )
+           OR (
+             o.salesperson_id IS NOT NULL
+             AND TRIM(o.salesperson_id) != ''
+             AND NOT EXISTS (
+               SELECT 1
+               FROM domain_outbox d
+               WHERE d.idempotency_key = 'order_deadline_reminder_due:sales:' || o.salesperson_id || ':' || o.id || ':' || o.deadline_date
+             )
+           )
          )
        ORDER BY o.deadline_date ASC, o.created_at ASC, o.id ASC
        LIMIT ?`
@@ -330,17 +342,18 @@ export async function onRequest(context) {
 
       for (const order of deadlineOrders) {
         const deadline = order.deadline_date;
+        const normalizedSalespersonId = String(order.salesperson_id || '').trim();
 
-        // 仅当存在明确归属销售员时才推送 sales 提醒，避免产生不可读的 salesperson_id=NULL 孤儿行
-        if (order.salesperson_id) {
-          const salesIdempotencyKey = `order_deadline_reminder_due:sales:${order.salesperson_id}:${order.id}:${deadline}`;
+        // 仅当存在明确归属销售员时才推送 sales 提醒，避免产生不可读的 salesperson_id=NULL/空白 孤儿行
+        if (normalizedSalespersonId) {
+          const salesIdempotencyKey = `order_deadline_reminder_due:sales:${normalizedSalespersonId}:${order.id}:${deadline}`;
           outboxEvents.push(
             buildReminderEvent({
               eventType: 'order_deadline_reminder_due',
               orderId: order.id,
               orderNo: order.order_no,
               receiver: 'sales',
-              salespersonId: order.salesperson_id,
+              salespersonId: normalizedSalespersonId,
               deadline,
               idempotencyKey: salesIdempotencyKey,
             })
@@ -373,11 +386,15 @@ export async function onRequest(context) {
         });
 
         if (publishStats.insertedCount > 0) {
-          // 显式以 mode: 'cron' 唤醒，杜绝传入 workerId 后被误判为写请求热路径限流至 10 条（OUT-09）
+          // P1-10：仅以 dispatchOnly 轻量投递模式唤醒 Outbox（跳过 9 表 Retention 与 R2 Blob GC，
+          // 并使用独立 scope 避免与主 Cron 的 default 租约互锁；保留 mode: 'cron' 防 10 条限流）
           await runOutboxPoller({
             env,
             requestUrl: request.url,
             mode: 'cron',
+            dispatchOnly: true,
+            scope: 'reminders_dispatch',
+            minRunIntervalMs: 0,
             workerId: `reminders:${todayKey}`,
           });
         }

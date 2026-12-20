@@ -138,7 +138,65 @@ export class CostAllocationService {
   }
 
   /**
-   * 构建成本分摊与差额 MAC 写入计划（不直接提交，可供 PurchaseOrderService 拼入单批原子事务）。
+   * P1-5：读取 `purchase_order_cost_allocations` 明细级成本分摊账本。
+   * 兼容未建该表的纯 mock 或极简内存单测环境，自动回退至 `ledgerAvailable = false`。
+   */
+  async _loadCostAllocationLedgerState(poId, currentVersion) {
+    const empty = {
+      available: false,
+      rowsByVersion: new Map(),
+      lastAppliedByItemId: new Map(),
+      maxTargetVersion: currentVersion,
+    };
+    if (!poId || typeof this.db?.prepare !== 'function') return empty;
+    try {
+      const stmt = this.db
+        .prepare(
+          `SELECT id, po_item_id, variant_id, target_version, prev_landed_cost, next_landed_cost, applied_at
+           FROM purchase_order_cost_allocations
+           WHERE purchase_order_id = ?
+           ORDER BY target_version ASC, id ASC`
+        )
+        .bind(poId);
+      if (typeof stmt?.all !== 'function') return empty;
+      const result = await stmt.all();
+      const rows = Array.isArray(result?.results) ? result.results : [];
+      const rowsByVersion = new Map();
+      const lastAppliedByItemId = new Map();
+      let maxTargetVersion = currentVersion;
+
+      for (const row of rows) {
+        const version = Math.max(0, Math.trunc(Number(row.target_version) || 0));
+        if (version > maxTargetVersion) maxTargetVersion = version;
+        const versionMap = rowsByVersion.get(version) || new Map();
+        versionMap.set(row.po_item_id, row);
+        rowsByVersion.set(version, versionMap);
+
+        if (row.applied_at != null) {
+          const prev = lastAppliedByItemId.get(row.po_item_id);
+          if (!prev || version >= Math.trunc(Number(prev.target_version) || 0)) {
+            lastAppliedByItemId.set(row.po_item_id, row);
+          }
+        }
+      }
+
+      return {
+        available: true,
+        rowsByVersion,
+        lastAppliedByItemId,
+        maxTargetVersion,
+      };
+    } catch (error) {
+      const msg = String(error?.message || error || '').toLowerCase();
+      if (msg.includes('no such table') || msg.includes('unexpected sql')) {
+        return empty;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * 构建成本分摊与差额 MAC 写入计划（支持 0129_ `purchase_order_cost_allocations` 明细级账本断点续跑）。
    *
    * @param {string} poId
    * @param {Object} [options]
@@ -159,18 +217,22 @@ export class CostAllocationService {
       timestamp = this.now(),
     } = options;
 
+    const emptyPlan = {
+      allocated: false,
+      ledgerAvailable: false,
+      targetVersion: 0,
+      planPersistStatements: [],
+      statementGroups: [],
+      singleBatchGroups: [],
+      versionGuardStatements: [],
+      allStatements: [],
+      variantIds: [],
+      productIds: [],
+      totalStatements: 0,
+    };
+
     const po = poOverride || (await this.repo.findById(poId));
-    if (!po) {
-      return {
-        allocated: false,
-        statementGroups: [],
-        versionGuardStatements: [],
-        allStatements: [],
-        variantIds: [],
-        productIds: [],
-        totalStatements: 0,
-      };
-    }
+    if (!po) return emptyPlan;
 
     if (requireCompleted) {
       requireCompletedPurchaseOrderForAllocation(po);
@@ -180,53 +242,15 @@ export class CostAllocationService {
     const tariffCost = Number(po.actual_tariff_cost ?? po.estimated_tariff_cost ?? 0) || 0;
 
     const items = itemsOverride || (await this.repo.getItemsForAllocation(poId));
-    if (!Array.isArray(items) || items.length === 0) {
-      return {
-        allocated: false,
-        statementGroups: [],
-        versionGuardStatements: [],
-        allStatements: [],
-        variantIds: [],
-        productIds: [],
-        totalStatements: 0,
-      };
-    }
+    if (!Array.isArray(items) || items.length === 0) return emptyPlan;
 
     const hasReceivedItems = items.some((item) => getReceivedAllocationQty(item) > 0);
-    if (!hasReceivedItems) {
-      return {
-        allocated: false,
-        statementGroups: [],
-        versionGuardStatements: [],
-        allStatements: [],
-        variantIds: [],
-        productIds: [],
-        totalStatements: 0,
-      };
-    }
+    if (!hasReceivedItems) return emptyPlan;
 
     const currentVersion = Math.max(0, Math.trunc(Number(po.cost_allocation_version) || 0));
-    const hasSettledColumnValue = items.some(
-      (item) =>
-        getReceivedAllocationQty(item) > 0 &&
-        item.settled_landed_cost !== undefined &&
-        item.settled_landed_cost !== null &&
-        Number.isFinite(Number(item.settled_landed_cost))
-    );
-    const hasLegacyFreightOrTariff = items.some(
-      (item) =>
-        getReceivedAllocationQty(item) > 0 &&
-        ((Number(item.allocated_freight) || 0) > 0 || (Number(item.allocated_tariff) || 0) > 0)
-    );
-
-    // 持久化状态为唯一真源：
-    // cost_allocation_version > 0 或任一明细已写入 settled_landed_cost（或兼容 0123 前已有分摊额/旧标记）=> 走差额增量重分摊；
-    // 否则为真正首次结算（unit_cost 尚未计入变体 MAC）。
-    const isReallocation =
-      currentVersion > 0 ||
-      hasSettledColumnValue ||
-      hasLegacyFreightOrTariff ||
-      (await this._hasLegacyPersistedSettledMarker(poId));
+    const ledgerState = await this._loadCostAllocationLedgerState(poId, currentVersion);
+    const hasLegacySettledMarker =
+      currentVersion > 0 || (await this._hasLegacyPersistedSettledMarker(poId));
 
     let allocations;
     if (po.allocation_method === 'by_value') {
@@ -249,10 +273,8 @@ export class CostAllocationService {
       allocations = this._allocateByQuantity(items, shippingCost, tariffCost);
     }
 
+    // 1. 计算每条明细的目标 landed_cost，并决定本次有效 targetVersion（支持同参数断点续跑与改费后新版本续算）
     const allocationById = new Map();
-    const macInputsByVariant = new Map();
-    const previousCostByVariant = new Map();
-
     for (const item of items) {
       const rawAllocation = allocations.find((entry) => entry.id === item.id) || {
         id: item.id,
@@ -263,37 +285,167 @@ export class CostAllocationService {
       const unitCost = Number(item.unit_cost) || 0;
       const perUnitFreight = Number(rawAllocation.allocated_freight) || 0;
       const perUnitTariff = Number(rawAllocation.allocated_tariff) || 0;
-      const itemNewLandedCost = itemQty > 0 ? (unitCost + perUnitFreight + perUnitTariff) * itemQty : 0;
+      const itemNewLandedCost =
+        itemQty > 0 ? (unitCost + perUnitFreight + perUnitTariff) * itemQty : 0;
 
       allocationById.set(item.id, {
         ...rawAllocation,
         settled_landed_cost: itemNewLandedCost,
+        itemQty,
+        unitCost,
       });
+    }
 
-      if (!item.variant_id || itemQty <= 0) continue;
+    let targetVersion = Math.max(currentVersion + 1, ledgerState.maxTargetVersion);
+    if (ledgerState.available) {
+      const candidateVersionRows = ledgerState.rowsByVersion.get(targetVersion);
+      if (candidateVersionRows && candidateVersionRows.size > 0) {
+        let appliedCostChanged = false;
+        for (const [poItemId, ledgerRow] of candidateVersionRows.entries()) {
+          if (ledgerRow.applied_at == null) continue;
+          const computed = allocationById.get(poItemId);
+          const expectedNext = Number(computed?.settled_landed_cost || 0);
+          if (Math.abs(expectedNext - Number(ledgerRow.next_landed_cost || 0)) > COST_DELTA_EPSILON) {
+            appliedCostChanged = true;
+            break;
+          }
+        }
+        // 中途失败后费用本身被修改：推进到全新 targetVersion，避免污染已落账旧版本行；
+        // 各明细依然严格基于自身 lastAppliedByItemId（已落账项算差额、未落账项算首次 MAC）！
+        if (appliedCostChanged) {
+          targetVersion += 1;
+        }
+      }
+    }
 
-      const existing = macInputsByVariant.get(item.variant_id) || {
-        quantity: 0,
-        newTotalCost: 0,
-      };
-      existing.quantity += itemQty;
-      existing.newTotalCost += itemNewLandedCost;
-      macInputsByVariant.set(item.variant_id, existing);
+    const activeVersionRows = ledgerState.available
+      ? ledgerState.rowsByVersion.get(targetVersion) || new Map()
+      : new Map();
 
-      if (isReallocation) {
-        const prevItemLandedCost =
-          item.settled_landed_cost !== undefined &&
-          item.settled_landed_cost !== null &&
-          Number.isFinite(Number(item.settled_landed_cost))
-            ? Number(item.settled_landed_cost)
-            : (unitCost +
-                (Number(item.allocated_freight) || 0) +
-                (Number(item.allocated_tariff) || 0)) *
-              itemQty;
-        previousCostByVariant.set(
-          item.variant_id,
-          (previousCostByVariant.get(item.variant_id) || 0) + prevItemLandedCost
+    // 2. 逐明细判定是否已完成当前 targetVersion、历史是否已落账，以及准确的 prevLandedCost
+    const macInputsByVariant = new Map();
+    const pendingItemsByVariant = new Map();
+    const standaloneAllocations = [];
+    const planPersistStatements = [];
+    let anyReallocation = false;
+    let hasAlreadyAppliedInTargetVersion = false;
+
+    const buildPlanUpsertStatement = (entry, appliedAtValue = null) =>
+      this.db
+        .prepare(
+          `INSERT INTO purchase_order_cost_allocations (
+             id, purchase_order_id, po_item_id, variant_id, target_version,
+             prev_landed_cost, next_landed_cost, applied_at, created_at
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(po_item_id, target_version) DO UPDATE SET
+             prev_landed_cost = excluded.prev_landed_cost,
+             next_landed_cost = excluded.next_landed_cost,
+             applied_at = COALESCE(purchase_order_cost_allocations.applied_at, excluded.applied_at)
+           WHERE purchase_order_cost_allocations.applied_at IS NULL`
+        )
+        .bind(
+          crypto.randomUUID(),
+          poId,
+          entry.id,
+          entry.variantId || '',
+          targetVersion,
+          entry.prevLandedCost,
+          entry.settled_landed_cost,
+          appliedAtValue,
+          timestamp
         );
+
+    const buildMarkLedgerAppliedStatements = (poItemId) => [
+      this.db
+        .prepare(
+          `UPDATE purchase_order_cost_allocations
+           SET applied_at = ?
+           WHERE po_item_id = ?
+             AND target_version = ?
+             AND applied_at IS NULL`
+        )
+        .bind(timestamp, poItemId, targetVersion),
+      buildPreviousWriteAssertionStatement(this.db),
+    ];
+
+    for (const item of items) {
+      const allocation = allocationById.get(item.id);
+      if (!allocation) continue;
+
+      const existingTargetRow = activeVersionRows.get(item.id);
+      if (existingTargetRow && existingTargetRow.applied_at != null) {
+        hasAlreadyAppliedInTargetVersion = true;
+        continue;
+      }
+
+      const itemQty = allocation.itemQty;
+      const unitCost = allocation.unitCost;
+      const lastApplied = ledgerState.lastAppliedByItemId.get(item.id) || null;
+      const hasItemSettledColumn =
+        item.settled_landed_cost !== undefined &&
+        item.settled_landed_cost !== null &&
+        Number.isFinite(Number(item.settled_landed_cost));
+      const hasItemLegacyAlloc =
+        (Number(item.allocated_freight) || 0) > 0 || (Number(item.allocated_tariff) || 0) > 0;
+
+      // 逐明细判定是否已结算：绝不因 PO 头或同单其他已落账明细误判尚未落账变体为“重分摊”
+      let itemPreviouslySettled = false;
+      let prevItemLandedCost = 0;
+      if (itemQty > 0) {
+        if (lastApplied) {
+          itemPreviouslySettled = true;
+          prevItemLandedCost = Number(lastApplied.next_landed_cost) || 0;
+        } else if (hasItemSettledColumn) {
+          itemPreviouslySettled = true;
+          prevItemLandedCost = Number(item.settled_landed_cost);
+        } else if (hasLegacySettledMarker || hasItemLegacyAlloc) {
+          itemPreviouslySettled = true;
+          prevItemLandedCost =
+            (unitCost +
+              (Number(item.allocated_freight) || 0) +
+              (Number(item.allocated_tariff) || 0)) *
+            itemQty;
+        }
+      }
+
+      if (itemPreviouslySettled) {
+        anyReallocation = true;
+      }
+
+      const enrichedAllocation = {
+        ...allocation,
+        variantId: item.variant_id || null,
+        itemPreviouslySettled,
+        prevLandedCost: prevItemLandedCost,
+      };
+
+      if (ledgerState.available && itemQty > 0) {
+        planPersistStatements.push(buildPlanUpsertStatement(enrichedAllocation, null));
+      }
+
+      if (item.variant_id && itemQty > 0) {
+        const list = pendingItemsByVariant.get(item.variant_id) || [];
+        list.push(enrichedAllocation);
+        pendingItemsByVariant.set(item.variant_id, list);
+
+        const bucket = macInputsByVariant.get(item.variant_id) || {
+          firstTimeQty: 0,
+          firstTimeTotalCost: 0,
+          reallocationQty: 0,
+          reallocationCostDelta: 0,
+        };
+        if (!itemPreviouslySettled) {
+          bucket.firstTimeQty += itemQty;
+          bucket.firstTimeTotalCost += enrichedAllocation.settled_landed_cost;
+        } else {
+          bucket.reallocationQty += itemQty;
+          bucket.reallocationCostDelta +=
+            enrichedAllocation.settled_landed_cost - prevItemLandedCost;
+        }
+        macInputsByVariant.set(item.variant_id, bucket);
+      } else {
+        standaloneAllocations.push(enrichedAllocation);
       }
     }
 
@@ -311,108 +463,162 @@ export class CostAllocationService {
           allocation.id
         );
 
-    const buildVariantMacStatement = (variantId, input) => {
-      const safeArrivedQty = Math.max(0, Number(input.quantity) || 0);
-      const newTotalCost = Number(input.newTotalCost || 0);
-      if (safeArrivedQty <= 0 && newTotalCost <= 0) return null;
-
-      if (!isReallocation) {
-        // 首次结算：标准存量加权移动平均（COALESCE 防 NULL 污染，CAST AS REAL 防 D1 INTEGER 整除截断）
-        return this.db
-          .prepare(
-            `UPDATE product_variants
-             SET cost_price = (
-                   MAX(COALESCE(cost_price, 0.0), 0.0) * MAX(COALESCE(stock_quantity, 0) - ?, 0) + CAST(? AS REAL)
-                 ) / CAST(MAX(COALESCE(stock_quantity, 0), ?) AS REAL),
-                 updated_at = ?
-             WHERE id = ?`
-          )
-          .bind(safeArrivedQty, newTotalCost, safeArrivedQty, timestamp, variantId);
+    const buildVariantMacStatements = (variantId, bucket) => {
+      const macStmts = [];
+      if (bucket.firstTimeQty > 0 || bucket.firstTimeTotalCost > 0) {
+        const safeArrivedQty = Math.max(0, Number(bucket.firstTimeQty) || 0);
+        const newTotalCost = Number(bucket.firstTimeTotalCost || 0);
+        if (safeArrivedQty > 0 || newTotalCost > 0) {
+          // 首次结算：标准存量加权移动平均（COALESCE 防 NULL 污染，CAST AS REAL 防 D1 INTEGER 整除截断）
+          macStmts.push(
+            this.db
+              .prepare(
+                `UPDATE product_variants
+                 SET cost_price = (
+                       MAX(COALESCE(cost_price, 0.0), 0.0) * MAX(COALESCE(stock_quantity, 0) - ?, 0) + CAST(? AS REAL)
+                     ) / CAST(MAX(COALESCE(stock_quantity, 0), ?) AS REAL),
+                     updated_at = ?
+                 WHERE id = ?`
+              )
+              .bind(safeArrivedQty, newTotalCost, safeArrivedQty, timestamp, variantId)
+          );
+        }
       }
 
-      const prevTotalCost = previousCostByVariant.get(variantId) || 0;
-      const costDelta = newTotalCost - prevTotalCost;
-      if (Math.abs(costDelta) < COST_DELTA_EPSILON) {
-        return null;
+      if (bucket.reallocationQty > 0 && Math.abs(bucket.reallocationCostDelta) >= COST_DELTA_EPSILON) {
+        const safeArrivedQty = Math.max(0, Number(bucket.reallocationQty) || 0);
+        const costDelta = Number(bucket.reallocationCostDelta || 0);
+        // 差额增量重分摊（INV-02）：基于该明细自身上次已落账成本精确算差额，严禁反解抹零旧库成本
+        macStmts.push(
+          this.db
+            .prepare(
+              `UPDATE product_variants
+               SET cost_price = CASE
+                     WHEN COALESCE(stock_quantity, 0) > ? THEN
+                       MAX(0.0, COALESCE(cost_price, 0.0) + (CAST(? AS REAL) / CAST(COALESCE(stock_quantity, 1) AS REAL)))
+                     ELSE
+                       MAX(0.0, COALESCE(cost_price, 0.0) + (CAST(? AS REAL) / CAST(? AS REAL)))
+                   END,
+                   updated_at = ?
+               WHERE id = ?`
+            )
+            .bind(safeArrivedQty, costDelta, costDelta, safeArrivedQty, timestamp, variantId)
+        );
       }
-
-      // 差额增量重分摊（INV-02）：
-      // 当在库量 > 本单到货量时按全部在库量摊入差额；部分售出使在库量 <= 本单到货量时，
-      // 按本单到货量摊入单件差额，严禁反解抹零旧库成本，且显式 CAST AS REAL 杜绝 D1 INTEGER 整除截断。
-      return this.db
-        .prepare(
-          `UPDATE product_variants
-           SET cost_price = CASE
-                 WHEN COALESCE(stock_quantity, 0) > ? THEN
-                   MAX(0.0, COALESCE(cost_price, 0.0) + (CAST(? AS REAL) / CAST(COALESCE(stock_quantity, 1) AS REAL)))
-                 ELSE
-                   MAX(0.0, COALESCE(cost_price, 0.0) + (CAST(? AS REAL) / CAST(? AS REAL)))
-               END,
-               updated_at = ?
-           WHERE id = ?`
-        )
-        .bind(safeArrivedQty, costDelta, costDelta, safeArrivedQty, timestamp, variantId);
+      return macStmts;
     };
 
-    const itemsByVariant = new Map();
-    const standaloneAllocations = [];
-    for (const item of items) {
-      const allocation = allocationById.get(item.id);
-      if (!allocation) continue;
-      if (item.variant_id && macInputsByVariant.has(item.variant_id)) {
-        const list = itemsByVariant.get(item.variant_id) || [];
-        list.push(allocation);
-        itemsByVariant.set(item.variant_id, list);
-      } else {
-        standaloneAllocations.push(allocation);
+    const statementGroups = [];
+    const singleBatchGroups = [];
+    for (const [variantId, bucket] of macInputsByVariant.entries()) {
+      const variantAllocations = pendingItemsByVariant.get(variantId) || [];
+      const macStatements = buildVariantMacStatements(variantId, bucket);
+      const itemStatements = variantAllocations.map(buildItemAllocationStatement);
+
+      const chunkLedgerStatements = ledgerState.available
+        ? variantAllocations.flatMap((entry) => buildMarkLedgerAppliedStatements(entry.id))
+        : [];
+      const singleBatchLedgerStatements = ledgerState.available
+        ? variantAllocations.flatMap((entry) => [
+            buildPlanUpsertStatement(entry, timestamp),
+            buildPreviousWriteAssertionStatement(this.db),
+          ])
+        : [];
+
+      const chunkGroupStmts = [...itemStatements, ...macStatements, ...chunkLedgerStatements];
+      const singleGroupStmts = [
+        ...itemStatements,
+        ...macStatements,
+        ...singleBatchLedgerStatements,
+      ];
+      if (chunkGroupStmts.length > 0) {
+        statementGroups.push({ variantIds: [variantId], statements: chunkGroupStmts });
+        singleBatchGroups.push({ variantIds: [variantId], statements: singleGroupStmts });
       }
     }
 
-    const statementGroups = [];
-    for (const [variantId, input] of macInputsByVariant.entries()) {
-      const variantAllocations = itemsByVariant.get(variantId) || [];
-      const macStatement = buildVariantMacStatement(variantId, input);
-      const groupStatements = [
-        ...variantAllocations.map(buildItemAllocationStatement),
-        ...(macStatement ? [macStatement] : []),
-      ];
-      if (groupStatements.length > 0) {
-        statementGroups.push({ variantIds: [variantId], statements: groupStatements });
-      }
-    }
     for (const allocation of standaloneAllocations) {
+      const baseStmt = buildItemAllocationStatement(allocation);
+      const needsLedger = ledgerState.available && allocation.itemQty > 0;
       statementGroups.push({
         variantIds: [],
-        statements: [buildItemAllocationStatement(allocation)],
+        statements: needsLedger
+          ? [baseStmt, ...buildMarkLedgerAppliedStatements(allocation.id)]
+          : [baseStmt],
+      });
+      singleBatchGroups.push({
+        variantIds: [],
+        statements: needsLedger
+          ? [
+              baseStmt,
+              buildPlanUpsertStatement(allocation, timestamp),
+              buildPreviousWriteAssertionStatement(this.db),
+            ]
+          : [baseStmt],
       });
     }
 
+    // 3. P1-5 核心不变量：只有在目标版本全部明细账本行均已应用（applied_at IS NOT NULL）后，
+    //    才由批尾单句推进 purchase_orders.cost_allocation_version，杜绝版本号提前推进导致断点永久丢失！
     const versionGuardStatements = includeVersionGuard
       ? [
-          this.db
-            .prepare(
-              `UPDATE purchase_orders
-               SET cost_allocation_version = COALESCE(cost_allocation_version, 0) + 1,
-                   updated_at = ?
-               WHERE id = ?
-                 AND status = ?
-                 AND COALESCE(cost_allocation_version, 0) = ?`
-            )
-            .bind(timestamp, poId, expectedPoStatus, currentVersion),
+          ledgerState.available
+            ? this.db
+                .prepare(
+                  `UPDATE purchase_orders
+                   SET cost_allocation_version = ?,
+                       updated_at = ?
+                   WHERE id = ?
+                     AND status = ?
+                     AND COALESCE(cost_allocation_version, 0) = ?
+                     AND NOT EXISTS (
+                       SELECT 1
+                       FROM purchase_order_cost_allocations
+                       WHERE purchase_order_id = ?
+                         AND target_version = ?
+                         AND applied_at IS NULL
+                     )`
+                )
+                .bind(
+                  targetVersion,
+                  timestamp,
+                  poId,
+                  expectedPoStatus,
+                  currentVersion,
+                  poId,
+                  targetVersion
+                )
+            : this.db
+                .prepare(
+                  `UPDATE purchase_orders
+                   SET cost_allocation_version = ?,
+                       updated_at = ?
+                   WHERE id = ?
+                     AND status = ?
+                     AND COALESCE(cost_allocation_version, 0) = ?`
+                )
+                .bind(targetVersion, timestamp, poId, expectedPoStatus, currentVersion),
           buildPreviousWriteAssertionStatement(this.db),
         ]
       : [];
 
-    const allStatements = [
-      ...versionGuardStatements,
-      ...statementGroups.flatMap((group) => group.statements),
-    ];
+    const hasPendingWork = statementGroups.length > 0;
+    const needsFinalizeOnly = !hasPendingWork && hasAlreadyAppliedInTargetVersion && includeVersionGuard;
+    const allStatements = hasPendingWork
+      ? [...singleBatchGroups.flatMap((group) => group.statements), ...versionGuardStatements]
+      : needsFinalizeOnly
+        ? [...versionGuardStatements]
+        : [];
 
     return {
-      allocated: statementGroups.length > 0,
-      isReallocation,
+      allocated: hasPendingWork || needsFinalizeOnly,
+      isReallocation: anyReallocation,
+      ledgerAvailable: ledgerState.available,
       currentVersion,
+      targetVersion,
+      planPersistStatements,
       statementGroups,
+      singleBatchGroups,
       versionGuardStatements,
       allStatements,
       variantIds: [...macInputsByVariant.keys()].filter(Boolean),
@@ -423,8 +629,9 @@ export class CostAllocationService {
 
   /**
    * 执行成本分摊并同步刷新商品投影。
-   * 常规规模（总语句 <= 100）在单次 executeAtomicBatch 内原子提交（含 cost_allocation_version CAS）；
-   * 超大采购单（>50 变体）首块即携带版本号 CAS 抢占并按变体原子组安全分块提交。
+   * - 常规规模（单批 <= 100 语句）：在单次 executeAtomicBatch 内原子写入明细账本、MAC 与批尾版本号推进；
+   * - 超大采购单（> 100 语句）：先持久化 `purchase_order_cost_allocations`（applied_at = NULL），
+   *   再按变体原子组幂等分块应用（仅处理 `applied_at IS NULL`），全部块完成后才单句推进 `cost_allocation_version`。
    */
   async allocateCosts(poId, options = {}) {
     const plan = await this.prepareAllocationPlan(poId, {
@@ -444,20 +651,36 @@ export class CostAllocationService {
 
     const committedVariantIds = [];
     let executedBatchCount = 0;
+    let appliedBusinessChunks = 0;
 
     try {
       if (plan.totalStatements <= D1_MAX_BATCH_SIZE) {
         await executeAtomicBatch(this.db, plan.allStatements);
         executedBatchCount = 1;
+        appliedBusinessChunks = 1;
         committedVariantIds.push(...plan.variantIds);
       } else {
-        let chunk = [...plan.versionGuardStatements];
+        // Phase 1：超大 PO 先将目标版本计划持久化进 purchase_order_cost_allocations（applied_at = NULL）
+        if (plan.ledgerAvailable && plan.planPersistStatements.length > 0) {
+          for (let i = 0; i < plan.planPersistStatements.length; i += D1_MAX_BATCH_SIZE) {
+            const persistChunk = plan.planPersistStatements.slice(i, i + D1_MAX_BATCH_SIZE);
+            await executeAtomicBatch(this.db, persistChunk);
+          }
+        }
+
+        // Phase 2：按变体原子组逐块应用（每块 <= 100 语句，且不含版本推进，确保任一块失败时 version 仍为旧值）
+        let chunk = [];
         let chunkVariantIds = [];
 
-        const flushChunk = async () => {
-          if (chunk.length === 0) return;
-          await executeAtomicBatch(this.db, chunk);
+        const flushChunk = async (extraTailStatements = []) => {
+          const statementsToRun =
+            extraTailStatements.length > 0 ? [...chunk, ...extraTailStatements] : chunk;
+          if (statementsToRun.length === 0) return;
+          await executeAtomicBatch(this.db, statementsToRun);
           executedBatchCount += 1;
+          if (chunkVariantIds.length > 0 || chunk.length > 0) {
+            appliedBusinessChunks += 1;
+          }
           if (chunkVariantIds.length > 0) {
             committedVariantIds.push(...chunkVariantIds);
           }
@@ -477,7 +700,20 @@ export class CostAllocationService {
           chunk.push(...group.statements);
           chunkVariantIds.push(...group.variantIds);
         }
-        await flushChunk();
+
+        // Phase 3：全部变体应用完成后才推进 purchase_orders.cost_allocation_version
+        if (
+          plan.versionGuardStatements.length > 0 &&
+          chunk.length + plan.versionGuardStatements.length <= D1_MAX_BATCH_SIZE
+        ) {
+          await flushChunk(plan.versionGuardStatements);
+        } else {
+          await flushChunk();
+          if (plan.versionGuardStatements.length > 0) {
+            await executeAtomicBatch(this.db, plan.versionGuardStatements);
+            executedBatchCount += 1;
+          }
+        }
       }
     } catch (error) {
       if (committedVariantIds.length > 0 && this.productProjectionRefreshService) {
@@ -490,10 +726,14 @@ export class CostAllocationService {
           );
         }
       }
-      if (isPreviousWriteAssertionError(error)) {
-        throw new ConflictError('采购单成本分摊版本已变化，请刷新后重试');
+      const mappedError = isPreviousWriteAssertionError(error)
+        ? new ConflictError('采购单成本分摊版本已变化，请刷新后重试')
+        : error;
+      if (appliedBusinessChunks > 0 && mappedError && typeof mappedError === 'object') {
+        mappedError.partialApplied = true;
+        mappedError.committedVariantIds = [...committedVariantIds];
       }
-      throw error;
+      throw mappedError;
     }
 
     if (plan.variantIds.length > 0 && this.productProjectionRefreshService) {

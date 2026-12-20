@@ -539,27 +539,54 @@ export class OrderCommandService {
           : [];
     const nextLinesForDemand = normalizeLinesForNextStatus(rawNextLinesForDemand, nextStatus);
 
-    const demandTransitions = buildOrderDemandSyncTransitionsByLines({
-      orderId,
-      previousStatus: currentStatus,
-      nextStatus,
-      previousLines,
-      nextLines: nextLinesForDemand,
-      previousFallback: {
-        productId: order.productId,
-        variantId: order.variantId,
-        quantity: order.quantity,
-      },
-      nextFallback: {
-        productId: payloadProductId !== undefined ? payloadProductId : order.productId,
-        variantId: nextVariantId,
-        quantity: nextQuantity,
-      },
-    });
-    const { statements: demandStatements } = this.demandService.buildSyncStatements(
-      demandTransitions,
-      { timestamp }
-    );
+    const existingReservations =
+      typeof this.demandService.queryOrderLineReservationsByOrderIds === 'function'
+        ? (await this.demandService.queryOrderLineReservationsByOrderIds([orderId])).get(orderId) || []
+        : [];
+    let demandStatements = [];
+    if (typeof this.demandService.buildOrderLineReservationSyncStatements === 'function') {
+      const builtDemand = this.demandService.buildOrderLineReservationSyncStatements({
+        orderId,
+        previousStatus: currentStatus,
+        nextStatus,
+        previousLines,
+        nextLines: nextLinesForDemand,
+        existingReservations,
+        previousFallback: {
+          productId: order.productId,
+          variantId: order.variantId,
+          quantity: order.quantity,
+        },
+        nextFallback: {
+          productId: payloadProductId !== undefined ? payloadProductId : order.productId,
+          variantId: nextVariantId,
+          quantity: nextQuantity,
+        },
+        linesRewritten: Boolean(compositePrepared.hasExplicitLines),
+        timestamp,
+      });
+      demandStatements = builtDemand.statements;
+    } else {
+      const demandTransitions = buildOrderDemandSyncTransitionsByLines({
+        orderId,
+        previousStatus: currentStatus,
+        nextStatus,
+        previousLines,
+        nextLines: nextLinesForDemand,
+        previousFallback: {
+          productId: order.productId,
+          variantId: order.variantId,
+          quantity: order.quantity,
+        },
+        nextFallback: {
+          productId: payloadProductId !== undefined ? payloadProductId : order.productId,
+          variantId: nextVariantId,
+          quantity: nextQuantity,
+        },
+      });
+      demandStatements = this.demandService.buildSyncStatements(demandTransitions, { timestamp })
+        .statements;
+    }
 
     const previousVariantIds = collectAffectedVariantIds({
       previousLines,

@@ -4,7 +4,10 @@ import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.j
 import { PurchaseReceiptRepository } from '../repositories/PurchaseReceiptRepository.js';
 import { executeAtomicBatch } from '../lib/db/batch.js';
 import { InventoryService } from './InventoryService.js';
-import { normalizeInventoryWriteError } from './_shared/inventory-write-statements.js';
+import {
+  buildHardAllocationLowerBoundAssertionStatement,
+  normalizeInventoryWriteError,
+} from './_shared/inventory-write-statements.js';
 import { getDomainEventDefinition } from './DomainEventCatalog.js';
 import { projectOrderLineStatus } from './OrderStatusProjectionService.js';
 import { VariantDemandProjectionRefreshService } from './VariantDemandProjectionRefreshService.js';
@@ -21,8 +24,9 @@ import {
   buildPreviousWriteAssertionStatement,
   buildPurchaseOrderItemReceivedQtyStatement,
   buildFinalizeCommandStatements,
-  cleanupReservedCommand,
+  safeCleanupReservedCommand,
   isPreviousWriteAssertionError,
+  queryActiveAllocationsQuantity,
   queryInventoryBalance,
   queryCompatibilityProcurementAggregate,
   replayReservedCommand,
@@ -254,6 +258,17 @@ export class OrderProcurementReceiptReversalService {
       if (inventoryBalance && inventoryBalance.on_hand < reversalQty) {
         throw new BadRequestError('当前库存不足，无法执行收货冲销');
       }
+      if (inventoryBalance && originalReceipt.variant_id) {
+        const activeAllocations = await queryActiveAllocationsQuantity(
+          this.db,
+          originalReceipt.variant_id
+        );
+        if (inventoryBalance.on_hand - reversalQty < activeAllocations) {
+          throw new BadRequestError(
+            `当前可扣减库存不足（现有 ${inventoryBalance.on_hand} 件，其中 ${activeAllocations} 件已被活跃订单硬分配锁定，需冲销 ${reversalQty} 件），无法执行收货冲销`
+          );
+        }
+      }
 
       const poItem = await requirePurchaseOrderItemForPo(
         this.db,
@@ -454,7 +469,19 @@ export class OrderProcurementReceiptReversalService {
             originalReceiptId: receiptId,
           },
         });
-        statements.push(...(mutation?.statements || []));
+        const mutationStatements = Array.isArray(mutation?.statements) ? mutation.statements : [];
+        const hasAllocationLowerBoundGuard = mutationStatements.some((stmt) =>
+          String(stmt?.sql || stmt?._sql || '').includes('order_line_allocations')
+        );
+        statements.push(...mutationStatements);
+        if (!hasAllocationLowerBoundGuard) {
+          statements.push(
+            buildHardAllocationLowerBoundAssertionStatement(this.db, {
+              variantId: originalReceipt.variant_id,
+              afterBalanceUpdated: true,
+            })
+          );
+        }
 
         outboxEvents.push({
           id: crypto.randomUUID(),
@@ -543,12 +570,15 @@ export class OrderProcurementReceiptReversalService {
       } catch (releaseError) {
         console.error('[OrderProcurementReversal] Failed to release resource locks:', releaseError);
       }
-      await cleanupReservedCommand({
-        commandIdempotencyRepo: this.commandIdempotencyRepo,
-        db: this.db,
-        ownsReservation,
-        commandId: commandRecord.command_id,
-      });
+      await safeCleanupReservedCommand(
+        {
+          commandIdempotencyRepo: this.commandIdempotencyRepo,
+          db: this.db,
+          ownsReservation,
+          commandId: commandRecord.command_id,
+        },
+        'OrderProcurementReversal'
+      );
       if (isDuplicateReceiptReversalError(error)) {
         throw new BadRequestError('原始收货记录已冲销，不能重复冲销');
       }

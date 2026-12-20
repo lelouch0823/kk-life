@@ -453,10 +453,11 @@ describe('StocktakeService SOTA real-SQLite regressions (INV-06)', () => {
     expect(balRel.on_hand).toBe(10);
   });
 
-  it('partial stocktake_adjusted outbox reports total_delta of committed chunks only (MEDIUM INV-06)', async () => {
+  it('partial stocktake_adjusted outbox reports total_delta of committed chunks only and commits inside each chunk batch (P2-1 / MEDIUM INV-06)', async () => {
     const db = createTestDb();
     // 15 个变体，每项调账语句组为 9 条 SQL（marker 2 + guard 2 + inventory 5），
-    // 第 1 块装 11 项（99 条语句），第 2 块装剩余 4 项（36 条语句）。
+    // P2-1 多块提交每块预留 2 条 chunk-level Outbox 语句（上限 98）：
+    // 第 1 块装 10 项（90 + 2 = 92 条语句，同 batch 原子写 Outbox），第 2 块装剩余 5 项（45 + 2 = 47 条语句）。
     const variants = Array.from({ length: 15 }, (_, idx) => ({
       id: `var-part-${String(idx + 1).padStart(2, '0')}`,
       stock: 10,
@@ -468,14 +469,14 @@ describe('StocktakeService SOTA real-SQLite regressions (INV-06)', () => {
     const st = await service.create({ createdBy: 'admin-1', notes: 'partial delta test' });
     const detail = await service.findById(st.id);
 
-    // 每项实盘 11（差额 +1），第 1 块 11 项差额和 = 11，第 2 块 4 项差额和 = 4
+    // 每项实盘 11（差额 +1），第 1 块 10 项差额和 = 10，第 2 块 5 项差额和 = 5
     clock = 1710000201000;
     await service.updateItems(
       st.id,
       detail.items.map((item) => ({ itemId: item.id, actualQty: 11 }))
     );
 
-    // 拦截第 2 个调账块抛错（第 1 块 11 项成功落库，第 2 块 4 项模拟基线漂移失败，第 3 批 partial outbox 放行）
+    // 拦截第 2 个调账块抛错（第 1 块 10 项已随同块原子写入 Outbox，第 2 块模拟基线漂移失败）
     const origBatch = db.batch.bind(db);
     let adjustBatchCalls = 0;
     const batchSpy = vi.spyOn(db, 'batch').mockImplementation(async (stmts) => {
@@ -492,18 +493,21 @@ describe('StocktakeService SOTA real-SQLite regressions (INV-06)', () => {
     );
     batchSpy.mockRestore();
 
-    const partialEvent = await db
+    // 验证仅第 1 块自身产生了 1 条事务性 partial Outbox（无 catch 重复补发）
+    const outboxRows = await db
       .prepare(
-        "SELECT payload_json FROM domain_outbox WHERE event_type = 'stocktake_adjusted' AND aggregate_id = ? ORDER BY created_at DESC LIMIT 1"
+        "SELECT payload_json FROM domain_outbox WHERE event_type = 'stocktake_adjusted' AND aggregate_id = ? ORDER BY created_at DESC"
       )
       .bind(st.id)
-      .first();
+      .all();
+    expect(outboxRows.results).toHaveLength(1);
+    const partialEvent = outboxRows.results[0];
     expect(partialEvent).toBeTruthy();
     const payload = JSON.parse(partialEvent.payload_json);
     expect(payload.partial).toBe(true);
-    expect(payload.adjusted_count).toBe(11);
-    expect(payload.variant_ids).toHaveLength(11);
-    // 关键断言：total_delta 仅统计已提交的第 1 块（11），绝不混入未提交的第 2 块（+4 = 15）
-    expect(payload.total_delta).toBe(11);
+    expect(payload.adjusted_count).toBe(10);
+    expect(payload.variant_ids).toHaveLength(10);
+    // 关键断言：total_delta 仅统计已提交的第 1 块（10），绝不混入未提交的第 2 块（+5 = 15）
+    expect(payload.total_delta).toBe(10);
   });
 });

@@ -34,6 +34,11 @@ function getReservedDelta(event = {}) {
   return getQuantityDelta(event);
 }
 
+function getOrderLineId(event = {}) {
+  const raw = event.order_line_id ?? event.orderLineId ?? null;
+  return raw ? String(raw) : null;
+}
+
 export function appendInventoryLedgerEvent(ledger = [], event = {}) {
   return [...ledger, { ...event }];
 }
@@ -67,8 +72,70 @@ export function detectInventoryLedgerAnomalies(ledger = []) {
   return anomalies;
 }
 
+/**
+ * 检测预留事件流中出现 reserved 跌破 0 的异常点（暴露跨单盗扣或重复释放）。
+ *
+ * @param {Array<object>} [ledger=[]]
+ * @returns {Array<{ index: number, eventType: string, reservedDelta: number, reservedAfter: number, orderLineId: string|null }>}
+ */
+export function detectReservationLedgerAnomalies(ledger = []) {
+  const anomalies = [];
+  let runningReserved = 0;
+
+  for (let index = 0; index < ledger.length; index += 1) {
+    const event = ledger[index];
+    const eventType = getEventType(event);
+    if (!RESERVATION_EVENT_TYPES.has(eventType)) continue;
+    const delta = getReservedDelta(event);
+    runningReserved += delta;
+    if (runningReserved < 0) {
+      anomalies.push({
+        index,
+        eventType,
+        reservedDelta: delta,
+        reservedAfter: runningReserved,
+        orderLineId: getOrderLineId(event),
+      });
+    }
+  }
+
+  return anomalies;
+}
+
+/**
+ * 按订单行粒度重放预留事件，返回 Map<orderLineId, heldQty> 与汇总 reserved，
+ * 用于对拍 order_line_reservations 台账与事件流的确定性一致。
+ *
+ * @param {Array<object>} [ledger=[]]
+ * @returns {{ byLine: Record<string, number>, totalReserved: number }}
+ */
+export function projectOrderLineReservations(ledger = []) {
+  const byLine = {};
+  let totalReserved = 0;
+
+  for (const event of Array.isArray(ledger) ? ledger : []) {
+    const eventType = getEventType(event);
+    if (!RESERVATION_EVENT_TYPES.has(eventType)) continue;
+    const delta = getReservedDelta(event);
+    totalReserved = Math.max(totalReserved + delta, 0);
+    const lineId = getOrderLineId(event);
+    if (lineId) {
+      byLine[lineId] = Math.max((byLine[lineId] || 0) + delta, 0);
+    }
+  }
+
+  return { byLine, totalReserved };
+}
+
+/**
+ * 确定性库存余额事件溯源投影：
+ * - 物理事件（STOCK_EVENT_TYPES）无钳制累加至 on_hand；
+ * - 预留事件（RESERVATION_EVENT_TYPES，包含发货成对写入的 reservation_release 与撤发成对写入的
+ *   reservation_hold）累加至 reserved；
+ * - 与 B1 单一原子事件引擎保持严格 1:1 确定性对齐。
+ */
 export function projectInventoryBalances(ledger = []) {
-  const projection = ledger.reduce(
+  const projection = (Array.isArray(ledger) ? ledger : []).reduce(
     (acc, event) => {
       const eventType = getEventType(event);
 
@@ -78,7 +145,7 @@ export function projectInventoryBalances(ledger = []) {
         // 负库存异常必须直接暴露而非被静默吞噬。
         acc.on_hand += getQuantityDelta(event);
       } else if (RESERVATION_EVENT_TYPES.has(eventType)) {
-        // 预留释放允许历史漂移自愈钳位至 0（与 buildBalanceReservedClampedReleaseStatement 一致）
+        // 预留释放允许历史漂移自愈钳位至 0（配合 detectReservationLedgerAnomalies 暴露负越限）
         acc.reserved = Math.max(acc.reserved + getReservedDelta(event), 0);
       }
 

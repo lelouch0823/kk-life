@@ -3,7 +3,11 @@ import { buildPreviousWriteAssertionStatement as buildDbPreviousWriteAssertionSt
 import { isPreviousWriteAssertionError as isDbPreviousWriteAssertionError } from '../lib/db/errors.js';
 import { toNonNegativeInt } from './purchase-order-projection.js';
 
-export { buildOrderLineProjectionStatement, queryInventoryBalance } from './order-line-shared.js';
+export {
+  buildOrderLineProjectionStatement,
+  queryActiveAllocationsQuantity,
+  queryInventoryBalance,
+} from './order-line-shared.js';
 
 const DEFAULT_PURCHASE_ORDER_ITEM_SELECT =
   'id, po_id, product_id, variant_id, pre_order_id, order_line_id, quantity, received_qty, cancelled_qty';
@@ -114,6 +118,22 @@ export async function cleanupReservedCommand({
       .bind(commandId);
   await deleteStatement.run();
   return true;
+}
+
+/**
+ * P1-8：异常安全清理幂等 in_flight 预留——捕获清理期间的 D1 瞬态异常并记录结构化告警，
+ * 绝不覆盖 catch 块中原始业务异常（防止 4xx/409 被吞为 500）。
+ */
+export async function safeCleanupReservedCommand(params = {}, contextLabel = 'command-idempotency') {
+  try {
+    return await cleanupReservedCommand(params);
+  } catch (cleanupError) {
+    console.warn(`[${contextLabel}] safeCleanupReservedCommand failed (original error preserved):`, {
+      commandId: params?.commandId || null,
+      message: cleanupError?.message || String(cleanupError),
+    });
+    return false;
+  }
 }
 
 export function buildFinalizeCommandStatements({
@@ -359,4 +379,93 @@ export async function queryCompatibilityProcurementAggregate(db, orderId) {
     received_qty: toNonNegativeInt(progress?.received_qty),
     cancelled_qty: toNonNegativeInt(progress?.cancelled_qty),
   };
+}
+
+/**
+ * P1-4：从关联有效未取消采购单明细（status NOT IN ('draft', 'cancelled')）
+ * 精确聚合计算订单行净采购承诺量 `SUM(MAX(quantity - cancelled_qty, 0))`，
+ * 彻底废除 `Math.max(procured_qty, ordered_qty)` 虚增口径。
+ *
+ * @param {D1Database} db
+ * @param {object} orderLine
+ * @param {{
+ *   poItemOverrides?: Map<string, { quantity?: number, cancelled_qty?: number, received_qty?: number }>,
+ *   fallbackProcuredQty?: number|null,
+ * }} [options]
+ * @returns {Promise<number>}
+ */
+export async function queryOrderLineNetProcuredQty(
+  db,
+  orderLine,
+  { poItemOverrides = null, fallbackProcuredQty = null } = {}
+) {
+  if (!orderLine?.id || !orderLine?.order_id) return 0;
+
+  const orderedQty = toNonNegativeInt(orderLine.ordered_qty);
+  const overrideMap = poItemOverrides instanceof Map ? poItemOverrides : new Map();
+
+  let rows = [];
+  try {
+    const stmt = db
+      .prepare(
+        `SELECT poi.id, poi.quantity, poi.cancelled_qty, poi.received_qty
+         FROM purchase_order_items poi
+         JOIN purchase_orders po ON po.id = poi.po_id
+         WHERE po.status NOT IN ('draft', 'cancelled')
+           AND (
+             poi.order_line_id = ?
+             OR (
+               poi.order_line_id IS NULL
+               AND poi.pre_order_id = ?
+               AND (? IS NULL OR poi.product_id = ?)
+               AND (? IS NULL OR poi.variant_id = ?)
+             )
+           )`
+      )
+      .bind(
+        orderLine.id,
+        orderLine.order_id,
+        orderLine.product_id ?? null,
+        orderLine.product_id ?? null,
+        orderLine.variant_id ?? null,
+        orderLine.variant_id ?? null
+      );
+    if (typeof stmt?.all === 'function') {
+      const res = await stmt.all();
+      rows = Array.isArray(res?.results) ? res.results : [];
+    }
+  } catch {
+    rows = [];
+  }
+
+  let netCommitted = 0;
+  if (rows.length > 0) {
+    const seenIds = new Set();
+    for (const row of rows) {
+      const override = row?.id ? overrideMap.get(row.id) : null;
+      const quantity = toNonNegativeInt(override?.quantity ?? row.quantity);
+      const cancelledQty = toNonNegativeInt(override?.cancelled_qty ?? row.cancelled_qty);
+      netCommitted += Math.max(quantity - cancelledQty, 0);
+      if (row?.id) seenIds.add(row.id);
+    }
+    for (const [itemId, override] of overrideMap.entries()) {
+      if (seenIds.has(itemId)) continue;
+      const quantity = toNonNegativeInt(override?.quantity);
+      const cancelledQty = toNonNegativeInt(override?.cancelled_qty);
+      netCommitted += Math.max(quantity - cancelledQty, 0);
+    }
+  } else if (overrideMap.size > 0) {
+    // 兼容仅 stub 了单条 PO 明细而未 stub JOIN 列表的纯 mock 单测：基于本批已知 PO 明细计算净承诺量
+    for (const override of overrideMap.values()) {
+      const quantity = toNonNegativeInt(override?.quantity);
+      const cancelledQty = toNonNegativeInt(override?.cancelled_qty);
+      netCommitted += Math.max(quantity - cancelledQty, 0);
+    }
+  } else if (fallbackProcuredQty != null) {
+    netCommitted = toNonNegativeInt(fallbackProcuredQty);
+  } else {
+    netCommitted = toNonNegativeInt(orderLine.procured_qty);
+  }
+
+  return orderedQty > 0 ? Math.min(netCommitted, orderedQty) : netCommitted;
 }

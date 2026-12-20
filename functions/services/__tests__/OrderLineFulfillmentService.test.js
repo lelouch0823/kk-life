@@ -34,6 +34,7 @@ function createDbHarness({
   },
   otherActiveAllocationsQty = 0,
   activeAllocations = [],
+  orderLineReservationRow = null,
 } = {}) {
   const calls = {
     batchedStatements: [],
@@ -68,6 +69,10 @@ function createDbHarness({
 
       if (sql.includes('FROM order_line_allocations') && sql.includes('order_line_id != ?')) {
         statement.first = vi.fn(async () => ({ allocated_qty: otherActiveAllocationsQty }));
+      }
+
+      if (sql.includes('FROM order_line_reservations')) {
+        statement.first = vi.fn(async () => orderLineReservationRow);
       }
 
       if (sql.includes('FROM order_returns') && sql.includes('WHERE order_line_id = ?')) {
@@ -1115,6 +1120,13 @@ describe('OrderLineFulfillmentService', () => {
       },
       otherActiveAllocationsQty: 8,
       activeAllocations: [{ id: 'alloc-1', allocated_qty: 2, released_qty: 0, status: 'active' }],
+      orderLineReservationRow: {
+        order_line_id: 'line-1',
+        order_id: 'order-1',
+        variant_id: 'var-1',
+        held_qty: 2,
+        version: 1,
+      },
     });
     service = new OrderLineFulfillmentService(harness.db, {
       allocationRepo: harness.allocationRepo,
@@ -1448,9 +1460,11 @@ describe('OrderLineFulfillmentService', () => {
       sqlite.close();
     });
 
-    it('P0: allows reserveLine when inventory_balances row does not exist yet but received_qty is ready', async () => {
+    it('P0/P1-3: falls back to product_variants.stock_quantity and initializes inventory_balances when balance row is absent, while rejecting over-physical reserve', async () => {
       const { sqlite, db } = await createSqliteD1();
       sqlite.exec(`
+        INSERT INTO product_variants (id, stock_quantity, updated_at)
+        VALUES ('v-no-bal', 4, 1000);
         INSERT INTO orders (id, order_no, status, delivery_status, archived_at, updated_at)
         VALUES ('o-2', 'SO-2', 'confirmed', 'pending', NULL, 1000);
         INSERT INTO order_lines (id, order_id, product_id, variant_id, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty, cancelled_qty, display_status, updated_at)
@@ -1467,6 +1481,12 @@ describe('OrderLineFulfillmentService', () => {
       await realService.reserveLine('o-2', 'l-2', { quantity: 1 }, { actorName: 'Admin' });
       const lineAfter = sqlite.prepare("SELECT reserved_qty FROM order_lines WHERE id = 'l-2'").get();
       expect(lineAfter.reserved_qty).toBe(4);
+      const balAfter = sqlite.prepare("SELECT on_hand FROM inventory_balances WHERE variant_id = 'v-no-bal'").get();
+      expect(balAfter.on_hand).toBe(4);
+      // 超过真实物理库存（4）即使 ordered_qty=5 也必须拒绝
+      await expect(
+        realService.reserveLine('o-2', 'l-2', { quantity: 1 }, { actorName: 'Admin' })
+      ).rejects.toMatchObject({ statusCode: 409 });
       sqlite.close();
     });
 

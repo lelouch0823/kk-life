@@ -259,7 +259,11 @@ describe('PurchaseOrderService variant dimension', () => {
 
     await service.createFromOrders(['o-1']);
 
-    expect(sqlCalls[0]).toMatch(/FROM order_lines[\s\S]+WHERE order_id IN \(\?\)/);
+    const lockIndex = sqlCalls.findIndex((sql) => sql.includes('command_idempotency'));
+    const orderQueryIndex = sqlCalls.findIndex((sql) => sql.includes('FROM order_lines'));
+    expect(lockIndex).toBeGreaterThanOrEqual(0);
+    expect(orderQueryIndex).toBeGreaterThan(lockIndex);
+    expect(sqlCalls[orderQueryIndex]).toMatch(/FROM order_lines[\s\S]+WHERE order_id IN \(\?\)/);
     expect(queryBinds[0]).toEqual(['o-1', 'o-1']);
   });
 
@@ -555,7 +559,9 @@ describe('PurchaseOrderService variant dimension', () => {
 
     const result = await service.createFromOrders(['o-1']);
     const insertedItems = service.repo.addItems.mock.calls[0][1];
-    const querySql = db.prepare.mock.calls[0][0];
+    const querySql = db.prepare.mock.calls
+      .map((call) => call[0])
+      .find((sql) => sql.includes('FROM orders o'));
 
     expect(querySql).toContain('o.current_data');
     expect(querySql).toContain('o.original_data');

@@ -7,8 +7,51 @@
 import { BlobRepository } from '../../repositories/BlobRepository.js';
 import { now } from './id.js';
 
+const MAX_CAS_CLAIM_ATTEMPTS = 3;
+
 function createBlobRepo(env) {
   return new BlobRepository(env.DB, { now });
+}
+
+/**
+ * 构造 CAS 不可变物理对象键：`cas/<contentHash>/<uuid>`。
+ * 全站 R2 写入一律使用不可变键，杜绝覆写裸 `contentHash` 导致并发 GC ABA 误删。
+ *
+ * @param {string} hash
+ * @returns {string}
+ */
+export function buildImmutableBlobStorageKey(hash) {
+  return `cas/${hash}/${crypto.randomUUID()}`;
+}
+
+async function cleanupOrphanR2Object(env, orphanKey) {
+  if (!orphanKey || !env?.R2_BUCKET || typeof env.R2_BUCKET.delete !== 'function') {
+    return;
+  }
+  try {
+    await env.R2_BUCKET.delete(orphanKey);
+  } catch (cleanupErr) {
+    console.warn(
+      '[CAS] Failed to cleanup orphan immutable R2 object:',
+      orphanKey,
+      cleanupErr?.message || cleanupErr
+    );
+  }
+}
+
+async function cancelUnconsumedStream(body) {
+  if (
+    body &&
+    typeof body === 'object' &&
+    typeof body.cancel === 'function' &&
+    body.locked !== true
+  ) {
+    try {
+      await body.cancel();
+    } catch {
+      // ignore stream cancel errors
+    }
+  }
 }
 
 /**
@@ -20,6 +63,18 @@ function createBlobRepo(env) {
 export async function getBlobByHash(env, hash) {
   if (!hash) return null;
   return createBlobRepo(env).findByHash(hash);
+}
+
+/**
+ * 原子认领活跃（非 deleting）blob 并同步返回真实物理键与元数据（UPDATE ... RETURNING）。
+ *
+ * @param {Object} env - Cloudflare 环境
+ * @param {string} hash - SHA-256 哈希
+ * @returns {Promise<Object|null>}
+ */
+export async function claimActiveBlobReturning(env, hash) {
+  if (!hash) return null;
+  return createBlobRepo(env).claimActiveBlobReturning(hash);
 }
 
 /**
@@ -130,9 +185,119 @@ export async function createFileReference(env, options) {
 }
 
 /**
- * 上传到 R2 并创建/认领 blob 记录。
- * 若检测到同哈希行正处于 deleting 墓碑锁，自动分配不可变物理键 `cas/<hash>/<uuid>`，
- * 避免覆盖正在被 GC 删除的旧 R2 物理对象。
+ * 全站唯一 CAS 写入状态机（`storeFile`、`uploadToBlobStorage` 共享）：
+ * 1. 先执行单条 SQL `UPDATE ... RETURNING` 原子认领活跃 blob，命中直接秒传复用其真实活跃 `storage_key`（零 Read-Then-Increment ABA）；
+ * 2. 未命中则分配全局不可变物理键 `cas/<hash>/<uuid>` 写入 R2（彻底废除可覆写裸 `contentHash` 键）；
+ * 3. 有限轮次竞争建行 / 替换 `deleting` 墓碑 / 重新原子认领；若败北给并发胜出者或最终失败，立即补偿删除本次孤儿 `freshKey`。
+ *
+ * @param {Object} env - Cloudflare 环境
+ * @param {{ hash: string, body: ReadableStream|Uint8Array|ArrayBuffer|File|string, mimeType: string, size: number, tryClaimFirst?: boolean }} options
+ * @returns {Promise<{ storageKey: string, size: number, mimeType: string, instantUpload: boolean, claimedBlobRef: boolean }>}
+ */
+export async function claimOrUploadCasBlob(
+  env,
+  { hash, body, mimeType, size, tryClaimFirst = true }
+) {
+  const normalizedHash = String(hash || '').trim();
+  if (!normalizedHash) {
+    throw new Error('CAS blob hash is required');
+  }
+
+  const canUseDb = typeof env?.DB?.prepare === 'function';
+  const repo = canUseDb ? createBlobRepo(env) : null;
+
+  if (tryClaimFirst && repo) {
+    const claimed = await repo.claimActiveBlobReturning(normalizedHash);
+    if (claimed) {
+      await cancelUnconsumedStream(body);
+      return {
+        storageKey: claimed.storage_key || normalizedHash,
+        size: Number(claimed.size ?? size) || 0,
+        mimeType: claimed.mime_type || mimeType,
+        instantUpload: true,
+        claimedBlobRef: true,
+      };
+    }
+  }
+
+  const freshKey = buildImmutableBlobStorageKey(normalizedHash);
+  await env.R2_BUCKET.put(freshKey, body, {
+    httpMetadata: { contentType: mimeType },
+  });
+
+  if (!repo) {
+    return {
+      storageKey: freshKey,
+      size: Number(size) || 0,
+      mimeType,
+      instantUpload: false,
+      claimedBlobRef: false,
+    };
+  }
+
+  let claimedResult = null;
+  try {
+    for (let attempt = 0; attempt < MAX_CAS_CLAIM_ATTEMPTS; attempt += 1) {
+      const { inserted } = await repo.create(normalizedHash, size, mimeType, {
+        storageKey: freshKey,
+      });
+      if (inserted) {
+        claimedResult = {
+          storageKey: freshKey,
+          size: Number(size) || 0,
+          mimeType,
+          instantUpload: false,
+          claimedBlobRef: true,
+        };
+        return claimedResult;
+      }
+
+      const replaced = await repo.replaceDeletingBlobWithNewPhysicalKey({
+        contentHash: normalizedHash,
+        storageKey: freshKey,
+        size,
+        mimeType,
+      });
+      if (replaced) {
+        claimedResult = {
+          storageKey: freshKey,
+          size: Number(size) || 0,
+          mimeType,
+          instantUpload: false,
+          claimedBlobRef: true,
+        };
+        return claimedResult;
+      }
+
+      const reclaimed = await repo.claimActiveBlobReturning(normalizedHash);
+      if (reclaimed) {
+        const winningKey = reclaimed.storage_key || normalizedHash;
+        if (winningKey !== freshKey) {
+          await cleanupOrphanR2Object(env, freshKey);
+        }
+        claimedResult = {
+          storageKey: winningKey,
+          size: Number(reclaimed.size ?? size) || 0,
+          mimeType: reclaimed.mime_type || mimeType,
+          instantUpload: false,
+          claimedBlobRef: true,
+        };
+        return claimedResult;
+      }
+    }
+
+    throw new Error(`Failed to claim CAS blob reference for ${normalizedHash}`);
+  } catch (err) {
+    if (!claimedResult) {
+      await cleanupOrphanR2Object(env, freshKey);
+    }
+    throw err;
+  }
+}
+
+/**
+ * 上传到 R2 并创建/认领 blob 记录（统一委托 `claimOrUploadCasBlob`）。
+ * 始终使用不可变物理键 `cas/<hash>/<uuid>`，且在竞争败北时自动清理本次孤儿键。
  *
  * @param {Object} env - Cloudflare 环境
  * @param {string} hash - 内容哈希
@@ -142,57 +307,12 @@ export async function createFileReference(env, options) {
  * @returns {Promise<{ storageKey: string }>}
  */
 export async function uploadToBlobStorage(env, hash, stream, mimeType, size) {
-  const repo = createBlobRepo(env);
-  const existing = typeof env?.DB?.prepare === 'function' ? await repo.findByHash(hash) : null;
-
-  if (existing?.gc_state === 'deleting') {
-    const freshStorageKey = `cas/${hash}/${crypto.randomUUID()}`;
-    await env.R2_BUCKET.put(freshStorageKey, stream, {
-      httpMetadata: { contentType: mimeType },
-    });
-
-    const replaced = await repo.replaceDeletingBlobWithNewPhysicalKey({
-      contentHash: hash,
-      storageKey: freshStorageKey,
-      size,
-      mimeType,
-    });
-    if (replaced) {
-      return { storageKey: freshStorageKey };
-    }
-
-    // GC 刚在 R2 上传期间完成了 DELETE：尝试用新物理键重新建行或认领并发写入行
-    const { inserted } = await repo.create(hash, size, mimeType, { storageKey: freshStorageKey });
-    if (inserted) {
-      return { storageKey: freshStorageKey };
-    }
-    const claimed = await repo.incrementRefCount(hash);
-    if (claimed) {
-      const active = await repo.findByHash(hash);
-      return { storageKey: active?.storage_key || hash };
-    }
-    throw new Error(`Failed to claim CAS blob reference for ${hash}`);
-  }
-
-  // 常规路径：使用哈希作为初始 R2 key
-  await env.R2_BUCKET.put(hash, stream, {
-    httpMetadata: { contentType: mimeType },
+  const result = await claimOrUploadCasBlob(env, {
+    hash,
+    body: stream,
+    mimeType,
+    size,
+    tryClaimFirst: true,
   });
-
-  // 创建 blob 记录；若并发撞主键则补增引用计数并校验认领结果（防止静默丢失引用）
-  const inserted = await createBlob(env, hash, size, mimeType, { storageKey: hash });
-  if (!inserted) {
-    const claimed = await incrementRefCount(env, hash);
-    if (!claimed) {
-      const reinserted = await createBlob(env, hash, size, mimeType, { storageKey: hash });
-      if (!reinserted) {
-        const reclaimed = await incrementRefCount(env, hash);
-        if (!reclaimed) {
-          throw new Error(`Failed to claim CAS blob reference for ${hash}`);
-        }
-      }
-    }
-  }
-
-  return { storageKey: hash };
+  return { storageKey: result.storageKey };
 }

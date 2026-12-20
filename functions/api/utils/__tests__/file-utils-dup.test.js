@@ -5,11 +5,8 @@ const mocks = vi.hoisted(() => ({
   computedHash: 'a'.repeat(64),
   spoofedHash: 'b'.repeat(64),
   sha256Hex: vi.fn(async () => 'a'.repeat(64)),
-  getBlobByHash: vi.fn(),
-  createBlob: vi.fn(),
-  incrementRefCount: vi.fn(),
+  claimOrUploadCasBlob: vi.fn(),
   decrementRefCount: vi.fn(),
-  replaceDeletingBlobWithNewPhysicalKey: vi.fn(),
 }));
 
 // Mock dependencies
@@ -20,11 +17,8 @@ vi.mock('../id.js', () => ({
 }));
 
 vi.mock('../blob-utils.js', () => ({
-  getBlobByHash: mocks.getBlobByHash,
-  createBlob: mocks.createBlob,
-  incrementRefCount: mocks.incrementRefCount,
+  claimOrUploadCasBlob: mocks.claimOrUploadCasBlob,
   decrementRefCount: mocks.decrementRefCount,
-  replaceDeletingBlobWithNewPhysicalKey: mocks.replaceDeletingBlobWithNewPhysicalKey,
 }));
 
 // Mock FileRepository
@@ -64,16 +58,18 @@ describe('storeFile - Duplicate Handling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.sha256Hex.mockResolvedValue(mocks.computedHash);
-    mocks.getBlobByHash.mockResolvedValue(null);
-    mocks.createBlob.mockResolvedValue(true);
-    mocks.incrementRefCount.mockResolvedValue(true);
+    mocks.claimOrUploadCasBlob.mockImplementation(async (_env, { hash, size, mimeType }) => ({
+      storageKey: `cas/${hash}/unit-uuid`,
+      size,
+      mimeType,
+      instantUpload: false,
+      claimedBlobRef: true,
+    }));
     mocks.decrementRefCount.mockResolvedValue(false);
-    mocks.replaceDeletingBlobWithNewPhysicalKey.mockResolvedValue(false);
     mockCreate.mockResolvedValue({ id: 'file-id-123' });
   });
 
   it('Scenario A: Same Name + Same Hash -> Instant Upload (Duplicate)', async () => {
-    // Mock existing file with same name and hash
     mockFindByNameInFolder.mockResolvedValueOnce({
       id: 'existing-id',
       name: 'test.png',
@@ -88,53 +84,54 @@ describe('storeFile - Duplicate Handling', () => {
     expect(result.instantUpload).toBe(true);
     expect(result.isDuplicate).toBe(true);
     expect(result.id).toBe('existing-id');
-    expect(mockCreate).not.toHaveBeenCalled(); // No new DB record
-    expect(env.R2_BUCKET.put).not.toHaveBeenCalled(); // No R2 upload
+    expect(mockCreate).not.toHaveBeenCalled();
+    expect(mocks.claimOrUploadCasBlob).not.toHaveBeenCalled();
   });
 
   it('Scenario B: Same Name + Diff Hash -> Auto Rename', async () => {
     const existingFile = {
       id: 'existing-id',
       name: 'test.png',
-      content_hash: 'diff-hash', // Different hash
+      content_hash: 'diff-hash',
     };
 
-    // 1. storeFile checking 'test.png' -> Found
     mockFindByNameInFolder.mockResolvedValueOnce(existingFile);
-
-    // 2. generateUniqueName checking 'test.png' -> Found (enter loop)
     mockFindByNameInFolder.mockResolvedValueOnce(existingFile);
-
-    // 3. generateUniqueName checking 'test (1).png' -> Not Found (exit loop)
     mockFindByNameInFolder.mockResolvedValueOnce(null);
-
-    // Mock blob utils (new blob)
-    mocks.getBlobByHash.mockResolvedValue(null);
 
     const result = await storeFile(env, file, { folderId: 'root' });
 
-    expect(result.name).toBe('test (1).png'); // Renamed
+    expect(result.name).toBe('test (1).png');
     expect(result.isDuplicate).toBeUndefined();
     expect(mockCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'test (1).png',
         originalName: 'test.png',
+        storageKey: `cas/${mocks.computedHash}/unit-uuid`,
       })
     );
-    expect(env.R2_BUCKET.put).toHaveBeenCalled();
+    expect(mocks.claimOrUploadCasBlob).toHaveBeenCalledTimes(1);
   });
 
-  it('Scenario C: New File -> Normal Upload', async () => {
+  it('Scenario C: New File -> Delegates to unified CAS state machine with immutable key', async () => {
     mockFindByNameInFolder.mockResolvedValue(null);
-    mocks.getBlobByHash.mockResolvedValue(null);
 
     const result = await storeFile(env, file, { folderId: 'root' });
 
     expect(result.name).toBe('test.png');
+    expect(result.storageKey).toBe(`cas/${mocks.computedHash}/unit-uuid`);
     expect(mockCreate).toHaveBeenCalled();
-    expect(env.R2_BUCKET.put).toHaveBeenCalled();
-    const putBody = env.R2_BUCKET.put.mock.calls[0][1];
-    expect(putBody.byteLength).toBe(file.size);
+    expect(mocks.claimOrUploadCasBlob).toHaveBeenCalledWith(
+      env,
+      expect.objectContaining({
+        hash: mocks.computedHash,
+        mimeType: 'image/png',
+        size: file.size,
+        tryClaimFirst: true,
+      })
+    );
+    const callArg = mocks.claimOrUploadCasBlob.mock.calls[0][1];
+    expect(callArg.body.byteLength).toBe(file.size);
   });
 
   it('rejects caller-provided contentHash values that are not SHA-256 hex', async () => {
@@ -145,7 +142,7 @@ describe('storeFile - Duplicate Handling', () => {
       })
     ).rejects.toThrow('Invalid contentHash');
 
-    expect(env.R2_BUCKET.put).not.toHaveBeenCalled();
+    expect(mocks.claimOrUploadCasBlob).not.toHaveBeenCalled();
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
@@ -159,8 +156,7 @@ describe('storeFile - Duplicate Handling', () => {
       })
     ).rejects.toThrow('contentHash does not match file content');
 
-    expect(mocks.getBlobByHash).not.toHaveBeenCalled();
-    expect(env.R2_BUCKET.put).not.toHaveBeenCalled();
+    expect(mocks.claimOrUploadCasBlob).not.toHaveBeenCalled();
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
@@ -172,33 +168,35 @@ describe('storeFile - Duplicate Handling', () => {
       })
     ).rejects.toThrow('Invalid originalHash');
 
-    expect(env.R2_BUCKET.put).not.toHaveBeenCalled();
+    expect(mocks.claimOrUploadCasBlob).not.toHaveBeenCalled();
     expect(mockCreate).not.toHaveBeenCalled();
   });
 
-  it('re-uploads to R2 and recreates blob when createBlob conflicts and incrementRefCount loses to concurrent delete', async () => {
+  it('propagates instantUpload flag returned by atomic CAS claim', async () => {
     mockFindByNameInFolder.mockResolvedValue(null);
-    mocks.getBlobByHash.mockResolvedValueOnce(null);
-    mocks.createBlob
-      .mockResolvedValueOnce(false) // conflict with about-to-be-deleted blob
-      .mockResolvedValueOnce(true); // re-created after re-upload
-    mocks.incrementRefCount.mockResolvedValueOnce(false); // concurrently deleted before increment
+    mocks.claimOrUploadCasBlob.mockResolvedValueOnce({
+      storageKey: `cas/${mocks.computedHash}/claimed-uuid`,
+      size: 7,
+      mimeType: 'image/png',
+      instantUpload: true,
+      claimedBlobRef: true,
+    });
 
     const result = await storeFile(env, file, { folderId: 'root' });
 
-    expect(result.id).toBe('file-id-123');
-    // CAT-11 / OUT-03：竞争失败后重新落盘必须分配全新不可变物理键 cas/<hash>/<uuid>，防止与并发 GC 触发 ABA 误删
-    expect(result.storageKey).toMatch(new RegExp(`^cas/${mocks.computedHash}/[0-9a-f-]+$`));
-    expect(env.R2_BUCKET.put).toHaveBeenCalledTimes(2);
-    expect(mocks.createBlob).toHaveBeenCalledTimes(2);
-    expect(mocks.incrementRefCount).toHaveBeenCalledTimes(1);
-    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(result.instantUpload).toBe(true);
+    expect(result.storageKey).toBe(`cas/${mocks.computedHash}/claimed-uuid`);
   });
 
   it('compensates blob ref_count via decrementRefCount when fileRepo.create fails on CAS upload', async () => {
     mockFindByNameInFolder.mockResolvedValue(null);
-    mocks.getBlobByHash.mockResolvedValueOnce({ content_hash: mocks.computedHash });
-    mocks.incrementRefCount.mockResolvedValueOnce(true);
+    mocks.claimOrUploadCasBlob.mockResolvedValueOnce({
+      storageKey: `cas/${mocks.computedHash}/claimed-uuid`,
+      size: 7,
+      mimeType: 'image/png',
+      instantUpload: true,
+      claimedBlobRef: true,
+    });
     mockCreate.mockRejectedValueOnce(new Error('D1 constraint error'));
 
     await expect(storeFile(env, file, { folderId: 'root' })).rejects.toThrow('D1 constraint error');
@@ -222,71 +220,15 @@ describe('storeFile - Duplicate Handling', () => {
     expect(mocks.decrementRefCount).not.toHaveBeenCalled();
   });
 
-  it('CAT-11 ABA: never overwrites old contentHash key when existing active blob loses incrementRefCount to concurrent GC', async () => {
+  it('propagates CAS claim failure errors without creating file row', async () => {
     mockFindByNameInFolder.mockResolvedValue(null);
-    // 快照读到 gc_state='active'，但在 incrementRefCount 前已被 GC 切入 deleting 导致认领返回 false
-    mocks.getBlobByHash.mockResolvedValueOnce({
-      content_hash: mocks.computedHash,
-      storage_key: mocks.computedHash,
-      gc_state: 'active',
-    });
-    mocks.incrementRefCount.mockResolvedValueOnce(false);
-    mocks.replaceDeletingBlobWithNewPhysicalKey.mockResolvedValueOnce(true);
-
-    const result = await storeFile(env, file, { folderId: 'root' });
-
-    expect(env.R2_BUCKET.put).toHaveBeenCalledTimes(1);
-    const putKey = env.R2_BUCKET.put.mock.calls[0][0];
-    expect(putKey).not.toBe(mocks.computedHash);
-    expect(putKey).toMatch(new RegExp(`^cas/${mocks.computedHash}/[0-9a-f-]+$`));
-    expect(result.storageKey).toBe(putKey);
-    expect(env.R2_BUCKET.delete).not.toHaveBeenCalled();
-  });
-
-  it('CAT-11 ABA: deletes orphan freshKey when another concurrent uploader wins the CAS key', async () => {
-    const winningKey = `cas/${mocks.computedHash}/winner-uuid`;
-    mockFindByNameInFolder.mockResolvedValue(null);
-    mocks.getBlobByHash
-      .mockResolvedValueOnce({
-        content_hash: mocks.computedHash,
-        storage_key: mocks.computedHash,
-        gc_state: 'deleting',
-      })
-      .mockResolvedValueOnce({
-        content_hash: mocks.computedHash,
-        storage_key: winningKey,
-        gc_state: 'active',
-      });
-    mocks.replaceDeletingBlobWithNewPhysicalKey.mockResolvedValueOnce(false);
-    mocks.createBlob.mockResolvedValueOnce(false);
-    mocks.incrementRefCount.mockResolvedValueOnce(true);
-
-    const result = await storeFile(env, file, { folderId: 'root' });
-
-    expect(result.storageKey).toBe(winningKey);
-    const orphanKey = env.R2_BUCKET.put.mock.calls[0][0];
-    expect(orphanKey).not.toBe(winningKey);
-    expect(env.R2_BUCKET.delete).toHaveBeenCalledTimes(1);
-    expect(env.R2_BUCKET.delete).toHaveBeenCalledWith(orphanKey);
-  });
-
-  it('CAT-11 ABA: deletes orphan freshKey when claiming fails and throws', async () => {
-    mockFindByNameInFolder.mockResolvedValue(null);
-    mocks.getBlobByHash.mockResolvedValueOnce({
-      content_hash: mocks.computedHash,
-      storage_key: mocks.computedHash,
-      gc_state: 'deleting',
-    });
-    mocks.replaceDeletingBlobWithNewPhysicalKey.mockResolvedValueOnce(false);
-    mocks.createBlob.mockResolvedValueOnce(false);
-    mocks.incrementRefCount.mockResolvedValueOnce(false);
+    mocks.claimOrUploadCasBlob.mockRejectedValueOnce(
+      new Error('Failed to claim CAS blob reference')
+    );
 
     await expect(storeFile(env, file, { folderId: 'root' })).rejects.toThrow(
       /Failed to claim CAS blob reference/
     );
-
-    const orphanKey = env.R2_BUCKET.put.mock.calls[0][0];
-    expect(env.R2_BUCKET.delete).toHaveBeenCalledTimes(1);
-    expect(env.R2_BUCKET.delete).toHaveBeenCalledWith(orphanKey);
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 });

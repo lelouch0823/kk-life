@@ -232,7 +232,8 @@ export function buildOrderDemandSyncTransitionsByLines({
     return [];
   }
 
-  // 按变体汇总净持有差额：兼容行重写后 lineId 变化且同变体仍继续持有的场景
+  // 按变体汇总净持有差额，同时保留逐行明细 lineDeltas，
+  // 确保多行同变体订单也能在 order_line_reservations 台账中精准记录每行 held_qty。
   const variantTotals = new Map();
   const ensureEntry = (variantId) => {
     if (!variantTotals.has(variantId)) {
@@ -241,6 +242,7 @@ export function buildOrderDemandSyncTransitionsByLines({
         previousQty: 0,
         nextQty: 0,
         lineIds: new Set(),
+        lineById: new Map(),
         productId: null,
       });
     }
@@ -249,21 +251,49 @@ export function buildOrderDemandSyncTransitionsByLines({
 
   for (const line of previousDemandLines) {
     const entry = ensureEntry(line.variantId);
-    if (previousActive) entry.previousQty += line.quantity;
-    if (line.orderLineId) entry.lineIds.add(line.orderLineId);
+    const prevHeld = previousActive ? line.quantity : 0;
+    entry.previousQty += prevHeld;
+    if (line.orderLineId) {
+      entry.lineIds.add(line.orderLineId);
+      const lineEntry = entry.lineById.get(line.orderLineId) || {
+        orderLineId: line.orderLineId,
+        variantId: line.variantId,
+        previousQty: 0,
+        nextQty: 0,
+      };
+      lineEntry.previousQty += prevHeld;
+      entry.lineById.set(line.orderLineId, lineEntry);
+    }
     if (line.productId && !entry.productId) entry.productId = line.productId;
   }
   for (const line of nextDemandLines) {
     const entry = ensureEntry(line.variantId);
-    if (nextActive) entry.nextQty += line.quantity;
-    if (line.orderLineId) entry.lineIds.add(line.orderLineId);
+    const nextHeld = nextActive ? line.quantity : 0;
+    entry.nextQty += nextHeld;
+    if (line.orderLineId) {
+      entry.lineIds.add(line.orderLineId);
+      const lineEntry = entry.lineById.get(line.orderLineId) || {
+        orderLineId: line.orderLineId,
+        variantId: line.variantId,
+        previousQty: 0,
+        nextQty: 0,
+      };
+      lineEntry.nextQty += nextHeld;
+      entry.lineById.set(line.orderLineId, lineEntry);
+    }
     if (line.productId) entry.productId = line.productId;
   }
 
   const transitions = [];
   for (const entry of variantTotals.values()) {
     const reservedDelta = entry.nextQty - entry.previousQty;
-    if (reservedDelta === 0) continue;
+    const lineDeltas = [...entry.lineById.values()]
+      .map((item) => ({
+        ...item,
+        delta: item.nextQty - item.previousQty,
+      }))
+      .filter((item) => item.delta !== 0);
+    if (reservedDelta === 0 && lineDeltas.length === 0) continue;
     const lineIdList = [...entry.lineIds];
     transitions.push({
       orderId,
@@ -274,6 +304,7 @@ export function buildOrderDemandSyncTransitionsByLines({
       toStatus: normalizedNextStatus,
       quantity: reservedDelta > 0 ? entry.nextQty : entry.previousQty,
       reservedDelta,
+      ...(lineDeltas.length > 0 ? { lineDeltas } : {}),
       ...(previousActive && nextActive ? { reason: 'quantity_adjusted' } : {}),
     });
   }

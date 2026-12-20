@@ -144,11 +144,16 @@ describe('InventoryService', () => {
       totalQty: 7,
     });
     expect(db.batch).toHaveBeenCalledTimes(1);
-    // 每个变更 4 条语句 + 正/负增量均追加 1 条 changes() 断言（防止对不存在 variantId 写入孤儿余额/台账）= 10
-    expect(db.batch.mock.calls[0][0]).toHaveLength(10);
+    // 正增量 5 条（stock + changes() + balance + ledger + events）+ 负非发货增量 6 条（额外追加 P1-3 硬分配下界断言）= 11
+    expect(db.batch.mock.calls[0][0]).toHaveLength(11);
     expect(
       db.batch.mock.calls[0][0].some((statement) =>
         statement.sql.includes("json_extract(CASE WHEN changes() = 1")
+      )
+    ).toBe(true);
+    expect(
+      db.batch.mock.calls[0][0].some((statement) =>
+        statement.sql.includes('FROM order_line_allocations')
       )
     ).toBe(true);
     expect(run).not.toHaveBeenCalled();
@@ -266,23 +271,23 @@ describe('InventoryService', () => {
     };
     service = new InventoryService(db, variantRepo, { productProjectionRefreshService });
 
-    // 20 mutations × 5 statements each = 100 statements -> fits in ONE atomic D1 batch
-    const exactLimitMutations = Array.from({ length: 20 }, (_, idx) => ({
+    // 16 negative non-shipment mutations × 6 statements each = 96 statements -> fits in ONE atomic D1 batch
+    const exactLimitMutations = Array.from({ length: 16 }, (_, idx) => ({
       type: 'manual_adjustment',
       variantId: `var-${idx + 1}`,
       quantityDelta: -1,
     }));
     await service.applyBatch(exactLimitMutations);
-    expect(batchSizes).toEqual([100]);
+    expect(batchSizes).toEqual([96]);
 
-    // 21 mutations × 5 statements each = 105 statements -> must fail closed instead of splitting across non-atomic batches
-    const oversizedMutations = Array.from({ length: 21 }, (_, idx) => ({
+    // 17 negative non-shipment mutations × 6 statements each = 102 statements -> must fail closed instead of splitting across non-atomic batches
+    const oversizedMutations = Array.from({ length: 17 }, (_, idx) => ({
       type: 'manual_adjustment',
       variantId: `var-${idx + 1}`,
       quantityDelta: -1,
     }));
     await expect(service.applyBatch(oversizedMutations)).rejects.toBeInstanceOf(BadRequestError);
-    expect(batchSizes).toEqual([100]);
+    expect(batchSizes).toEqual([96]);
   });
 
   it('P1: maps malformed json from stock changes() assertion to 409 ConflictError for both negative and positive deltas', async () => {

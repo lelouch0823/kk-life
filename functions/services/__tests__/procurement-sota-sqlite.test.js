@@ -96,6 +96,31 @@ function createProcurementSqliteDb() {
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    CREATE TABLE order_line_allocations (
+      id TEXT PRIMARY KEY,
+      order_line_id TEXT NOT NULL,
+      variant_id TEXT,
+      inventory_event_id TEXT,
+      allocated_qty INTEGER NOT NULL DEFAULT 0,
+      released_qty INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'active',
+      allocated_at INTEGER NOT NULL DEFAULT 0,
+      released_at INTEGER,
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE purchase_order_cost_allocations (
+      id TEXT PRIMARY KEY,
+      purchase_order_id TEXT NOT NULL,
+      po_item_id TEXT NOT NULL,
+      variant_id TEXT NOT NULL,
+      target_version INTEGER NOT NULL,
+      prev_landed_cost REAL NOT NULL,
+      next_landed_cost REAL NOT NULL,
+      applied_at INTEGER,
+      created_at INTEGER NOT NULL,
+      UNIQUE(po_item_id, target_version)
+    );
     CREATE TABLE purchase_orders (
       id TEXT PRIMARY KEY,
       po_no TEXT UNIQUE NOT NULL,

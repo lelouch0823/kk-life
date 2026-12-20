@@ -21,11 +21,7 @@ import {
   InstantUploadSchema,
   UpdateFileSchema,
 } from '../../schemas/file.js';
-import {
-  getBlobByHash,
-  incrementRefCount,
-  decrementRefCount,
-} from '../../../../api/utils/blob-utils.js';
+import { claimActiveBlobReturning, decrementRefCount } from '../../../../api/utils/blob-utils.js';
 import { generateUniqueName } from '../../../../api/utils/file-utils.js';
 
 const app = new Hono();
@@ -259,17 +255,8 @@ app.post(
       return c.json({ success: true, data: { exists: false } });
     }
 
-    // 2. 复用其已存储内容：兼容 0123_ 不可变物理键（content_hash 为逻辑 CAS 键，blob.storage_key 为 R2 物理键）；
-    //    若 blob 正处于 deleting 墓碑锁，严禁秒传复用旧物理键，退回完整上传
+    // 2. 确定逻辑 CAS 键（content_hash），先检测目标目录同名同内容文件（场景 A，不增引用、不建行）
     const blobHash = sourceFile.content_hash || sourceFile.storage_key;
-    const blob = await getBlobByHash(env, blobHash);
-    if (!blob || blob.gc_state === 'deleting') {
-      return c.json({ success: true, data: { exists: false } });
-    }
-    const effectiveStorageKey = blob.storage_key || sourceFile.storage_key;
-
-    // 3. 目标目录已存在同名同内容文件：直接返回既有行（与 storeFile 场景 A 一致），
-    //    不建行、不加引用
     const sameName = await repo.findByNameInFolder(targetFolderId, name);
     if (sameName && sameName.content_hash === blobHash) {
       return c.json({
@@ -289,14 +276,19 @@ app.post(
       });
     }
 
-    // 4. 认领 blob 引用（B4 + 0123 墓碑锁语义）：changes()=1 且 gc_state != 'deleting' 才拿到引用权；
-    //    认领失败 = 行正在 GC 或已被清理，回退完整上传兜底
-    const claimed = await incrementRefCount(env, blobHash);
-    if (!claimed) {
+    // 3. 单条 SQL `UPDATE ... RETURNING` 原子认领活跃（非 deleting）blob 并直接拿到真实活跃物理键，
+    //    彻底根除 `getBlobByHash -> incrementRefCount` Read-Then-Increment ABA 物理键错绑；
+    //    认领失败（不存在或正处于 deleting 墓碑锁）则回退完整上传
+    const claimedBlob = await claimActiveBlobReturning(env, blobHash);
+    if (!claimedBlob) {
       return c.json({ success: true, data: { exists: false } });
     }
+    const effectiveStorageKey = claimedBlob.storage_key || sourceFile.storage_key;
+    const effectiveSize = Number(claimedBlob.size) || Number(sourceFile.size) || 0;
+    const effectiveMimeType =
+      claimedBlob.mime_type || sourceFile.mime_type || 'application/octet-stream';
 
-    // 5. 在目标目录创建文件行（同名不同内容时自动重命名，与 storeFile 场景 B 一致）；
+    // 4. 在目标目录创建文件行（同名不同内容时自动重命名，与 storeFile 场景 B 一致）；
     //    若建行失败，必须补偿 decrementRefCount 防止 blobs.ref_count 永久泄漏
     let finalName;
     const fileId = generateId();
@@ -309,8 +301,8 @@ app.post(
         name: finalName,
         originalName: name,
         storageKey: effectiveStorageKey,
-        size: Number(blob.size) || Number(sourceFile.size) || 0,
-        mimeType: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
+        size: effectiveSize,
+        mimeType: effectiveMimeType,
         contentHash: blobHash,
         originalHash: original_hash,
         createdBy: user?.id || null,
@@ -330,6 +322,10 @@ app.post(
       throw createErr;
     }
 
+    const safeActor = {
+      id: user?.id || null,
+      name: user?.name || user?.username || null,
+    };
     await publishSingleDomainEventAndPoll(
       c,
       {
@@ -341,13 +337,13 @@ app.post(
             id: fileId,
             folder_id: targetFolderId,
             filename: finalName,
-            size: Number(blob.size) || Number(sourceFile.size) || 0,
-            type: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
+            size: effectiveSize,
+            type: effectiveMimeType,
             uploadTime: new Date(nowMs).toISOString(),
             url: getFileUrl(effectiveStorageKey),
-            uploader: user?.name || user?.username || user?.id || 'admin',
+            uploader: safeActor.name || safeActor.id || 'admin',
           },
-          user,
+          user: safeActor,
         },
       },
       `file-instant-upload:${fileId}`
@@ -372,8 +368,8 @@ app.post(
           id: fileId,
           name: finalName,
           url: getFileUrl(effectiveStorageKey),
-          mimeType: blob.mime_type || sourceFile.mime_type || 'application/octet-stream',
-          size: Number(blob.size) || Number(sourceFile.size) || 0,
+          mimeType: effectiveMimeType,
+          size: effectiveSize,
           instantUpload: true,
         },
       },

@@ -554,13 +554,18 @@ export class PurchaseOrderService {
             // 已持有整单 purchase_order 锁，直接委托 costAllocationService，避免重复重入锁
             allocationResult = await this.costAllocationService.allocateCosts(poId);
           } catch (error) {
-            try {
-              await this.repo.updateStatusIfCurrent(poId, newStatus, po.status);
-            } catch (rollbackError) {
-              console.error(
-                '[PurchaseOrderService] status rollback after allocation failed:',
-                rollbackError
-              );
+            // P1-5：仅当尚未应用任何分块 MAC 时才回退 PO 状态；
+            // 若已有分块成功落账（partialApplied），严禁回退状态破坏已完成账本与 MAC 一致性，
+            // 保持 completed 且 cost_allocation_version 未推进，重试 allocateCosts 即可断点续跑！
+            if (!error?.partialApplied) {
+              try {
+                await this.repo.updateStatusIfCurrent(poId, newStatus, po.status);
+              } catch (rollbackError) {
+                console.error(
+                  '[PurchaseOrderService] status rollback after allocation failed:',
+                  rollbackError
+                );
+              }
             }
             throw error;
           }
@@ -701,13 +706,18 @@ export class PurchaseOrderService {
             try {
               await this.costAllocationService.allocateCosts(poId);
             } catch (error) {
-              const rollbackPayload = Object.fromEntries(
-                Object.keys(updates).map((field) => [field, currentPo?.[field] ?? null])
-              );
-              try {
-                await this.repo.update(poId, rollbackPayload);
-              } catch (rollbackError) {
-                console.error('Purchase-order update rollback failed:', rollbackError);
+              // P1-5：仅当 0 个分块落账时才安全回滚 PO 头费用；
+              // 若已有部分变体应用了新费用 MAC（partialApplied），保留 PO 头新费用与未推进的
+              // cost_allocation_version，重试 allocateCosts 即可无损续跑剩余变体。
+              if (!error?.partialApplied) {
+                const rollbackPayload = Object.fromEntries(
+                  Object.keys(updates).map((field) => [field, currentPo?.[field] ?? null])
+                );
+                try {
+                  await this.repo.update(poId, rollbackPayload);
+                } catch (rollbackError) {
+                  console.error('Purchase-order update rollback failed:', rollbackError);
+                }
               }
               throw error;
             }
@@ -797,77 +807,78 @@ export class PurchaseOrderService {
   }
 
   /**
-   * 从预订单快速创建采购单
+   * 从预订单快速创建采购单（P1-6：先按字典序锁定 pre_order，锁内重查订单状态与待采量，同 batch 原子建单+断言）
    */
   async createFromOrders(orderIds, poData = {}) {
     if (!orderIds || orderIds.length === 0) {
       throw new BadRequestError('请至少选择一个预订单');
     }
 
-    const uniqueOrderIds = [...new Set((orderIds || []).filter(Boolean))];
+    const uniqueOrderIds = [...new Set((orderIds || []).filter(Boolean))].sort();
     if (uniqueOrderIds.length === 0) {
       throw new BadRequestError('请至少选择一个预订单');
     }
 
-    const orders = [];
-    const snapshotScopedChunkSize = Math.max(1, Math.floor(D1_MAX_IN_CLAUSE_SIZE / 2));
-    for (const orderIdChunk of chunkArray(uniqueOrderIds, snapshotScopedChunkSize)) {
-      const placeholders = orderIdChunk.map(() => '?').join(',');
-      const { results } = await this.db
-        .prepare(
-          `
-        SELECT o.id, o.order_no, ol.order_line_id, ol.product_id, ol.variant_id, ol.quantity,
-               o.current_data, o.original_data, o.main_image_id,
-               p.name, pv.sku AS sku,
-               COALESCE(pv.cost_price, 0) AS cost_price,
-               ol.snapshot_name,
-               ol.snapshot_sku,
-               ol.snapshot_specs,
-               ol.snapshot_image
-        FROM orders o
-        JOIN (
-          SELECT
-            ol.id AS order_line_id,
-            order_id,
-            product_id,
-            variant_id,
-            MAX(ol.ordered_qty - ol.cancelled_qty - ol.shipped_qty, 0) AS quantity,
-            ol.snapshot_name,
-            ol.snapshot_sku,
-            ol.snapshot_specs,
-            ol.snapshot_image
-          FROM order_lines ol
-          WHERE order_id IN (${placeholders})
-            AND ol.product_id IS NOT NULL
-            AND ol.variant_id IS NOT NULL
-        ) ol ON ol.order_id = o.id
-        LEFT JOIN products p ON ol.product_id = p.id
-        LEFT JOIN product_variants pv ON pv.id = ol.variant_id
-        WHERE o.id IN (${placeholders})
-          AND o.archived_at IS NULL
-          AND o.status = 'confirmed'
-          AND ol.quantity > 0
-      `
-        )
-        .bind(...orderIdChunk, ...orderIdChunk)
-        .all();
-      orders.push(...(results || []));
-    }
-
-    const foundOrderIdSet = new Set(orders.map((order) => order.id).filter(Boolean));
-    const missingOrderIds = uniqueOrderIds.filter((orderId) => !foundOrderIdSet.has(orderId));
-
-    if (orders.length === 0) {
-      throw new NotFoundError('未找到符合条件的已确认订单 (需为已确认状态且已绑定变体)');
-    }
-    if (missingOrderIds.length > 0) {
-      throw new BadRequestError(`以下预订单不存在或已不再可采购: ${missingOrderIds.join(', ')}`);
-    }
-
     const runCreateFromOrders = async () => {
+      // P1-6 Read-Under-Lock：在 pre_order 锁内重查订单实时状态（confirmed 且未归档）与待采数量
+      const orders = [];
+      const snapshotScopedChunkSize = Math.max(1, Math.floor(D1_MAX_IN_CLAUSE_SIZE / 2));
+      for (const orderIdChunk of chunkArray(uniqueOrderIds, snapshotScopedChunkSize)) {
+        const placeholders = orderIdChunk.map(() => '?').join(',');
+        const { results } = await this.db
+          .prepare(
+            `
+          SELECT o.id, o.order_no, ol.order_line_id, ol.product_id, ol.variant_id, ol.quantity,
+                 o.current_data, o.original_data, o.main_image_id,
+                 p.name, pv.sku AS sku,
+                 COALESCE(pv.cost_price, 0) AS cost_price,
+                 ol.snapshot_name,
+                 ol.snapshot_sku,
+                 ol.snapshot_specs,
+                 ol.snapshot_image
+          FROM orders o
+          JOIN (
+            SELECT
+              ol.id AS order_line_id,
+              order_id,
+              product_id,
+              variant_id,
+              MAX(ol.ordered_qty - ol.cancelled_qty - ol.shipped_qty, 0) AS quantity,
+              ol.snapshot_name,
+              ol.snapshot_sku,
+              ol.snapshot_specs,
+              ol.snapshot_image
+            FROM order_lines ol
+            WHERE order_id IN (${placeholders})
+              AND ol.product_id IS NOT NULL
+              AND ol.variant_id IS NOT NULL
+          ) ol ON ol.order_id = o.id
+          LEFT JOIN products p ON ol.product_id = p.id
+          LEFT JOIN product_variants pv ON pv.id = ol.variant_id
+          WHERE o.id IN (${placeholders})
+            AND o.archived_at IS NULL
+            AND o.status = 'confirmed'
+            AND ol.quantity > 0
+        `
+          )
+          .bind(...orderIdChunk, ...orderIdChunk)
+          .all();
+        orders.push(...(results || []));
+      }
+
+      const foundOrderIdSet = new Set(orders.map((order) => order.id).filter(Boolean));
+      const missingOrderIds = uniqueOrderIds.filter((orderId) => !foundOrderIdSet.has(orderId));
+
+      if (orders.length === 0) {
+        throw new NotFoundError('未找到符合条件的已确认订单 (需为已确认状态且已绑定变体)');
+      }
+      if (missingOrderIds.length > 0) {
+        throw new BadRequestError(`以下预订单不存在或已不再可采购: ${missingOrderIds.join(', ')}`);
+      }
+
       const activeBindings =
         typeof this.repo.findActiveBindingsByPreOrderIds === 'function'
-          ? await this.repo.findActiveBindingsByPreOrderIds(orders.map((order) => order.id))
+          ? await this.repo.findActiveBindingsByPreOrderIds(uniqueOrderIds)
           : [];
       if (activeBindings.length > 0) {
         const bindingsByOrderId = new Map();
@@ -894,7 +905,6 @@ export class PurchaseOrderService {
         }
       }
 
-      const po = await this.repo.create(poData);
       const items = orders.map((order) => ({
         product_id: order.product_id,
         variant_id: order.variant_id,
@@ -905,17 +915,28 @@ export class PurchaseOrderService {
         ...resolveCreateFromOrdersSnapshot(order),
       }));
 
-      try {
-        await this.repo.addItems(po.id, items);
-      } catch (error) {
-        if (typeof this.repo.deleteIfEmptyDraft === 'function') {
-          try {
-            await this.repo.deleteIfEmptyDraft(po.id);
-          } catch (cleanupError) {
-            console.error('Purchase-order draft cleanup failed:', cleanupError);
+      let po;
+      if (
+        typeof this.repo.createWithItemsAtomic === 'function' &&
+        typeof this.db?.batch === 'function'
+      ) {
+        po = await this.repo.createWithItemsAtomic(poData, items, {
+          requiredConfirmedOrderIds: uniqueOrderIds,
+        });
+      } else {
+        po = await this.repo.create(poData);
+        try {
+          await this.repo.addItems(po.id, items);
+        } catch (error) {
+          if (typeof this.repo.deleteIfEmptyDraft === 'function') {
+            try {
+              await this.repo.deleteIfEmptyDraft(po.id);
+            } catch (cleanupError) {
+              console.error('Purchase-order draft cleanup failed:', cleanupError);
+            }
           }
+          throw error;
         }
-        throw error;
       }
 
       return (await this.repo.findById(po.id)) || buildPurchaseOrderShell(po, items);
@@ -927,7 +948,7 @@ export class PurchaseOrderService {
 
     return withProcurementLocks({
       commandIdempotencyRepo: this.commandIdempotencyRepo,
-      locks: [{ resourceType: 'pre_order', resourceIds: orders.map((order) => order.id) }],
+      locks: [{ resourceType: 'pre_order', resourceIds: uniqueOrderIds }],
       timestamp: this.now(),
       commandId: this.uuid(),
       uuid: this.uuid,
