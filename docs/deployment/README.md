@@ -100,8 +100,8 @@ pnpm test:real-api:full-chain:blackbox
 开始前请先确认：
 
 - 本地迁移已应用
-- `127.0.0.1:8080` 没有残留 Worker 占用
-- `http://127.0.0.1:8080/api/v1/health` 返回健康响应
+- `127.0.0.1:8787` 没有残留 Worker 占用
+- `http://127.0.0.1:8787/api/v1/health` 返回健康响应
 
 ## 7. 常见误区
 

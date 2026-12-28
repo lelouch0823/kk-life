@@ -28,30 +28,30 @@
     </div>
 
     <!-- 付款汇总 -->
-    <div class="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-      <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
+    <div class="mb-4 grid grid-cols-2 gap-2.5 sm:gap-3">
+      <div class="min-w-0 rounded-lg bg-(--bg-secondary) p-2.5 text-center sm:p-3">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.orderAmount') }}</div>
-        <div data-testid="payment-order-amount" class="mt-1 text-lg font-semibold text-(--text-main) tabular-nums">
+        <div data-testid="payment-order-amount" class="mt-1 text-base leading-tight font-semibold break-words text-(--text-main) tabular-nums sm:text-lg">
           {{ formatCurrency(safeSummary.orderAmount) }}
         </div>
       </div>
-      <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
+      <div class="min-w-0 rounded-lg bg-(--bg-secondary) p-2.5 text-center sm:p-3">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.totalPaid') }}</div>
-        <div data-testid="payment-total-paid" class="text-success mt-1 text-lg font-semibold tabular-nums">
+        <div data-testid="payment-total-paid" class="text-success mt-1 text-base leading-tight font-semibold break-words tabular-nums sm:text-lg">
           {{ formatCurrency(safeSummary.totalPaid) }}
         </div>
       </div>
-      <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
+      <div class="min-w-0 rounded-lg bg-(--bg-secondary) p-2.5 text-center sm:p-3">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.refundable') }}</div>
-        <div data-testid="payment-refundable" class="mt-1 text-lg font-semibold text-(--text-main) tabular-nums">
+        <div data-testid="payment-refundable" class="mt-1 text-base leading-tight font-semibold break-words text-(--text-main) tabular-nums sm:text-lg">
           {{ formatCurrency(refundableAmount) }}
         </div>
       </div>
-      <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
+      <div class="min-w-0 rounded-lg bg-(--bg-secondary) p-2.5 text-center sm:p-3">
         <div class="text-xs text-(--text-secondary)">{{ t('order.payment.outstanding') }}</div>
         <div
           data-testid="payment-outstanding"
-          class="mt-1 text-lg font-semibold tabular-nums"
+          class="mt-1 text-base leading-tight font-semibold break-words tabular-nums sm:text-lg"
           :class="safeSummary.outstanding > 0 ? 'text-danger' : 'text-success'"
         >
           {{ formatCurrency(safeSummary.outstanding) }}
@@ -158,9 +158,9 @@
         class="flex items-center justify-between rounded-lg border border-(--border-color) p-3"
       >
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span
-              class="font-medium tabular-nums"
+              class="font-medium break-words tabular-nums"
               :class="payment.type === 'refund' || Number(payment.amount) < 0 ? 'text-danger' : 'text-(--text-main)'"
             >
               {{ formatCurrency(payment.amount) }}
@@ -176,11 +176,13 @@
               {{ getMethodLabel(payment.method) }}
             </span>
           </div>
-          <div class="mt-1 flex items-center gap-2 text-xs text-(--text-secondary)">
-            <span>{{ formatDate(payment.receivedAt) }}</span>
-            <span v-if="payment.referenceNo">· {{ payment.referenceNo }}</span>
+          <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-(--text-secondary)">
+            <span class="shrink-0 whitespace-nowrap">{{ formatDate(payment.receivedAt) }}</span>
+            <span v-if="payment.referenceNo" class="min-w-0 break-all"
+              >· {{ payment.referenceNo }}</span
+            >
           </div>
-          <div v-if="payment.notes" class="mt-1 text-xs text-(--text-secondary)">
+          <div v-if="payment.notes" class="mt-1 text-xs break-words text-(--text-secondary)">
             {{ payment.notes }}
           </div>
         </div>

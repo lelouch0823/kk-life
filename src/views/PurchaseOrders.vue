@@ -60,8 +60,8 @@
           </div>
 
           <PurchaseOrderOverviewBanner
-            :title="t('purchaseOrder.title')"
-            :description="t('purchaseOrder.subtitle')"
+            :title="t('purchaseOrder.overviewTitle', '采购概览')"
+            :description="t('purchaseOrder.overviewSubtitle', '查看采购单状态分布、在途链路与关键运营信号')"
             :total="total"
             :loading="loading"
             :stats="stats"

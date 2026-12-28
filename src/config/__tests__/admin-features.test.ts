@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import policyMetadata from '../../../policy/metadata.json';
 import {
+  ADMIN_FEATURE_GROUPS,
   adminFeatures,
   createAdminFeatureRoutes,
   getAdminFeatureByEntityType,
   getAdminFeatureByKey,
   getAdminFeaturePath,
   getCommandAdminFeatures,
+  getSidebarAdminFeatureGroups,
   getSidebarAdminFeatures,
   inferAdminFeatureKeyFromPath,
 } from '../admin-features';
@@ -48,6 +50,42 @@ describe('admin feature manifest', () => {
       meta: { titleKey: 'router.outbox_ops', permission: 'audit:read' },
     });
     expect(typeof outboxRoute?.component).toBe('function');
+  });
+
+  it('groups sidebar features into stable business sections without losing entries', () => {
+    const groups = getSidebarAdminFeatureGroups();
+    const groupedKeys = groups.flatMap((group) => group.features.map((feature) => feature.key));
+    const sidebarKeys = getSidebarAdminFeatures().map((feature) => feature.key);
+
+    expect(groups.map((group) => group.key)).toEqual([
+      'overview',
+      'orders',
+      'catalog',
+      'content',
+      'organization',
+      'system',
+    ]);
+    expect(groupedKeys.sort()).toEqual([...sidebarKeys].sort());
+    expect(groups.every((group) => group.features.length > 0)).toBe(true);
+    expect(ADMIN_FEATURE_GROUPS.every((group) => group.labelKey.startsWith('sidebar.groups.'))).toBe(
+      true
+    );
+
+    const byKey = Object.fromEntries(
+      groups.map((group) => [group.key, group.features.map((feature) => feature.key)])
+    );
+    expect(byKey.overview).toEqual(['dashboard', 'stats']);
+    expect(byKey.orders).toEqual(['orders', 'customers', 'receivables']);
+    expect(byKey.catalog).toEqual([
+      'products',
+      'goods-overview',
+      'inventory-dashboard',
+      'purchase-orders',
+      'stocktakes',
+    ]);
+    expect(byKey.content).toEqual(['files', 'spaces']);
+    expect(byKey.organization).toEqual(['members', 'stores']);
+    expect(byKey.system).toEqual(['settings', 'audit-logs', 'outbox-ops']);
   });
 
   it('uses the same manifest for sidebar and command navigation', () => {

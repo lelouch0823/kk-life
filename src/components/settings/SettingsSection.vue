@@ -2,7 +2,10 @@
   <div
     class="min-w-0 overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) shadow-card transition-shadow hover:shadow-md"
   >
-    <div class="border-b border-(--border-color) bg-(--bg-muted) px-4 py-3.5 sm:px-6 sm:py-4">
+    <div
+      v-if="!hideHeader"
+      class="border-b border-(--border-color) bg-(--bg-muted) px-4 py-3.5 sm:px-6 sm:py-4"
+    >
       <div class="flex flex-wrap items-center gap-3">
         <div
           v-if="icon"
@@ -18,6 +21,12 @@
           <slot name="action" />
         </div>
       </div>
+    </div>
+    <div
+      v-else-if="$slots.action"
+      class="flex justify-end border-b border-(--border-color) px-4 py-3 sm:px-6"
+    >
+      <slot name="action" />
     </div>
     <div class="min-w-0 p-4 sm:p-6">
       <slot />
@@ -46,6 +55,10 @@ defineProps({
   icon: {
     type: [String, Object],
     default: null,
+  },
+  hideHeader: {
+    type: Boolean,
+    default: false,
   },
 });
 </script>

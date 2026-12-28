@@ -55,16 +55,17 @@
             class="flex shrink-0 items-center gap-2"
           >
             <slot name="headerActions" />
-            <button
-              v-if="showBuiltinClose"
-              type="button"
-              data-overlay-close
-              :aria-label="t('common.close', '关闭')"
-              class="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus:outline-none"
-              @click="handleClose"
-            >
-              <AppIcon name="x-mark" class="size-5" />
-            </button>
+            <Tooltip v-if="showBuiltinClose" :content="t('common.close', '关闭')">
+              <button
+                type="button"
+                data-overlay-close
+                :aria-label="t('common.close', '关闭')"
+                class="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus:outline-none"
+                @click="handleClose"
+              >
+                <AppIcon name="x-mark" class="size-5" />
+              </button>
+            </Tooltip>
           </div>
         </div>
       </header>
@@ -101,6 +102,7 @@
 import { computed, useId, useSlots } from 'vue';
 import Modal from '@/components/ui/Modal.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Tooltip from '@/components/ui/Tooltip.vue';
 import { useI18n } from '@/composables/useI18n';
 
 const props = defineProps({

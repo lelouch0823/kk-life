@@ -30,6 +30,7 @@
       v-if="clearable && modelValue"
       type="button"
       :aria-label="t('common.clearSearch', '清除搜索')"
+      :title="t('common.clearSearch', '清除搜索')"
       class="absolute top-1/2 right-0.5 flex -translate-y-1/2 items-center justify-center rounded-md p-1 text-(--text-muted) transition-colors hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none"
       :class="normalizedSize === 'sm' ? 'min-h-8 min-w-8' : 'min-h-10 min-w-10'"
       @mousedown.prevent

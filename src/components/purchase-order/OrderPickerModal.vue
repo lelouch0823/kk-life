@@ -255,7 +255,7 @@
 
 <script setup>
 /**
- * 预定单选择弹窗 (OrderPickerModal)
+ * 预订单选择弹窗 (OrderPickerModal)
  * ====================================
  *
  * 独立经 authFetchJson 拉取 confirmed 且未进入采购流程（none / unprocured）的客户订单，

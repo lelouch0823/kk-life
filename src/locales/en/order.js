@@ -400,6 +400,7 @@ export default {
   // Receivables
   receivables: {
     title: 'Receivables',
+    subtitle: 'Track customer receivables and aging',
     totalOutstanding: 'Total Outstanding',
     totalPaid: 'Total Paid',
     orderCount: 'Orders',

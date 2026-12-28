@@ -1,10 +1,11 @@
 <template>
   <div
-    class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 transition-[border-color,box-shadow,transform,background-color] duration-300 sm:p-5 motion-reduce:transition-none motion-reduce:transform-none"
+    class="group relative overflow-hidden rounded-2xl border border-(--border-color) bg-(--bg-card) transition-[border-color,box-shadow,transform,background-color] duration-300 motion-reduce:transition-none motion-reduce:transform-none"
     :data-tone="resolvedTone"
     :role="clickable ? 'button' : undefined"
     :tabindex="clickable ? 0 : undefined"
     :class="[
+      compact ? 'p-3' : 'p-4 sm:p-5',
       clickable ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none' : '',
       active ? 'ring-primary/20 ring-2' : '',
       flat ? 'shadow-none' : clickable ? 'kk-hover-lift shadow-card hover:shadow-md' : 'shadow-card',
@@ -13,14 +14,25 @@
     @keydown="handleKeydown"
     @keyup="handleKeyup"
   >
-    <div class="relative z-10 flex items-start justify-between gap-2.5 sm:gap-3">
+    <div
+      class="relative z-10 flex items-start justify-between"
+      :class="compact ? 'gap-2' : 'gap-2.5 sm:gap-3'"
+    >
       <div class="min-w-0 flex-1">
-        <h3 class="truncate text-xs font-medium text-(--text-secondary) sm:text-sm" :title="label">
+        <h3
+          class="truncate text-xs font-medium text-(--text-secondary)"
+          :class="compact ? '' : 'sm:text-sm'"
+          :title="label"
+        >
           {{ label }}
         </h3>
-        <div class="mt-1.5 flex min-w-0 items-baseline gap-2 sm:mt-2">
+        <div
+          class="flex min-w-0 items-baseline gap-2"
+          :class="compact ? 'mt-1' : 'mt-1.5 sm:mt-2'"
+        >
           <div
-            class="min-w-0 truncate font-mono text-xl font-semibold tracking-tight text-(--text-main) tabular-nums sm:text-2xl lg:text-[26px]"
+            class="min-w-0 truncate font-mono font-semibold tracking-tight text-(--text-main) tabular-nums"
+            :class="compact ? 'text-base' : 'text-xl sm:text-2xl lg:text-[26px]'"
           >
             <slot name="value"><RollingNumber :value="value" /></slot>
           </div>
@@ -30,20 +42,24 @@
         </div>
       </div>
       <div
-        class="flex size-8 shrink-0 items-center justify-center rounded-xl transition-colors sm:size-10"
-        :class="iconWrapperClass"
+        class="flex shrink-0 items-center justify-center rounded-xl transition-colors"
+        :class="[compact ? 'size-7' : 'size-8 sm:size-10', iconWrapperClass]"
       >
         <AppIcon
           v-if="icon"
           :name="icon"
-          class="size-4 transition-transform duration-300 [@media(hover:hover)]:group-hover:scale-110 sm:size-5 motion-reduce:transition-none motion-reduce:transform-none"
+          class="transition-transform duration-300 [@media(hover:hover)]:group-hover:scale-110 motion-reduce:transition-none motion-reduce:transform-none"
+          :class="compact ? 'size-3.5' : 'size-4 sm:size-5'"
         />
       </div>
     </div>
     <div
       v-if="$slots.meta || meta || $slots['meta-trailing']"
-      class="relative z-10 mt-2.5 flex items-center justify-between gap-2 text-xs font-medium text-(--text-secondary)"
-      :class="$slots['meta-trailing'] ? 'border-t border-(--border-subtle) pt-2' : ''"
+      class="relative z-10 flex flex-col items-start gap-1 text-xs font-medium text-(--text-secondary) sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+      :class="[
+        $slots['meta-trailing'] ? 'border-t border-(--border-subtle) pt-2' : '',
+        compact ? 'mt-2' : 'mt-2.5',
+      ]"
     >
       <div class="min-w-0 truncate">
         <slot name="meta"><RollingNumber :value="meta" /></slot>
@@ -75,6 +91,7 @@ const props = defineProps({
   clickable: { type: Boolean, default: false },
   active: { type: Boolean, default: false },
   flat: { type: Boolean, default: false },
+  compact: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['click']);

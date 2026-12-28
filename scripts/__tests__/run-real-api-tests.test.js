@@ -101,7 +101,7 @@ describe('run-real-api-tests', () => {
         'test/uploads-real-api.test.js',
       ]);
       expect(env.REAL_API_SALES_DIRECT).toBe('1');
-      expect(env.REAL_API_BASE_URL).toBe('http://127.0.0.1:8080');
+      expect(env.REAL_API_BASE_URL).toBe('http://127.0.0.1:8787');
       expect(env.RUN_REAL_API_TESTS).toBe('1');
       expect(env.BASIC_USER).toBe('admin');
       expect(env.BASIC_PASS).toBe('123456');

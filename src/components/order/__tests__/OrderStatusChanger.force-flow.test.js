@@ -23,6 +23,14 @@ const mountChanger = (props = {}) =>
   });
 
 describe('OrderStatusChanger force flow UX', () => {
+  it('renders exactly one close button in the custom modal header', async () => {
+    const wrapper = mountChanger();
+
+    await wrapper.get('button').trigger('click');
+    const dialog = wrapper.get('[role="dialog"]');
+    expect(dialog.findAll('button').filter((b) => b.attributes('aria-label') === 'common.close')).toHaveLength(1);
+  });
+
   it('shows friendly guidance tips for default and in-flow selection and hides legacy delivered alias', async () => {
     const wrapper = mountChanger({ permissions: ['admin:full'] });
 
@@ -33,6 +41,17 @@ describe('OrderStatusChanger force flow UX', () => {
     const confirmedBtn = wrapper.find('[aria-label="Confirmed - order.manage.flowTag"]');
     await confirmedBtn.trigger('click');
     expect(wrapper.text()).toContain('order.manage.friendlyFlowTip');
+  });
+
+  it('renders status option labels with a wrapping-safe flex layout and pressed state', async () => {
+    const wrapper = mountChanger({ permissions: ['admin:full'] });
+
+    await wrapper.get('button').trigger('click');
+    const fulfilledBtn = wrapper.find('[aria-label="Fulfilled - order.manage.forceTag"]');
+    expect(fulfilledBtn.attributes('aria-pressed')).toBe('false');
+    expect(fulfilledBtn.classes()).toContain('min-w-0');
+    expect(fulfilledBtn.html()).toContain('min-w-0 flex-1');
+    expect(fulfilledBtn.html()).toContain('break-words');
   });
 
   it('shows no-permission helper when user cannot force override', async () => {

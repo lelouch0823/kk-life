@@ -84,7 +84,7 @@ pnpm test:real-api:full-chain:blackbox
 - `pnpm test` 先验证默认仓库测试套件。
 - `pnpm test:real-api` / `pnpm test:real-api:fast` 偏向快速业务回归，仍需要 `REAL_API_BASE_URL` 指向可访问 Worker，不等于最高保真的本地 HTTP 验收。
 - `pnpm test:real-api:blackbox` 与 `pnpm test:real-api:full-chain:blackbox` 更接近本地真实 Worker / HTTP 形态。
-- 跑 real API 前要保证本地 Worker 已启动且 `http://127.0.0.1:8080/api/v1/health` 正常；只有显式 direct-only 单文件调试例外。
+- 跑 real API 前要保证本地 Worker 已启动且 `http://127.0.0.1:8787/api/v1/health` 正常；只有显式 direct-only 单文件调试例外。
 
 ## 6. 常见问题
 
@@ -106,7 +106,7 @@ pnpm test:real-api:full-chain:blackbox
 
 ### real API 测试直接失败
 
-- 检查 `127.0.0.1:8080` 是否被旧 `workerd` / `wrangler pages dev` 残留进程占用
+- 检查 `127.0.0.1:8787` 是否被旧 `workerd` / `wrangler pages dev` 残留进程占用
 - 检查 `pnpm build` 是否成功
 - 检查 `pnpm start` 启动后的 `/api/v1/health`
 

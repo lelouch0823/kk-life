@@ -37,8 +37,9 @@
             <AppButton
               variant="secondary"
               size="sm"
+              tooltip-disabled
               class="!size-9 shrink-0 !p-0"
-              :title="t('share.copyLink')"
+              :aria-label="t('share.copyLink')"
               @click="copyExistingLink"
             >
               <template #icon-left>
@@ -90,7 +91,9 @@
             <AppButton
               variant="secondary"
               size="sm"
+              tooltip-disabled
               class="!size-9 shrink-0 !p-0"
+              :aria-label="t('common.copy')"
               @click="copyLink"
             >
               <template #icon-left>

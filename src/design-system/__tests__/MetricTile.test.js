@@ -16,6 +16,29 @@ describe('MetricTile', () => {
     expect(wrapper.classes()).not.toContain('shadow-sm');
   });
 
+  it('stacks meta content vertically on small screens and aligns rows on desktop', () => {
+    const wrapper = mount(MetricTile, {
+      props: { label: 'Pending', value: 2, meta: 'Waiting' },
+      slots: { 'meta-trailing': '<span data-testid="badge">0</span>' },
+    });
+
+    const metaRow = wrapper.get('[data-testid="badge"]').element.parentElement.parentElement;
+    expect(metaRow.className).toContain('flex-col');
+    expect(metaRow.className).toContain('sm:flex-row');
+  });
+
+  it('supports a compact density for narrow side panels', () => {
+    const wrapper = mount(MetricTile, {
+      props: { label: 'First Order', value: '2026/12/27', compact: true },
+    });
+
+    expect(wrapper.classes()).toContain('p-3');
+    expect(wrapper.classes()).not.toContain('sm:p-5');
+    const valueEl = wrapper.get('.font-mono');
+    expect(valueEl.classes()).toContain('text-base');
+    expect(valueEl.classes()).not.toContain('text-xl');
+  });
+
   it('normalizes legacy tone aliases to canonical shared tones', () => {
     const wrapper = mount(MetricTile, {
       props: {

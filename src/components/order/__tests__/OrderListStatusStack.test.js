@@ -126,6 +126,32 @@ describe('OrderListStatusStack', () => {
     expect(wrapper.findComponent(DeliveryBadgeStub).exists()).toBe(false);
   });
 
+  it('supports an inline wrap layout for mobile order cards', () => {
+    const wrapper = mount(OrderListStatusStack, {
+      props: {
+        status: 'pending',
+        procurementStatus: 'none',
+        deliveryStatus: 'not_shipped',
+        mode: 'manage',
+        layout: 'inline',
+      },
+      global: {
+        stubs: {
+          OrderStatusChanger: StatusChangerStub,
+          OrderProcurementBadge: ProcurementBadgeStub,
+          OrderDeliveryStatusBadge: DeliveryBadgeStub,
+          AppTableStatusPill: StatusPillStub,
+        },
+      },
+    });
+
+    expect(wrapper.classes()).toContain('flex-row');
+    expect(wrapper.classes()).toContain('flex-wrap');
+    expect(wrapper.classes()).toContain('text-left');
+    expect(wrapper.classes()).not.toContain('flex-col');
+    expect(wrapper.classes()).not.toContain('text-center');
+  });
+
   it('renders unknown readonly order status as a readable label', () => {
     const wrapper = mount(OrderListStatusStack, {
       props: {

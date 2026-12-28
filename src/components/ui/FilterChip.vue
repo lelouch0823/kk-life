@@ -5,7 +5,7 @@
     :aria-selected="asTab ? (active ? 'true' : 'false') : undefined"
     :aria-pressed="asTab || removable ? undefined : active ? 'true' : 'false'"
     :disabled="disabled"
-    class="kk-chip-hit relative inline-flex shrink-0 items-center justify-center gap-1.5 border font-medium whitespace-nowrap transition-[color,background-color,border-color,transform] duration-150 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none motion-reduce:transform-none"
+    class="kk-chip-hit relative inline-flex max-w-full shrink-0 items-center justify-center gap-1.5 border font-medium whitespace-nowrap transition-[color,background-color,border-color,transform] duration-150 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus-visible:ring-offset-1 focus-visible:ring-offset-(--bg-page) focus:outline-none active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:transition-none motion-reduce:transform-none"
     :class="[shapeClass, sizeClass, stateClass]"
     @click="handleClick"
   >
@@ -38,7 +38,10 @@
       />
     </slot>
 
-    <span :class="{ 'font-mono tracking-wider uppercase': uppercase }">
+    <span
+      class="min-w-0 truncate"
+      :class="{ 'font-mono tracking-wider uppercase': uppercase }"
+    >
       <slot>{{ label }}</slot>
     </span>
 

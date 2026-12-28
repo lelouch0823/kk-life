@@ -4,7 +4,7 @@
  * 功能：
  * - 100% 向后兼容既有 Modal 栈接口（register/unregister/isTopModal/shouldShowBlur/getZIndex 等）
  * - 新增分层注册接口 `registerLayer({ id, band, onEscape, lockScroll })`：
- *   - 按语义分层分配 z-index：floating (40+) < drawer (60+) < modal (100+, step 10) < popover (200+)
+ *   - 按语义分层分配 z-index：floating (40+) < drawer (60+) < modal (100+, step 10) < popover (200+) < banner (250+) < tooltip (280) < toast (300)
  *   - 彻底消除 AIChatWidget 等浮层硬编码 z-9999 压死 ConfirmDialog 的死锁问题
  * - 全局唯一栈顶 Escape 键分发（仅触发最高有效层，与旧式自行监听 Esc 的 Modal 无缝共存）
  * - 引用计数 body 滚动锁（带滚动条宽度 paddingRight 补偿，消除桌面端开关弹窗水平抖动）
@@ -15,7 +15,7 @@ export type LayerBand = 'floating' | 'drawer' | 'modal' | 'popover' | 'banner';
 
 /**
  * 与 src/styles/tokens/semantic.css 唯一 Z-Index 真源严格同步的语义层叠阶梯
- * --z-sticky: 20 < --z-floating: 40 < --z-drawer: 60 < --z-modal-base: 100 < --z-popover: 200 < --z-banner: 250 < --z-toast: 300
+ * --z-sticky: 20 < --z-floating: 40 < --z-drawer: 60 < --z-modal-base: 100 < --z-popover: 200 < --z-banner: 250 < --z-tooltip: 280 < --z-toast: 300
  */
 export const Z_INDEX_LAYERS = Object.freeze({
   sticky: 20,
@@ -24,6 +24,7 @@ export const Z_INDEX_LAYERS = Object.freeze({
   modal: 100,
   popover: 200,
   banner: 250,
+  tooltip: 280,
   toast: 300,
 });
 

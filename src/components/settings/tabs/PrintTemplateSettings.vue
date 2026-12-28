@@ -1,6 +1,7 @@
 <template>
   <div class="space-y-6">
     <SettingsSection
+      hide-header
       :title="t('settings.printTemplate.title', 'Print Template')"
       :description="
         t(

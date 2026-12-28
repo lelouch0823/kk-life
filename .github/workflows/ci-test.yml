@@ -89,7 +89,7 @@ jobs:
           retention-days: 1
 
   integration:
-    name: Real-API Integration Tests (Wrangler Pages Dev :8080)
+    name: Real-API Integration Tests (Wrangler Pages Dev :8787)
     runs-on: ubuntu-latest
     needs: verify
 
@@ -118,5 +118,5 @@ jobs:
       - name: Run real-API HTTP integration tests (enforces executed > 0 && skipped === 0)
         env:
           RUN_REAL_API_TESTS: '1'
-          REAL_API_BASE_URL: http://127.0.0.1:8080
+          REAL_API_BASE_URL: http://127.0.0.1:8787
         run: pnpm ci-test

@@ -1,7 +1,7 @@
 <template>
   <section
     data-testid="purchase-order-detail-progress"
-    class="rounded-[1.5rem] border border-(--border-color)/65 bg-(--bg-card) p-5 shadow-none"
+    class="@container rounded-[1.5rem] border border-(--border-color)/65 bg-(--bg-card) p-5 shadow-none"
   >
     <div class="space-y-5">
       <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -44,47 +44,54 @@
         </div>
       </div>
 
-      <div class="relative flex items-center justify-between">
+      <div class="relative">
         <div
-          class="absolute top-1/2 left-0 h-0.5 w-full -translate-y-1/2 bg-(--border-color)"
-        ></div>
-        <div
-          class="bg-primary absolute top-1/2 left-0 h-0.5 -translate-y-1/2 transition-all duration-500"
-          :style="{ width: helpers.getStepperProgress(stepsList, detail.status) }"
-        ></div>
-
-        <div
-          v-for="step in stepsList"
-          :key="step.value"
-          class="relative z-10 flex flex-col items-center gap-2"
+          class="absolute top-3.5 h-0.5 -translate-y-1/2 bg-(--border-color)"
+          :style="{ left: trackInset, right: trackInset }"
         >
           <div
-            class="flex size-7 items-center justify-center rounded-full border-2 transition-colors duration-300"
-            :class="helpers.getStepIconClasses(stepsList, detail.status, step.value)"
+            class="bg-primary h-full transition-all duration-500"
+            :style="{ width: helpers.getStepperProgress(stepsList, detail.status) }"
+          ></div>
+        </div>
+
+        <div
+          class="relative grid gap-1"
+          :style="{ gridTemplateColumns: `repeat(${stepsList.length}, minmax(0, 1fr))` }"
+        >
+          <div
+            v-for="step in stepsList"
+            :key="step.value"
+            class="relative z-10 flex min-w-0 flex-col items-center gap-2"
           >
-            <AppIcon
-              v-if="helpers.isStepCompleted(stepsList, detail.status, step.value)"
-              name="check"
-              class="size-3.5 text-(--text-inverse)"
-              stroke-width="3"
-            />
             <div
-              v-else-if="detail.status === step.value"
-              class="bg-primary size-2 rounded-full"
-            ></div>
-          </div>
-          <span
-            class="text-center text-xs font-medium"
-            :class="
-              detail.status === step.value
-                ? 'text-(--text-main)'
-                : helpers.isStepCompleted(stepsList, detail.status, step.value)
+              class="flex size-7 shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-300"
+              :class="helpers.getStepIconClasses(stepsList, detail.status, step.value)"
+            >
+              <AppIcon
+                v-if="helpers.isStepCompleted(stepsList, detail.status, step.value)"
+                name="check"
+                class="size-3.5 text-(--text-inverse)"
+                stroke-width="3"
+              />
+              <div
+                v-else-if="detail.status === step.value"
+                class="bg-primary size-2 rounded-full"
+              ></div>
+            </div>
+            <span
+              class="w-full text-center text-[10px] leading-tight font-medium break-words whitespace-normal @sm:text-xs"
+              :class="
+                detail.status === step.value
                   ? 'text-(--text-main)'
-                  : 'text-(--text-muted)'
-            "
-          >
-            {{ step.label }}
-          </span>
+                  : helpers.isStepCompleted(stepsList, detail.status, step.value)
+                    ? 'text-(--text-main)'
+                    : 'text-(--text-muted)'
+              "
+            >
+              {{ step.label }}
+            </span>
+          </div>
         </div>
       </div>
     </div>
@@ -92,11 +99,12 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatPurchaseOrderStatusLabel } from '@/utils/display-labels';
 
-defineProps({
+const props = defineProps({
   detail: {
     type: Object,
     required: true,
@@ -119,4 +127,9 @@ defineProps({
   },
 });
 
+const trackInset = computed(() => {
+  const count = Array.isArray(props.stepsList) ? props.stepsList.length : 0;
+  if (count <= 1) return '0%';
+  return `${100 / (count * 2)}%`;
+});
 </script>

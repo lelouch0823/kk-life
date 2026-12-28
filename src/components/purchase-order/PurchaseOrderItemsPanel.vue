@@ -1,7 +1,7 @@
 <template>
   <section
     data-testid="purchase-order-detail-items"
-    class="rounded-[1.6rem] border border-(--border-color)/65 bg-(--bg-card) p-4 shadow-none"
+    class="@container rounded-[1.6rem] border border-(--border-color)/65 bg-(--bg-card) p-4 shadow-none"
   >
     <div class="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
       <div>
@@ -43,7 +43,7 @@
         v-for="item in detail.items"
         :key="item.id"
         data-testid="purchase-order-detail-item-card"
-        class="group grid gap-3 rounded-[1.35rem] border border-(--border-subtle) bg-(--bg-card) p-3.5 transition-colors duration-200 hover:border-primary/20 hover:bg-(--bg-hover) sm:grid-cols-[minmax(0,1.35fr)_minmax(12rem,14rem)] sm:items-stretch"
+        class="group grid grid-cols-1 gap-3 rounded-[1.35rem] border border-(--border-subtle) bg-(--bg-card) p-3.5 transition-colors duration-200 hover:border-primary/20 hover:bg-(--bg-hover) @[42rem]:grid-cols-[minmax(0,1.35fr)_minmax(12rem,14rem)] @[42rem]:items-stretch"
       >
         <div class="flex min-w-0 items-start gap-3">
           <div
@@ -65,7 +65,7 @@
               <div
                 role="button"
                 tabindex="0"
-                class="hover:text-primary flex min-w-0 flex-1 cursor-pointer items-center gap-2 transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
+                class="hover:text-primary flex min-w-0 flex-1 cursor-pointer items-center transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:outline-none"
                 @click="$emit('view-product-detail', item.product_id)"
                 @keydown.enter.prevent="$emit('view-product-detail', item.product_id)"
                 @keydown.space.prevent="$emit('view-product-detail', item.product_id)"
@@ -75,13 +75,6 @@
                   :title="item.product_name"
                 >
                   {{ item.product_name || '-' }}
-                </span>
-                <span
-                  v-if="item.product_brand"
-                  class="max-w-[8rem] shrink-0 truncate rounded-full border border-(--border-color)/70 bg-(--bg-muted) px-2 py-0.5 text-xs font-medium text-(--text-secondary)"
-                  :title="item.product_brand"
-                >
-                  {{ item.product_brand }}
                 </span>
               </div>
 
@@ -94,19 +87,27 @@
                 :disabled="isItemUpdating(item.id)"
                 :data-testid="`purchase-order-detail-item-remove-${item.id}`"
                 :aria-label="t('purchaseOrder.form.removeItem')"
-                class="h-7 shrink-0 px-2 text-xs !text-danger hover:!bg-danger/10"
+                :title="t('purchaseOrder.form.removeItem')"
+                class="h-7 shrink-0 px-2 text-xs !text-danger hover:!bg-danger/10 max-sm:size-7 max-sm:px-0"
                 @click="$emit('remove-item', item.id)"
               >
-                <template #icon-left>
-                  <AppIcon name="trash" class="size-3.5" />
-                </template>
-                {{ t('common.delete') }}
+                <span class="inline-flex items-center gap-1">
+                  <AppIcon name="trash" class="size-3.5 shrink-0" />
+                  <span class="hidden sm:inline">{{ t('common.delete') }}</span>
+                </span>
               </AppButton>
             </div>
 
             <div
               class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-(--text-secondary)"
             >
+              <span
+                v-if="item.product_brand"
+                class="max-w-full truncate rounded-full border border-(--border-color)/70 bg-(--bg-muted) px-2 py-0.5 text-xs font-medium text-(--text-secondary)"
+                :title="item.product_brand"
+              >
+                {{ item.product_brand }}
+              </span>
               <code
                 class="max-w-[10rem] truncate rounded-md border border-(--border-color)/60 bg-(--bg-muted) px-1.5 py-0.5 font-mono text-xs"
                 :title="item.variant_sku || item.product_sku || '-'"
@@ -181,9 +182,9 @@
 
         <div
           v-if="detail.status === 'draft'"
-          class="rounded-2xl border border-(--border-subtle) bg-(--bg-page)/80 p-3"
+          class="@container rounded-2xl border border-(--border-subtle) bg-(--bg-page)/80 p-3"
         >
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 gap-3 @[18rem]:grid-cols-2">
             <div class="flex flex-col">
               <span class="mb-1 text-xs text-(--text-secondary)">
                 {{ t('purchaseOrder.table.quantity') }}

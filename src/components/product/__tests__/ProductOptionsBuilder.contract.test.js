@@ -53,7 +53,7 @@ describe('ProductOptionsBuilder event contract', () => {
       global: { stubs: { AppInput: AppInputStub } },
     });
 
-    await wrapper.find('button[title="Delete"]').trigger('click');
+    await wrapper.find('button[aria-label="Delete"]').trigger('click');
     expect(wrapper.emitted('remove-option')?.[0]).toEqual([0]);
 
     const appInputs = wrapper.findAllComponents(AppInputStub);

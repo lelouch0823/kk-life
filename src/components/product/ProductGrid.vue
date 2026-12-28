@@ -320,10 +320,15 @@
           </div>
 
           <!-- Price + Status Row -->
-          <div class="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <StatusBadge :variant="getStatusVariant(product.status)" size="xs" :dot="true">
-              {{ formatProductStatusLabel(t, product.status) }}
-            </StatusBadge>
+          <div class="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+              <StatusBadge :variant="getStatusVariant(product.status)" size="xs" :dot="true">
+                {{ formatProductStatusLabel(t, product.status) }}
+              </StatusBadge>
+              <div class="font-mono text-base font-bold break-all text-(--text-main) tabular-nums">
+                {{ getCurrencySymbol(product.currency) }}{{ product.price }}
+              </div>
+            </div>
 
             <div class="flex shrink-0 items-center gap-1.5">
               <AppButton
@@ -368,9 +373,6 @@
                   <AppIcon name="share" class="size-4.5" />
                 </template>
               </AppButton>
-              <div class="font-mono text-base font-bold whitespace-nowrap text-(--text-main) tabular-nums">
-                {{ getCurrencySymbol(product.currency) }}{{ product.price }}
-              </div>
             </div>
           </div>
         </div>

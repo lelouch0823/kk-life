@@ -10,6 +10,7 @@
           <AppButton
             variant="white"
             size="sm"
+            tooltip-disabled
             class="group hover:border-(--color-primary-light) hover:text-(--text-main) hover:shadow-md"
             @click="$emit('addFiles')"
           >
@@ -28,6 +29,7 @@
           <AppButton
             variant="primary"
             size="sm"
+            tooltip-disabled
             class="group shadow-primary/20 shadow-lg hover:-translate-y-0.5"
             @click="$emit('upload')"
           >

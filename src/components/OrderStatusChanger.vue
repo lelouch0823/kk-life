@@ -18,7 +18,7 @@
       </template>
     </AppButton>
 
-    <Modal v-model="showModal" size="md" body-class="!p-0" @close="closeModal">
+    <Modal v-model="showModal" size="lg" body-class="!p-0" :closable="false" @close="closeModal">
       <template #header="{ titleId }">
         <div class="flex flex-1 items-start justify-between gap-4">
           <div class="min-w-0">
@@ -55,7 +55,7 @@
           {{ t('order.manage.friendlyNoPermissionTip') }}
         </p>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <AppButton
             v-for="s in orderedStatusOptions"
             :key="s"
@@ -65,7 +65,8 @@
             size="sm"
             :disabled="isStatusDisabled(s)"
             :aria-label="getStatusButtonAriaLabel(s)"
-            class="h-auto justify-start rounded-xl border-2 px-4 py-3 text-left"
+            :aria-pressed="selectedStatus === s ? 'true' : 'false'"
+            class="h-auto min-w-0 justify-start rounded-xl border-2 px-3 py-2.5 text-left whitespace-normal"
             :class="[
               selectedStatus === s
                 ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
@@ -74,19 +75,17 @@
             ]"
             @click="selectedStatus = s"
           >
-            <template #icon-left>
+            <span class="flex w-full min-w-0 items-center gap-2.5">
               <span
-                class="size-3 shrink-0 rounded-full ring-2 ring-offset-1"
-                :class="[
-                  getStatusDotColor(s),
-                  selectedStatus === s ? 'ring-current/30' : 'ring-transparent',
-                ]"
+                class="size-2.5 shrink-0 rounded-full"
+                :class="getStatusDotColor(s)"
+                aria-hidden="true"
               ></span>
-            </template>
-            {{ formatOrderStatusLabel(t, s) }}
-            <template #icon-right>
-              <div
-                class="ml-auto flex items-center gap-2"
+              <span class="min-w-0 flex-1 text-sm leading-snug font-medium break-words">
+                {{ formatOrderStatusLabel(t, s) }}
+              </span>
+              <span
+                class="ml-auto flex shrink-0 items-center gap-1.5"
                 :class="{
                   'text-warning': isBlockedStatus(s) || isOutOfFlowStatus(s),
                   'text-success':
@@ -96,11 +95,17 @@
                 <StatusBadge
                   :variant="resolveTagVariant(s)"
                   :label="getStatusTagText(s)"
-                  class="text-xs"
+                  size="sm"
                 />
-                <AppIcon v-if="selectedStatus === s" name="check" class="size-4 text-primary" />
-              </div>
-            </template>
+                <span class="flex size-4 shrink-0 items-center justify-center">
+                  <AppIcon
+                    v-if="selectedStatus === s"
+                    name="check"
+                    class="text-primary size-4"
+                  />
+                </span>
+              </span>
+            </span>
           </AppButton>
         </div>
 
@@ -160,7 +165,7 @@
       </div>
 
       <template #footer>
-        <ActionBar class="border-none bg-transparent px-0 py-0 shadow-none">
+        <ActionBar class="flex-col items-stretch border-none bg-transparent px-0 py-0 shadow-none sm:flex-row sm:flex-nowrap sm:items-center [&>div:last-child]:flex-nowrap [&>div:last-child]:shrink-0 [&>div:last-child]:justify-end">
           <template #leading>
             <span class="text-xs text-(--text-secondary)">
               {{ t('order.manage.transitionHint') }}
@@ -328,7 +333,7 @@ const canConfirm = computed(() => {
 
 const openModal = () => {
   if (props.loading) return;
-  selectedStatus.value = normalizedCurrentStatus.value;
+  selectedStatus.value = '';
   statusNote.value = '';
   forceOverrideConfirmed.value = false;
   showModal.value = true;

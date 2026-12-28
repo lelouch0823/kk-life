@@ -182,9 +182,10 @@
               </div>
             </SummaryStrip>
 
-            <!-- ===== 数据表格：AppTable ===== -->
-            <AppTable
-              :columns="columns"
+            <!-- ===== 数据表格：AppTable（桌面端） ===== -->
+            <div class="hidden lg:block">
+              <AppTable
+                :columns="columns"
               :data="items"
               :loading="loading"
               :aria-label="t('sidebar.goodsOverview')"
@@ -323,26 +324,135 @@
 
               <!-- 状态标签 -->
               <template #cell-status="{ row: item }">
-                <AppTableStatusPill
-                  v-if="item.shortage > 0"
-                  :label="t('goodsOverview.status.shortage')"
-                  variant="danger"
-                  size="sm"
-                />
-                <AppTableStatusPill
-                  v-else-if="(item.availableQuantity ?? item.stockQuantity) < item.alertThreshold"
-                  :label="t('goodsOverview.status.warning')"
-                  variant="warning"
-                  size="sm"
-                />
-                <AppTableStatusPill
-                  v-else
-                  :label="t('goodsOverview.status.sufficient')"
-                  variant="success"
-                  size="sm"
-                />
+                <AppTableStatusPill v-bind="resolveGoodsStatusPill(item)" size="sm" />
               </template>
-            </AppTable>
+              </AppTable>
+            </div>
+
+            <!-- ===== 移动端卡片视图 (<lg)：避免宽表横向滚动 ===== -->
+            <div class="space-y-3 lg:hidden">
+              <template v-if="loading && items.length === 0">
+                <div
+                  v-for="i in 3"
+                  :key="`goods-mobile-skeleton-${i}`"
+                  class="rounded-xl border border-(--border-color) bg-(--bg-card) p-4"
+                >
+                  <Skeleton height="4" width="2/3" />
+                  <Skeleton class="mt-3" height="16" />
+                </div>
+              </template>
+              <EmptyState v-else-if="items.length === 0" :title="t('goodsOverview.empty')" />
+              <article
+                v-for="item in items"
+                :key="`goods-mobile-${item.id}`"
+                class="rounded-xl border p-3.5 transition-colors"
+                :class="
+                  isSelected(item)
+                    ? 'border-primary bg-primary/5 ring-primary/20 ring-1'
+                    : 'border-(--border-color) bg-(--bg-card)'
+                "
+              >
+                <div class="flex items-start gap-3">
+                  <AppCheckbox
+                    :checked="isSelected(item)"
+                    :aria-label="item.name"
+                    @change="toggleSelect(item)"
+                  />
+                  <div
+                    class="size-10 shrink-0 overflow-hidden rounded-lg border border-(--border-subtle) bg-(--bg-muted)"
+                  >
+                    <AppImage
+                      v-if="getItemImageSrc(item)"
+                      :src="getItemImageSrc(item)"
+                      :alt="item.name"
+                      class="size-full"
+                    />
+                    <div
+                      v-else
+                      class="flex size-full items-center justify-center text-(--text-muted)"
+                    >
+                      <AppIcon name="photo" class="size-4" />
+                    </div>
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="truncate font-medium text-(--text-main)">{{ item.name }}</div>
+                        <div
+                          v-if="item.variantLabel"
+                          class="truncate text-xs text-(--text-secondary)"
+                        >
+                          {{ item.variantLabel }}
+                        </div>
+                      </div>
+                      <AppTableStatusPill v-bind="resolveGoodsStatusPill(item)" size="sm" />
+                    </div>
+                    <div
+                      class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-(--text-secondary)"
+                    >
+                      <AppTableCodeChip v-if="item.sku" :value="item.sku" max-width="9rem" />
+                      <span v-if="item.brand" class="truncate">{{ item.brand }}</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="mt-3 grid grid-cols-3 gap-2 text-xs">
+                  <div class="rounded-lg bg-(--bg-muted)/50 px-2.5 py-2">
+                    <div class="text-(--text-secondary)">{{ t('goodsOverview.table.stock') }}</div>
+                    <div class="mt-0.5 font-semibold text-(--text-main)">
+                      {{ item.stockQuantity }}
+                    </div>
+                  </div>
+                  <div class="rounded-lg bg-(--bg-muted)/50 px-2.5 py-2">
+                    <div class="text-(--text-secondary)">
+                      {{ t('goodsOverview.table.totalDemand') }}
+                    </div>
+                    <div class="mt-0.5 font-semibold text-(--text-main)">
+                      {{ item.totalDemand }}
+                    </div>
+                  </div>
+                  <div class="rounded-lg bg-(--bg-muted)/50 px-2.5 py-2">
+                    <div class="text-(--text-secondary)">
+                      {{ t('goodsOverview.table.shortage') }}
+                    </div>
+                    <div
+                      class="mt-0.5 font-semibold"
+                      :class="item.shortage > 0 ? 'text-danger' : 'text-(--text-muted)'"
+                    >
+                      {{ item.shortage > 0 ? '+' + item.shortage : item.shortage }}
+                    </div>
+                  </div>
+                </div>
+                <div
+                  v-if="hasPipelineQty(item)"
+                  class="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11px]"
+                >
+                  <span
+                    v-if="item.confirmedQty > 0"
+                    class="bg-(--color-warning-bg) text-(--color-warning-text) rounded-full px-2 py-0.5 font-medium"
+                  >
+                    {{ t('goodsOverview.pipeline.confirmed') }} {{ item.confirmedQty }}
+                  </span>
+                  <span
+                    v-if="item.productionQty > 0"
+                    class="bg-(--color-info-bg) text-(--color-info-text) rounded-full px-2 py-0.5 font-medium"
+                  >
+                    {{ t('goodsOverview.pipeline.production') }} {{ item.productionQty }}
+                  </span>
+                  <span
+                    v-if="item.shippingQty > 0"
+                    class="bg-primary/10 text-(--color-primary-text) rounded-full px-2 py-0.5 font-medium"
+                  >
+                    {{ t('goodsOverview.pipeline.shipping') }} {{ item.shippingQty }}
+                  </span>
+                  <span
+                    v-if="item.arrivedQty > 0"
+                    class="bg-(--color-success-bg) text-(--color-success-text) rounded-full px-2 py-0.5 font-medium"
+                  >
+                    {{ t('goodsOverview.pipeline.arrived') }} {{ item.arrivedQty }}
+                  </span>
+                </div>
+              </article>
+            </div>
 
             <!-- ===== 浮动操作栏 ===== -->
             <FloatingSelectionBar :visible="selectedItems.length > 0">
@@ -743,6 +853,23 @@ const showRequestErrorState = computed(
 );
 
 const getItemImageSrc = (item) => resolvePrimaryProductImageSrc({ images: item?.images || [] });
+
+const resolveGoodsStatusPill = (item) => {
+  if (item.shortage > 0) {
+    return { variant: 'danger', label: t('goodsOverview.status.shortage') };
+  }
+  if ((item.availableQuantity ?? item.stockQuantity) < item.alertThreshold) {
+    return { variant: 'warning', label: t('goodsOverview.status.warning') };
+  }
+  return { variant: 'success', label: t('goodsOverview.status.sufficient') };
+};
+
+const hasPipelineQty = (item) =>
+  Number(item.confirmedQty || 0) +
+    Number(item.productionQty || 0) +
+    Number(item.shippingQty || 0) +
+    Number(item.arrivedQty || 0) >
+  0;
 
 const handleCreatePO = async () => {
   if (isCreatingPO.value) return;

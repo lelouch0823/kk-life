@@ -146,8 +146,8 @@ pnpm test:real-api:full-chain:blackbox
 运行 real API profile 前请先确认：
 
 - `pnpm db:migrate:local` 已成功执行
-- `127.0.0.1:8080` 没有被残留 `workerd` / `wrangler pages dev` 占用
-- `http://127.0.0.1:8080/api/v1/health` 返回健康响应
+- `127.0.0.1:8787` 没有被残留 `workerd` / `wrangler pages dev` 占用
+- `http://127.0.0.1:8787/api/v1/health` 返回健康响应
 
 补充说明：
 

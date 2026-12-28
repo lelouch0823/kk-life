@@ -113,7 +113,7 @@ describe('admin-business-flow-smoke-lib', () => {
         join: (...parts) => parts.join('/'),
       },
       env: {
-        ADMIN_BASE_URL: 'http://127.0.0.1:8080',
+        ADMIN_BASE_URL: 'http://127.0.0.1:8787',
         ADMIN_USER: 'admin',
         ADMIN_PASS: '123',
         HEADLESS: '1',
@@ -149,7 +149,7 @@ describe('admin-business-flow-smoke-lib', () => {
     const { page } = createPageDouble();
     const runner = createAdminBusinessFlowSmokeRunner({
       env: {
-        ADMIN_BASE_URL: 'http://127.0.0.1:8080',
+        ADMIN_BASE_URL: 'http://127.0.0.1:8787',
         ADMIN_USER: 'admin',
         ADMIN_PASS: '123',
         HEADLESS: '1',
@@ -160,10 +160,10 @@ describe('admin-business-flow-smoke-lib', () => {
     await runner.login(page);
     const product = await runner.createProductThroughUi(page, 'seed-1');
 
-    expect(page.goto).toHaveBeenCalledWith('http://127.0.0.1:8080/login', {
+    expect(page.goto).toHaveBeenCalledWith('http://127.0.0.1:8787/login', {
       waitUntil: 'domcontentloaded',
     });
-    expect(page.goto).toHaveBeenCalledWith('http://127.0.0.1:8080/admin/products', {
+    expect(page.goto).toHaveBeenCalledWith('http://127.0.0.1:8787/admin/products', {
       waitUntil: 'domcontentloaded',
     });
     expect(product).toEqual({
@@ -187,7 +187,7 @@ describe('admin-business-flow-smoke-lib', () => {
       osModule: { tmpdir: () => '/tmp' },
       pathModule: { join: (...parts) => parts.join('/') },
       env: {
-        ADMIN_BASE_URL: 'http://127.0.0.1:8080',
+        ADMIN_BASE_URL: 'http://127.0.0.1:8787',
       },
     });
 
@@ -217,14 +217,14 @@ describe('admin-business-flow-smoke-lib', () => {
     const { page, fills, locatorKeys } = createPageDouble();
     const runner = createAdminBusinessFlowSmokeRunner({
       env: {
-        ADMIN_BASE_URL: 'http://127.0.0.1:8080',
+        ADMIN_BASE_URL: 'http://127.0.0.1:8787',
       },
       createSeedImpl: () => 'remark-seed',
     });
 
     await runner.createAndEditPurchaseOrderThroughUi(page, { sku: 'sku-1' });
 
-    expect(page.goto).toHaveBeenCalledWith('http://127.0.0.1:8080/admin/purchase-orders', {
+    expect(page.goto).toHaveBeenCalledWith('http://127.0.0.1:8787/admin/purchase-orders', {
       waitUntil: 'domcontentloaded',
     });
     expect(fills.get('testid:purchase-order-product-picker-search locator:input')).toBe('sku-1');

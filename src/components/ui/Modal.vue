@@ -57,15 +57,16 @@
                   {{ title }}
                 </h3>
               </slot>
-              <button
-                v-if="closable"
-                type="button"
-                :aria-label="t('common.close')"
-                class="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus:outline-none"
-                @click="close"
-              >
-                <AppIcon name="x-mark" class="size-5" />
-              </button>
+              <Tooltip v-if="closable" :content="t('common.close')">
+                <button
+                  type="button"
+                  :aria-label="t('common.close')"
+                  class="-mr-2 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-(--text-muted) transition-colors hover:bg-(--bg-hover) hover:text-(--text-main) focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary)) focus:outline-none"
+                  @click="close"
+                >
+                  <AppIcon name="x-mark" class="size-5" />
+                </button>
+              </Tooltip>
             </div>
 
             <!-- Body -->
@@ -106,6 +107,7 @@ import { useI18n } from '@/composables/useI18n';
 import { useModalStack } from '@/composables/useModalStack';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Tooltip from '@/components/ui/Tooltip.vue';
 
 const props = defineProps({
   modelValue: {
@@ -120,7 +122,7 @@ const props = defineProps({
     type: String,
     default: 'md',
     validator: (v) =>
-      ['sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', '6xl', 'full'].includes(v),
+      ['sm', 'md', 'lg', 'xl', '2xl', '3xl', '4xl', '5xl', '6xl', '7xl', 'full'].includes(v),
   },
   closable: {
     type: Boolean,
@@ -309,6 +311,7 @@ const sizeClass = computed(() => {
     '4xl': 'max-w-4xl',
     '5xl': 'max-w-5xl',
     '6xl': 'max-w-6xl',
+    '7xl': 'max-w-7xl',
     full: 'max-w-full',
   };
   return sizes[props.size];

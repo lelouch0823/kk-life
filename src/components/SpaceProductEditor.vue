@@ -217,7 +217,6 @@
       <div
         v-show="mobileTab === 'media' || isDesktop"
         class="flex flex-1 flex-col bg-(--bg-card)"
-        :class="{ 'hidden lg:flex': mobileTab !== 'media' }"
       >
         <!-- 右侧标签头 (桌面端) -->
         <div
@@ -255,6 +254,7 @@
                 variant="secondary"
                 size="sm"
                 icon-only
+                tooltip-disabled
                 class="text-primary"
                 :aria-label="t('spaceManager.addFile')"
                 @click="showFileSelector = true"

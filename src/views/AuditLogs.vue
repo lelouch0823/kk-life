@@ -30,7 +30,7 @@
       </EmptyState>
     </div>
 
-    <ManagementListShell v-else :title="t('auditLogs.title')" description="">
+    <ManagementListShell v-else :title="t('auditLogs.title')" :description="t('auditLogs.subtitle')">
       <template #filters>
         <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <AppSelect

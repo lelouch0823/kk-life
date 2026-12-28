@@ -134,7 +134,7 @@ export const MSG = {
   // 订单管理
   ORDER: {
     NOT_FOUND: '订单不存在',
-    CREATE_SUCCESS: '预定申请提交成功',
+    CREATE_SUCCESS: '预订申请提交成功',
     UPDATE_SUCCESS: '订单已更新',
     DELETE_SUCCESS: '订单已删除',
     STATUS_CHANGED: '订单状态已更新',

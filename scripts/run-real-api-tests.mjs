@@ -289,7 +289,7 @@ export async function runRealApiCli(options = {}) {
   }
 
   const sharedEnv = {
-    REAL_API_BASE_URL: env.REAL_API_BASE_URL || env.BASE_URL || 'http://127.0.0.1:8080',
+    REAL_API_BASE_URL: env.REAL_API_BASE_URL || env.BASE_URL || 'http://127.0.0.1:8787',
     RUN_REAL_API_TESTS: '1',
     BASIC_USER: env.BASIC_USER || 'admin',
     BASIC_PASS: env.BASIC_PASS || '123456',

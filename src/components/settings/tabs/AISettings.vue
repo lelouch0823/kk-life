@@ -1,6 +1,7 @@
 <template>
   <div class="space-y-6">
     <SettingsSection
+      hide-header
       :title="t('settings.ai.title', 'AI Configuration')"
       :description="
         t('settings.ai.description', 'Manage API keys and model preferences for the AI assistant.')

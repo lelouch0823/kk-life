@@ -12,7 +12,7 @@ export default defineConfig({
   workers: 1,
   reporter: [['html', { open: 'never' }], ['list']],
   use: {
-    baseURL: process.env.E2E_BASE_URL || 'http://localhost:8080',
+    baseURL: process.env.E2E_BASE_URL || 'http://localhost:8787',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
   },
@@ -26,7 +26,7 @@ export default defineConfig({
     ? undefined
     : {
         command: 'pnpm dev:full',
-        port: 8080,
+        port: 8787,
         reuseExistingServer: !process.env.CI,
         timeout: 120_000,
       },

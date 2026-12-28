@@ -57,7 +57,7 @@ export default {
 
   // 页头
   header: {
-    searchPlaceholder: '搜索文件...',
+    searchPlaceholder: '搜索或跳转...',
     refresh: '刷新',
     notifications: '通知',
     lightMode: '切换亮色模式',
@@ -70,10 +70,10 @@ export default {
   sidebar: {
     menu: '菜单',
     manage: '管理',
-    dashboard: '概览',
+    dashboard: '仪表盘',
     files: '文件管理',
     spaces: '共享空间',
-    stats: '数据统计',
+    stats: '统计分析',
     logout: '退出登录',
     admin: '管理员',
     role: '管理员',
@@ -89,6 +89,16 @@ export default {
     accountSecurity: '账号与设备安全',
     members: '成员管理',
     stores: '门店管理',
+    expandRecent: '展开最近访问',
+    collapseRecent: '收起最近访问',
+    groups: {
+      overview: '概览',
+      orders: '订单与客户',
+      catalog: '商品与库存',
+      content: '文件与空间',
+      organization: '组织管理',
+      system: '系统管理',
+    },
   },
 
   // 视图
@@ -173,12 +183,12 @@ export default {
     readPermissionDenied: '通知读取权限不足',
     purchase_receipt_recorded: '采购收货已登记',
     purchase_receipt_recorded_desc: '采购单 {purchaseOrderId} 新登记到货 {qty} 件。',
-    order_procurement_progressed: '预定单采购进度已推进',
+    order_procurement_progressed: '预订单采购进度已推进',
     order_procurement_progressed_desc:
       '采购单 {purchaseOrderId} 本次到货 {qty} 件，采购状态更新为 {status}。',
     purchase_receipt_reversed: '采购收货已冲销',
     purchase_receipt_reversed_desc: '采购单 {purchaseOrderId} 已冲销收货 {qty} 件。',
-    order_procurement_reversed: '预定单采购进度已回退',
+    order_procurement_reversed: '预订单采购进度已回退',
     order_procurement_reversed_desc:
       '采购单 {purchaseOrderId} 已回退 {qty} 件到货，采购状态更新为 {status}。',
     reminder: {
@@ -221,9 +231,9 @@ export default {
     personal_stats: '个人统计',
     dashboard: '仪表盘',
     file_management: '文件管理',
-    space_management: '共享空间管理',
+    space_management: '共享空间',
     product_management: '商品管理',
-    order_management: '预定管理',
+    order_management: '订单管理',
     customer_management: '客户管理',
     stats_analysis: '统计分析',
     system_settings: '系统设置',
@@ -382,6 +392,7 @@ export default {
   // 审计日志
   auditLogs: {
     title: '操作审计',
+    subtitle: '查看系统操作记录与安全审计轨迹',
     permissionDenied: '审计日志权限不足',
     permissionDeniedDesc:
       '当前账号没有审计日志读取权限，请联系管理员分配 audit:read 或 admin:full。',

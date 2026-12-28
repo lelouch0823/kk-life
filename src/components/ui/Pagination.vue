@@ -7,21 +7,22 @@
   >
     <div class="flex flex-wrap items-center justify-center gap-1">
       <!-- 上一页 -->
-      <button
-        v-if="showPrevNext"
-        type="button"
-        :disabled="currentPage === 1"
-        class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md px-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-        :class="
-          currentPage === 1
-            ? 'text-(--text-muted)'
-            : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
-        "
-        :aria-label="t('common.prevPage', '上一页')"
-        @click="goToPage(currentPage - 1)"
-      >
-        <AppIcon name="chevron-left" class="size-4" />
-      </button>
+      <Tooltip v-if="showPrevNext" :content="t('common.prevPage', '上一页')">
+        <button
+          type="button"
+          :disabled="currentPage === 1"
+          class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md px-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+          :class="
+            currentPage === 1
+              ? 'text-(--text-muted)'
+              : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
+          "
+          :aria-label="t('common.prevPage', '上一页')"
+          @click="goToPage(currentPage - 1)"
+        >
+          <AppIcon name="chevron-left" class="size-4" />
+        </button>
+      </Tooltip>
 
       <!-- 页码（省略号会出现两次，用索引作 key 避免重复键） -->
       <template v-for="(page, index) in visiblePages" :key="`${page}-${index}`">
@@ -49,21 +50,22 @@
       </template>
 
       <!-- 下一页 -->
-      <button
-        v-if="showPrevNext"
-        type="button"
-        :disabled="currentPage === totalPages"
-        class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md px-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
-        :class="
-          currentPage === totalPages
-            ? 'text-(--text-muted)'
-            : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
-        "
-        :aria-label="t('common.nextPage', '下一页')"
-        @click="goToPage(currentPage + 1)"
-      >
-        <AppIcon name="chevron-right" class="size-4" />
-      </button>
+      <Tooltip v-if="showPrevNext" :content="t('common.nextPage', '下一页')">
+        <button
+          type="button"
+          :disabled="currentPage === totalPages"
+          class="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md px-2.5 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-primary/30 focus:outline-none disabled:cursor-not-allowed disabled:opacity-40"
+          :class="
+            currentPage === totalPages
+              ? 'text-(--text-muted)'
+              : 'text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)'
+          "
+          :aria-label="t('common.nextPage', '下一页')"
+          @click="goToPage(currentPage + 1)"
+        >
+          <AppIcon name="chevron-right" class="size-4" />
+        </button>
+      </Tooltip>
     </div>
   </nav>
 </template>
@@ -72,6 +74,7 @@
 import { computed } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import Tooltip from '@/components/ui/Tooltip.vue';
 
 const { t } = useI18n();
 

@@ -20,8 +20,8 @@ SETTINGS_ENCRYPTION_KEY="your-local-settings-encryption-key-change-me"
 ERP_ENCRYPTION_SECRET="your-local-erp-encryption-secret-change-me"
 
 # 应用外部基准 URL（用于 Outbox 重放、邮件链接及公开分享 URL 拼接）
-APP_BASE_URL="http://localhost:8080"
-# PUBLIC_BASE_URL="http://localhost:8080"
+APP_BASE_URL="http://localhost:8787"
+# PUBLIC_BASE_URL="http://localhost:8787"
 
 # 邮件通知配置（EmailService 默认关闭，显式设 true 并绑定 Cloudflare Email/SMTP 凭据后启用）
 EMAIL_ENABLED="false"

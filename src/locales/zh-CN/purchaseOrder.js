@@ -2,6 +2,8 @@
 export default {
   title: '采购管理',
   subtitle: '管理境外采购单，跟踪运费/关税分摊与订单联动',
+  overviewTitle: '采购概览',
+  overviewSubtitle: '查看采购单状态分布、在途链路与关键运营信号',
   permissionDenied: '采购单权限不足',
   permissionDeniedDesc: '当前账号没有采购单管理权限，请联系管理员分配 products:manage。',
 
@@ -48,7 +50,7 @@ export default {
     items: '采购明细',
     receipts: '收货台账',
     publicStock: '补公共库存',
-    orderLocked: '与预定单关联的商品请通过管理关联订单来变更',
+    orderLocked: '与预订单关联的商品请通过管理关联订单来变更',
     loadingTitle: '正在刷新采购单详情',
     loadingBody: '先展示详情容器，完整采购单信息会在后台补齐。',
     loadFailedTitle: '采购单详情加载失败',
@@ -73,9 +75,9 @@ export default {
     reason: '原因',
     noItems: '暂未添加采购商品，请通过上方按钮引入',
     source: '来源',
-    sourceOrder: '预定单',
+    sourceOrder: '预订单',
     sourceStock: '补货',
-    preOrderQtyLockedHint: '关联预定单数量已锁定为订单待采量',
+    preOrderQtyLockedHint: '关联预订单数量已锁定为订单待采量',
     itemsCount: '件商品',
     totalQty: '总数量',
     removeItem: '移除采购商品',
@@ -85,7 +87,7 @@ export default {
   action: {
     create: '新建采购单',
     addProduct: '添加商品',
-    linkOrders: '关联预定单',
+    linkOrders: '关联预订单',
     updateTo: '变更状态',
     cancelOrder: '取消订单',
     allocate: '执行成本分摊',
@@ -160,7 +162,7 @@ export default {
     receiptSubmitting: '提交中...',
     d1BatchSplitNotice:
       '为满足单次事务上限（关联预订单每批最多 4 行 / 补货每批最多 6 行），本次 {lines} 行将自动分 {batches} 批依次提交。',
-    createHint: '先设置成本策略，再补充采购商品和关联预定单。',
+    createHint: '先设置成本策略，再补充采购商品和关联预订单。',
     discardDraftConfirm: '确定要丢弃当前采购单草稿吗？此操作无法撤销。',
     configurationTitle: '采购策略与费用设置',
     activeVariants: '可选变体',
@@ -257,15 +259,15 @@ export default {
 
   // 选择弹窗
   selection: {
-    orderTitle: '选择预定单',
-    orderSubtitle: '选择需要关联的客户预定单 (已确认状态)',
-    searchOrder: '搜索预定单号、商品或客户名称...',
+    orderTitle: '选择预订单',
+    orderSubtitle: '选择需要关联的客户预订单 (已确认状态)',
+    searchOrder: '搜索预订单号、商品或客户名称...',
     selectedCount: '已选 {count} 项',
     selectAll: '全选',
     deselectAll: '取消全选',
     partialSelected: '部分选中',
     viewOrderDetail: '详情',
-    emptyOrders: '暂无已确认的客户预定单',
+    emptyOrders: '暂无已确认的客户预订单',
     recommendedBrand: '同品牌推荐',
     variantTitle: '选择变体',
     variantSubtitle: '选择商品具体的规格和型号',

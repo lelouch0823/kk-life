@@ -3,7 +3,7 @@ import { defineConfig } from 'vitest/config';
 import { fileURLToPath, URL } from 'node:url';
 
 /**
- * 依赖真实 Wrangler Pages Dev (:8080) 的集成测试清单（单一真源）。
+ * 依赖真实 Wrangler Pages Dev (:8787) 的集成测试清单（单一真源）。
  * 由 vitest.config.js 的 unit-node 显式排除，避免 pnpm test:unit:run 产生 27 skipped 噪音；
  * 由 scripts/run-real-api-tests.mjs 经本配置显式执行并做 executed > 0 && skipped === 0 防假绿断言。
  */

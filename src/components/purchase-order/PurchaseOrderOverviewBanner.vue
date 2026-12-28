@@ -33,14 +33,14 @@
           <div
             v-for="i in 7"
             :key="'sk-card-' + i"
-            class="relative overflow-hidden rounded-2xl border border-(--border-color)/60 bg-(--bg-card)/90 p-4 shadow-none backdrop-blur sm:p-5"
+            class="relative overflow-hidden rounded-2xl border border-(--border-color)/60 bg-(--bg-card)/90 p-3 shadow-none backdrop-blur"
           >
-            <div class="flex items-start justify-between">
+            <div class="flex items-start justify-between gap-2">
               <div class="flex-1 space-y-3">
                 <div class="h-3.5 w-16 animate-pulse rounded bg-(--bg-muted)" />
-                <div class="h-8 w-12 animate-pulse rounded bg-(--bg-muted)" />
+                <div class="h-6 w-12 animate-pulse rounded bg-(--bg-muted)" />
               </div>
-              <div class="size-9 animate-pulse rounded-xl bg-(--bg-muted) sm:size-10" />
+              <div class="size-7 animate-pulse rounded-xl bg-(--bg-muted)" />
             </div>
           </div>
         </template>
@@ -55,6 +55,7 @@
             :tone="card.tone"
             :active="activeStatus === card.key"
             flat
+            compact
             clickable
             @click="$emit('toggle-status-filter', card.key)"
           />

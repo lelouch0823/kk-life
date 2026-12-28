@@ -48,17 +48,17 @@ describe('Media token signing & Editorial design contract', () => {
     expect(wx.request).toHaveBeenCalledTimes(1);
 
     expect(resolveMediaUrl('/file/abc123')).toBe(
-      'http://127.0.0.1:8080/file/abc123?access=signed-media-abc'
+      'http://127.0.0.1:8787/file/abc123?access=signed-media-abc'
     );
     // 历史快照残留旧过期 access= 时自动替换为当前最新票据，同时保留其余参数
     expect(
-      resolveMediaUrl('http://127.0.0.1:8080/file/abc123?w=640&access=stale-expired-tk')
-    ).toBe('http://127.0.0.1:8080/file/abc123?w=640&access=signed-media-abc');
+      resolveMediaUrl('http://127.0.0.1:8787/file/abc123?w=640&access=stale-expired-tk')
+    ).toBe('http://127.0.0.1:8787/file/abc123?w=640&access=signed-media-abc');
     expect(stripMediaAccessToken('https://index.kaylaart.com/file/k1?access=old&fit=contain')).toBe(
       'https://index.kaylaart.com/file/k1?fit=contain'
     );
     expect(resolveMediaUrl('raw-key-9')).toBe(
-      'http://127.0.0.1:8080/file/raw-key-9?access=signed-media-abc'
+      'http://127.0.0.1:8787/file/raw-key-9?access=signed-media-abc'
     );
     expect(resolveMediaUrl('wxfile://tmp_123.jpg')).toBe('wxfile://tmp_123.jpg');
   });

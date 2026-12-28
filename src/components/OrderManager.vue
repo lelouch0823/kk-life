@@ -120,6 +120,7 @@
                 :permissions="effectivePermissions"
                 :can-deliver="order.canDeliver"
                 :can-manage="canManageOrders"
+                layout="inline"
                 mode="manage"
                 :on-status-change="(e) => handleStatusChange(order, e)"
               />

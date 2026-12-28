@@ -98,4 +98,32 @@ describe('useAnchoredFloating', () => {
 
     wrapper.unmount();
   });
+
+  it('constrains maxWidth to viewport width minus safe padding on narrow screens', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 300, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true });
+
+    let exposedStyle: ReturnType<typeof useAnchoredFloating>['floatingStyle'] | null = null;
+    const Host = defineComponent({
+      setup() {
+        const referenceRef = ref<HTMLElement | null>(null);
+        const floatingRef = ref<HTMLElement | null>(null);
+        const isOpen = ref(false);
+        const { floatingStyle } = useAnchoredFloating({
+          referenceRef,
+          floatingRef,
+          isOpen,
+          maxWidth: 320,
+        });
+        exposedStyle = floatingStyle;
+        return { referenceRef, floatingRef, floatingStyle };
+      },
+      template: '<div ref="referenceRef"></div><div ref="floatingRef" :style="floatingStyle"></div>',
+    });
+
+    const wrapper = mount(Host);
+    await nextTick();
+    expect(exposedStyle?.value.maxWidth).toBe('284px');
+    wrapper.unmount();
+  });
 });

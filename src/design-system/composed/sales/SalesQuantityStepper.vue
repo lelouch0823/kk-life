@@ -9,6 +9,7 @@
       type="button"
       :disabled="disabled || modelValue <= min"
       :aria-label="resolvedDecreaseLabel"
+      :title="resolvedDecreaseLabel"
       class="sales-spring-press flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-l-[7px] text-(--text-main) hover:bg-(--bg-muted) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-35"
       @click="update(modelValue - 1)"
     >
@@ -49,6 +50,7 @@
       type="button"
       :disabled="disabled || (max !== null && modelValue >= max)"
       :aria-label="resolvedIncreaseLabel"
+      :title="resolvedIncreaseLabel"
       class="sales-spring-press flex size-11 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-r-[7px] text-(--text-main) hover:bg-(--bg-muted) focus-visible:ring-2 focus-visible:ring-(--sales-focus-ring) focus-visible:outline-none focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-35"
       @click="update(modelValue + 1)"
     >

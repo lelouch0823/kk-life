@@ -98,7 +98,7 @@ describe('sales-real-api utils', () => {
     expect(result.json?.success).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe(
-      'http://127.0.0.1:8080/api/sales/sales-access-token/notifications?limit=50'
+      'http://127.0.0.1:8787/api/sales/sales-access-token/notifications?limit=50'
     );
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer sales-jwt-token');
   });
@@ -135,7 +135,7 @@ describe('sales-real-api utils', () => {
 
     expect(multipartFetchMock).toHaveBeenCalledTimes(2);
     expect(multipartFetchMock.mock.calls[0][0]).toBe(
-      'http://127.0.0.1:8080/api/sales/access/upload'
+      'http://127.0.0.1:8787/api/sales/access/upload'
     );
     expect(multipartFetchMock.mock.calls[0][1].headers.Authorization).toBe(
       'Bearer sales-jwt-token'
@@ -144,7 +144,7 @@ describe('sales-real-api utils', () => {
       multipartFetchMock.mock.calls[1][1].body
     );
     expect(healthFetchMock).toHaveBeenCalledTimes(1);
-    expect(healthFetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8080/api/v1/health');
+    expect(healthFetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8787/api/v1/health');
   });
 
   it('retries sales login after rate limiting and returns auth artifacts', async () => {
@@ -172,7 +172,7 @@ describe('sales-real-api utils', () => {
     expect(login.cookie).toBe('SALES_AUTH=sales-cookie');
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe(
-      'http://127.0.0.1:8080/api/sales/sales-access-token/auth'
+      'http://127.0.0.1:8787/api/sales/sales-access-token/auth'
     );
     expect(fetchMock.mock.calls[0][1].headers['X-Forwarded-For']).toMatch(/^10\.\d+\.\d+\.\d+$/);
   });
@@ -202,11 +202,11 @@ describe('sales-real-api utils', () => {
     expect(login.cookie).toBe('SALES_AUTH=sales-cookie');
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[0][0]).toBe(
-      'http://127.0.0.1:8080/api/sales/sales-access-token/auth'
+      'http://127.0.0.1:8787/api/sales/sales-access-token/auth'
     );
-    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8080/api/v1/health');
+    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8787/api/v1/health');
     expect(fetchMock.mock.calls[2][0]).toBe(
-      'http://127.0.0.1:8080/api/sales/sales-access-token/auth'
+      'http://127.0.0.1:8787/api/sales/sales-access-token/auth'
     );
   });
 

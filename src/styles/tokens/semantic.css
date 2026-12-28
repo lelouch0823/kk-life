@@ -56,6 +56,7 @@
   --z-modal-base: 100;
   --z-popover: 200;
   --z-banner: 250;
+  --z-tooltip: 280;
   --z-toast: 300;
 
   /* Lightbox 恒定暗幕语义 Token（亮暗双模均保持高对比度深色画廊舞台） */

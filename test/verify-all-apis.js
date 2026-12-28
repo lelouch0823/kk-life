@@ -5,7 +5,7 @@
 
 import { strict as assert } from 'assert';
 
-const BASE_URL = 'http://localhost:8080';
+const BASE_URL = 'http://localhost:8787';
 const USERNAME = 'admin';
 const PASSWORD = '123';
 

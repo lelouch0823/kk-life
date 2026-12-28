@@ -39,7 +39,7 @@ function createAdminBusinessFlowSmokeRunner(options = {}) {
   const pathModule = options.pathModule || path;
   const chromiumImpl = options.chromiumImpl || chromium;
   const env = options.env || process.env;
-  const baseURL = env.ADMIN_BASE_URL || 'http://127.0.0.1:8080';
+  const baseURL = env.ADMIN_BASE_URL || 'http://127.0.0.1:8787';
   const username = env.ADMIN_USER || 'admin';
   const password = env.ADMIN_PASS || '123456';
   const headless = env.HEADLESS !== '0';

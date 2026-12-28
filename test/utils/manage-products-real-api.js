@@ -16,7 +16,7 @@ export function getBaseUrl() {
   if (configured.startsWith('http://') || configured.startsWith('https://')) {
     return configured;
   }
-  return 'http://127.0.0.1:8080';
+  return 'http://127.0.0.1:8787';
 }
 
 export const BASE_URL = getBaseUrl();

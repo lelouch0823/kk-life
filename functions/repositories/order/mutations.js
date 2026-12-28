@@ -228,8 +228,14 @@ export async function prepareCreateStatements(
     })
   );
 
+  // 销售预订单（未上传附件）仅回填了绑定商品/变体主图：同步写入 order_files，
+  // 避免订单列表有缩略图而详情图片区为空（历史数据由 0131 迁移回填）。
   const uniqueFileIds = [...new Set((Array.isArray(fileIds) ? fileIds : []).filter(Boolean))];
-  uniqueFileIds.forEach((fileId, index) => {
+  const boundFallbackImageId =
+    mainImageId || normalizedLines.find((line) => line.mainImageId)?.mainImageId || null;
+  const resolvedOrderFileIds =
+    uniqueFileIds.length > 0 ? uniqueFileIds : boundFallbackImageId ? [boundFallbackImageId] : [];
+  resolvedOrderFileIds.forEach((fileId, index) => {
     batchStatements.push(
       db
         .prepare(

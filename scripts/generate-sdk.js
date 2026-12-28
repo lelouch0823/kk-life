@@ -46,7 +46,7 @@ async function fetchSpec(source) {
   }
 
   // 从本地服务器获取
-  const baseUrl = process.env.SDK_SPEC_URL || 'http://localhost:8080/api/v1/api-docs/openapi.json';
+  const baseUrl = process.env.SDK_SPEC_URL || 'http://localhost:8787/api/v1/api-docs/openapi.json';
   log(`🌐 从服务器获取规范: ${baseUrl}`, 'cyan');
 
   try {

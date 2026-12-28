@@ -86,21 +86,14 @@
 
           <!-- 信息 -->
           <div class="min-w-0 flex-1">
-            <div class="flex items-start justify-between gap-2">
-              <div
-                class="flex min-w-0 flex-1 items-center gap-2 truncate pr-2 font-bold text-(--text-main)"
-              >
-                <span class="block truncate" :title="order.productName || '-'">{{
-                  order.productName || '-'
-                }}</span>
-                <span
-                  v-if="order.hasNewFeedback"
-                  class="bg-danger size-2.5 shrink-0 animate-pulse rounded-full border-2 border-(--bg-card)"
-                ></span>
-              </div>
-              <div class="shrink-0" @click.stop>
-                <slot name="status" :order="order"></slot>
-              </div>
+            <div class="flex min-w-0 items-center gap-2 font-bold text-(--text-main)">
+              <span class="block truncate" :title="order.productName || '-'">{{
+                order.productName || '-'
+              }}</span>
+              <span
+                v-if="order.hasNewFeedback"
+                class="bg-danger size-2.5 shrink-0 animate-pulse rounded-full border-2 border-(--bg-card)"
+              ></span>
             </div>
             <div
               class="mt-1.5 truncate text-xs font-medium text-(--text-secondary)"
@@ -116,6 +109,9 @@
               :title="order.orderNo"
             >
               {{ order.orderNo }}
+            </div>
+            <div v-if="$slots.status" class="mt-2 flex min-w-0 flex-wrap" @click.stop>
+              <slot name="status" :order="order"></slot>
             </div>
           </div>
         </div>

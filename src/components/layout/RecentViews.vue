@@ -1,58 +1,71 @@
 <template>
   <div v-if="recentViews.length > 0" class="mb-4">
-    <!-- 标题栏：折叠切换 + 清空按钮 -->
-    <div class="mb-2 flex items-center justify-between px-3">
-      <AppButton
-        variant="ghost"
-        size="sm"
-        class="tracking-wider uppercase"
-        @click="isCollapsed = !isCollapsed"
-      >
-        <template #icon-left>
-          <AppIcon
-            name="chevron-right"
-            class="size-3 transition-transform duration-200"
-            :class="isCollapsed ? '' : 'rotate-90'"
-          />
-        </template>
+    <!-- 标题栏：与侧边栏分组标题对齐；右侧为清空与折叠操作 -->
+    <div class="mb-2 flex items-center justify-between gap-2 px-3">
+      <span class="text-xs font-medium tracking-wider text-(--text-muted) uppercase">
         {{ t('sidebar.recentViews') }}
-      </AppButton>
-      <AppButton
-        v-if="!isCollapsed"
-        variant="ghost"
-        size="sm"
-        class="text-(--color-danger)"
-        @click="handleClear"
-      >
-        {{ t('sidebar.clearRecent') }}
-      </AppButton>
+      </span>
+      <div class="flex items-center gap-0.5">
+        <AppButton
+          v-if="!isCollapsed"
+          variant="ghost"
+          size="xs"
+          class="h-auto px-1.5 py-0.5 text-[11px] font-medium text-(--text-muted) hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)"
+          @click="handleClear"
+        >
+          {{ t('sidebar.clearRecent') }}
+        </AppButton>
+        <AppButton
+          variant="ghost"
+          size="xs"
+          icon-only
+          class="size-6 text-(--text-muted)"
+          :aria-label="
+            isCollapsed
+              ? t('sidebar.expandRecent', '展开最近访问')
+              : t('sidebar.collapseRecent', '收起最近访问')
+          "
+          :aria-expanded="(!isCollapsed).toString()"
+          @click="isCollapsed = !isCollapsed"
+        >
+          <template #icon-left>
+            <AppIcon
+              name="chevron-right"
+              class="size-3 transition-transform duration-200 motion-reduce:transition-none"
+              :class="isCollapsed ? '' : 'rotate-90'"
+            />
+          </template>
+        </AppButton>
+      </div>
     </div>
 
     <!-- 访问列表 -->
     <transition name="fade">
-      <div v-if="!isCollapsed" class="space-y-0.5">
-        <div
-          v-for="item in displayItems"
-          :key="`${item.type}-${item.id}`"
-          role="button"
-          tabindex="0"
-          class="group flex cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-sm transition-all duration-150 hover:bg-(--bg-hover) focus-visible:bg-(--bg-hover) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
-          :title="item.title"
-          @click="navigateTo(item)"
-          @keydown.enter.prevent="navigateTo(item)"
-          @keydown.space.prevent="navigateTo(item)"
-        >
-          <AppIcon :name="getRecentViewIcon(item.type)" class="size-4 shrink-0 text-(--text-muted)" />
-          <span
-            class="min-w-0 flex-1 truncate text-(--text-secondary) group-hover:text-(--text-main)"
+      <ul v-if="!isCollapsed" class="space-y-1">
+        <li v-for="item in displayItems" :key="`${item.type}-${item.id}`">
+          <AppButton
+            variant="ghost"
+            block
+            class="h-auto w-full justify-start gap-2.5 rounded-lg border-l-2 border-transparent px-3 py-2 text-left text-sm font-medium whitespace-normal text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)"
+            :title="item.title"
+            @click="navigateTo(item)"
           >
-            {{ item.title }}
-          </span>
-          <span class="text-muted shrink-0 text-xs">
-            {{ formatRelativeTime(item.timestamp) }}
-          </span>
-        </div>
-      </div>
+            <span class="flex w-full min-w-0 items-center gap-2.5">
+              <AppIcon
+                :name="getRecentViewIcon(item.type)"
+                class="size-5 shrink-0 text-(--text-muted)"
+                aria-hidden="true"
+              />
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-sm font-medium">{{ item.title }}</span>
+                <span class="block text-[11px] font-normal text-(--text-muted)">
+                  {{ formatRelativeTime(item.timestamp) }}
+                </span>
+              </span>
+            </span>
+          </AppButton>
+        </li>
+      </ul>
     </transition>
 
     <!-- 清空确认：误触不可恢复，必须二次确认 -->

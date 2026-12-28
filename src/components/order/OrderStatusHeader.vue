@@ -92,16 +92,27 @@
     </div>
 
     <!-- 状态流程条（fulfilled 为终格，已排除 void / rejected / delivered） -->
-    <div v-else data-testid="order-status-stepper" class="relative mt-6">
-      <div class="absolute top-3 right-0 left-0 h-0.5 bg-(--border-color)"></div>
+    <div v-else data-testid="order-status-stepper" class="@container relative mt-6">
       <div
-        class="bg-primary absolute top-3 left-0 h-0.5 transition-all duration-300"
-        :style="{ width: progressWidth }"
-      ></div>
-      <div class="relative flex justify-between">
-        <div v-for="(step, index) in statusSteps" :key="step" class="flex flex-col items-center">
+        class="absolute top-3 h-0.5 bg-(--border-color)"
+        :style="{ left: trackInset, right: trackInset }"
+      >
+        <div
+          class="bg-primary h-full transition-all duration-300"
+          :style="{ width: progressWidth }"
+        ></div>
+      </div>
+      <ol
+        class="relative grid gap-1"
+        :style="{ gridTemplateColumns: `repeat(${statusSteps.length}, minmax(0, 1fr))` }"
+      >
+        <li
+          v-for="(step, index) in statusSteps"
+          :key="step"
+          class="flex min-w-0 flex-col items-center"
+        >
           <div
-            class="flex size-6 items-center justify-center rounded-full border-2 text-xs font-medium transition-all"
+            class="flex size-6 shrink-0 items-center justify-center rounded-full border-2 text-xs font-medium transition-all"
             :class="
               index <= currentStepIndex
                 ? 'bg-primary border-primary text-(--text-inverse)'
@@ -116,15 +127,15 @@
             <span v-else>{{ index + 1 }}</span>
           </div>
           <span
-            class="mt-1.5 text-center text-xs whitespace-nowrap"
+            class="mt-1.5 w-full text-center text-[10px] leading-tight tracking-tight break-words whitespace-normal @sm:text-[11px] @md:text-xs"
             :class="
               index <= currentStepIndex ? 'text-primary font-medium' : 'text-(--text-secondary)'
             "
           >
             {{ formatOrderStatusLabel(t, step) }}
           </span>
-        </div>
-      </div>
+        </li>
+      </ol>
     </div>
   </div>
 </template>
@@ -214,6 +225,8 @@ const showDeliveryConfirmationBlock = computed(
     props.deliveryStatus === 'delivered' ||
     props.deliveryStatus === 'returned'
 );
+
+const trackInset = computed(() => `${100 / (statusSteps.length * 2)}%`);
 
 const progressWidth = computed(() => {
   const total = Math.max(statusSteps.length - 1, 1);

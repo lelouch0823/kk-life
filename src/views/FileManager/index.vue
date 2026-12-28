@@ -1,6 +1,6 @@
 <template>
   <div class="contents">
-    <ManagementListShell :title="t('sidebar.files')" :description="t('fileManager.filesHeader')">
+    <ManagementListShell :title="t('sidebar.files')" :description="t('fileManager.subtitle')">
       <template #content>
         <div
           class="relative flex min-h-[calc(100dvh-8rem)] flex-col overflow-hidden"

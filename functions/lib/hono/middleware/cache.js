@@ -19,7 +19,7 @@ function normalizeCacheUrl(url) {
     normalized.hostname = 'localhost';
   }
   if (normalized.hostname === 'localhost' && !normalized.port && normalized.protocol === 'http:') {
-    normalized.port = '8080';
+    normalized.port = '8787';
   }
   normalized.searchParams.sort();
   return normalized.toString();

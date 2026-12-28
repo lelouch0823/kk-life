@@ -96,9 +96,9 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 - **唯一包管理器**：统一使用 **`pnpm`**（`package.json` 声明 `pnpm@12.14.0`）；`package-lock.json` 已彻底移除，严禁执行 `npm install` 或重新生成 `package-lock.json`。
 - **单仓配置文件**：`pnpm-workspace.yaml` 已作为正式版本受控配置（声明 `allowBuilds`、`minimumReleaseAgeExclude` 与安全 `overrides` 以适配 pnpm v12）；**严禁随意添加未评审的 `packages:` 字段**（避免牵动 `minisales/`）。
 - **日常开发与构建**：
-  - `pnpm dev`：仅启动 Vite 前端开发服务（`:3000`，代理 `/api`、`/file` 至 `127.0.0.1:8080`）。
-  - `pnpm dev:all`：并行启动 Vite、本地 D1 迁移与 Wrangler Pages Dev（`:8080`）。
-  - `pnpm build`：生产构建前端至 `dist/`；`pnpm start`：本地迁移并以 `dist/` 启动 Wrangler（`:8080`）；`pnpm dev:full`：`pnpm build && pnpm start`。
+  - `pnpm dev`：仅启动 Vite 前端开发服务（`:3000`，代理 `/api`、`/file` 至 `127.0.0.1:8787`）。
+  - `pnpm dev:all`：并行启动 Vite、本地 D1 迁移与 Wrangler Pages Dev（`:8787`）。
+  - `pnpm build`：生产构建前端至 `dist/`；`pnpm start`：本地迁移并以 `dist/` 启动 Wrangler（`:8787`）；`pnpm dev:full`：`pnpm build && pnpm start`。
   - `pnpm lint:fix` / `pnpm format`：代码修复与格式化（`pnpm lint` 已全量覆盖 `src shared functions scripts test` 并接入 `typescript-eslint`；`pnpm format` 已覆盖 `src/`、`shared/`、`functions/`、`scripts/`、`test/`、`e2e/`、`sdk/`、`minisales/` 等）。
 
 ### 3.2 按改动面必跑门禁矩阵
@@ -112,7 +112,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 | **小程序（`minisales/`）** | `pnpm check:minisales`<br>`pnpm qa:check-minisales-ui-contract` | 校验微信小程序单元测试、TypeScript 类型与设计系统契约。 |
 | **全仓静态门禁聚合** | `pnpm qa:all` | 一键串联迁移前缀、DB 守卫、审计覆盖、DAG 环路、Hono 路由遮蔽、设计系统、图标、直连 fetch、i18n 与小程序契约门禁。 |
 | **SDK（`sdk/`、`scripts/generate-sdk.js`）** | `npx tsc --noEmit -p sdk/tsconfig.json` | 根 `package.json` 无聚合 `typecheck` 脚本，按改动面分别执行前端 `pnpm typecheck:frontend`、后端 `npx tsc --noEmit -p tsconfig.backend.json` 与 SDK `npx tsc --noEmit -p sdk/tsconfig.json`。 |
-| **集成 / 安全 / 回归 / E2E** | `pnpm test`<br>`pnpm audit --prod`<br>`pnpm test:real-api:fast`<br>`pnpm test:real-api:blackbox` / `pnpm test:real-api:full-chain:blackbox`<br>`pnpm test:e2e`<br>`pnpm deploy:check` / `pnpm deploy:verify` | `vitest.config.js` 按 `unit-node`（后端/shared/脚本）与 `unit-jsdom`（仅 `src/`）分层提速，real-api 用例隔离至 `vitest.real-api.config.js`（0 skipped 噪音）；`scripts/run-real-api-tests.mjs` 强制断言 `executed > 0 && skipped === 0` 防假绿；CI 在独立 `integration` job 中启动 `:8080` 跑真实 HTTP 集成测试。 |
+| **集成 / 安全 / 回归 / E2E** | `pnpm test`<br>`pnpm audit --prod`<br>`pnpm test:real-api:fast`<br>`pnpm test:real-api:blackbox` / `pnpm test:real-api:full-chain:blackbox`<br>`pnpm test:e2e`<br>`pnpm deploy:check` / `pnpm deploy:verify` | `vitest.config.js` 按 `unit-node`（后端/shared/脚本）与 `unit-jsdom`（仅 `src/`）分层提速，real-api 用例隔离至 `vitest.real-api.config.js`（0 skipped 噪音）；`scripts/run-real-api-tests.mjs` 强制断言 `executed > 0 && skipped === 0` 防假绿；CI 在独立 `integration` job 中启动 `:8787` 跑真实 HTTP 集成测试。 |
 
 ### 3.3 工具链注意项与远端操作边界
 

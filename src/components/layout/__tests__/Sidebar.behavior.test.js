@@ -96,6 +96,22 @@ describe('Sidebar collapse UX and "[" keyboard shortcut', () => {
     document.body.innerHTML = '';
   });
 
+  it('renders grouped navigation sections and keeps every sidebar entry', async () => {
+    const wrapper = mountSidebar();
+    await nextTick();
+
+    const nav = wrapper.get('nav');
+    const text = nav.text();
+    for (const heading of ['概览', '订单与客户', '商品与库存', '文件与空间', '组织管理', '系统管理']) {
+      expect(text).toContain(heading);
+    }
+    expect(nav.findAll('ul[aria-label]')).toHaveLength(6);
+    // 17 个菜单入口 + 切换至销售工作台 1 个
+    expect(nav.findAll('a[href]')).toHaveLength(18);
+
+    wrapper.unmount();
+  });
+
   it('toggles collapse via global "[" shortcut on desktop admin route, persists state, and emits collapse-change', async () => {
     const wrapper = mountSidebar();
     await nextTick();

@@ -1,7 +1,10 @@
 <template>
   <div class="space-y-6">
     <!-- 标题 -->
-    <PageHeader :title="t('order.receivables.title')" />
+    <PageHeader
+      :title="t('order.receivables.title')"
+      :description="t('order.receivables.subtitle')"
+    />
 
     <!-- 加载状态 -->
     <div v-if="loading" class="py-12 text-center">
@@ -29,25 +32,35 @@
 
       <template v-else>
       <!-- 汇总卡片 -->
-      <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div class="min-w-0 rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
           <div class="text-sm text-(--text-secondary)">
             {{ t('order.receivables.totalOutstanding') }}
           </div>
-          <div class="text-danger mt-2 text-3xl font-bold">{{ formatCurrency(summary.totalOutstanding) }}</div>
+          <div
+            class="text-danger mt-2 text-2xl leading-tight font-bold break-words tabular-nums xl:text-3xl"
+          >
+            {{ formatCurrency(summary.totalOutstanding) }}
+          </div>
           <div class="mt-1 text-xs text-(--text-secondary)">
             {{ summary.orderCount }} {{ t('order.receivables.orderCount') }}
           </div>
         </div>
 
-        <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
+        <div class="min-w-0 rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
           <div class="text-sm text-(--text-secondary)">{{ t('order.receivables.totalPaid') }}</div>
-          <div class="text-success mt-2 text-3xl font-bold">{{ formatCurrency(summary.totalPaid) }}</div>
+          <div
+            class="text-success mt-2 text-2xl leading-tight font-bold break-words tabular-nums xl:text-3xl"
+          >
+            {{ formatCurrency(summary.totalPaid) }}
+          </div>
         </div>
 
-        <div class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
+        <div class="min-w-0 rounded-2xl border border-(--border-color) bg-(--bg-card) p-5">
           <div class="text-sm text-(--text-secondary)">{{ t('order.receivables.orderCount') }}</div>
-          <div class="mt-2 text-3xl font-bold text-(--text-main)">{{ summary.orderCount }}</div>
+          <div class="mt-2 text-2xl leading-tight font-bold text-(--text-main) tabular-nums xl:text-3xl">
+            {{ summary.orderCount }}
+          </div>
         </div>
       </div>
 
@@ -86,11 +99,11 @@
                 {{ t('order.receivables.paidShort', { amount: formatCurrency(bucket.totalPaid) }) }}
               </div>
             </div>
-            <div class="hidden w-28 shrink-0 text-right sm:block">
-              <div class="font-mono text-sm font-medium tabular-nums">
+            <div class="hidden w-32 shrink-0 text-right sm:block">
+              <div class="font-mono text-sm font-medium break-words tabular-nums">
                 {{ formatCurrency(bucket.outstanding) }}
               </div>
-              <div class="text-xs text-(--text-muted)">
+              <div class="text-xs break-words text-(--text-muted)">
                 {{ t('order.receivables.paidShort', { amount: formatCurrency(bucket.totalPaid) }) }}
               </div>
             </div>
@@ -117,10 +130,10 @@
                 <th class="px-4 py-3 text-left text-(--text-secondary)">
                   {{ t('order.receivables.company') }}
                 </th>
-                <th class="px-4 py-3 text-right text-(--text-secondary)">
+                <th class="px-4 py-3 text-right whitespace-nowrap text-(--text-secondary)">
                   {{ t('order.receivables.orderCountShort') }}
                 </th>
-                <th class="px-4 py-3 text-right text-(--text-secondary)">
+                <th class="px-4 py-3 text-right whitespace-nowrap text-(--text-secondary)">
                   {{ t('order.receivables.outstandingAmount') }}
                 </th>
               </tr>
@@ -135,8 +148,8 @@
                 <td class="px-4 py-3 text-(--text-secondary)">
                   {{ debtor.customerCompany || '-' }}
                 </td>
-                <td class="px-4 py-3 text-right">{{ debtor.orderCount }}</td>
-                <td class="text-danger px-4 py-3 text-right font-medium">
+                <td class="px-4 py-3 text-right whitespace-nowrap">{{ debtor.orderCount }}</td>
+                <td class="text-danger px-4 py-3 text-right font-medium whitespace-nowrap">
                   {{ formatCurrency(debtor.outstanding) }}
                 </td>
               </tr>

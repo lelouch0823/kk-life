@@ -6,6 +6,7 @@ export default {
   selectFolder: 'Select folder {name}',
   openFolder: 'Open folder {name}',
   title: 'Files',
+  subtitle: 'Upload, organize, and share files',
   permissionDenied: 'Permission Denied for File Management',
   permissionDeniedDesc:
     'Your account does not have file management read access. Please contact the admin to assign files:read.',

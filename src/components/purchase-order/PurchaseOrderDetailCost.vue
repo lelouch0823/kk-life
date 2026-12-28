@@ -1,10 +1,10 @@
 <template>
   <section
     data-testid="purchase-order-detail-cost"
-    class="rounded-[1.5rem] border border-(--border-color)/65 bg-(--bg-card) p-5 shadow-none"
+    class="@container rounded-[1.5rem] border border-(--border-color)/65 bg-(--bg-card) p-5 shadow-none"
   >
-    <div class="mb-3 flex items-start justify-between gap-3">
-      <div>
+    <div class="mb-3 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+      <div class="min-w-0">
         <p class="text-xs font-semibold tracking-[0.16em] text-(--text-muted) uppercase">
           Cost Summary
         </p>
@@ -12,7 +12,7 @@
           {{ t('purchaseOrder.detail.costInfo') }}
         </h3>
       </div>
-      <div class="flex flex-wrap items-center justify-end gap-2">
+      <div class="flex flex-wrap items-center gap-2 sm:justify-end">
         <span
           class="rounded-full border border-(--border-color) px-2.5 py-1 text-xs font-medium text-(--text-secondary)"
         >
@@ -43,35 +43,43 @@
       </div>
     </div>
     <div class="grid grid-cols-2 gap-3">
-      <div class="rounded-2xl bg-(--bg-muted)/55 p-3">
+      <div class="min-w-0 rounded-2xl bg-(--bg-muted)/55 p-3">
         <div class="text-xs text-(--text-secondary)">
           {{ t('purchaseOrder.form.estimatedShipping') }}
         </div>
-        <div class="mt-1 font-mono text-base font-semibold text-(--text-main) tabular-nums">
+        <div
+          class="mt-1 font-mono text-sm font-semibold break-words text-(--text-main) tabular-nums @[22rem]:text-base"
+        >
           {{ helpers.formatPurchaseCurrency(detail.estimated_shipping_cost, detail.currency) }}
         </div>
       </div>
-      <div class="rounded-2xl bg-(--bg-muted)/55 p-3">
+      <div class="min-w-0 rounded-2xl bg-(--bg-muted)/55 p-3">
         <div class="text-xs text-(--text-secondary)">
           {{ t('purchaseOrder.form.estimatedTariff') }}
         </div>
-        <div class="mt-1 font-mono text-base font-semibold text-(--text-main) tabular-nums">
+        <div
+          class="mt-1 font-mono text-sm font-semibold break-words text-(--text-main) tabular-nums @[22rem]:text-base"
+        >
           {{ helpers.formatPurchaseCurrency(detail.estimated_tariff_cost, detail.currency) }}
         </div>
       </div>
-      <div class="rounded-2xl bg-(--bg-muted)/40 p-3">
+      <div class="min-w-0 rounded-2xl bg-(--bg-muted)/40 p-3">
         <div class="text-xs text-(--text-secondary)">
           {{ t('purchaseOrder.table.actualShipping') }}
         </div>
-        <div class="mt-1 font-mono text-base font-semibold text-(--text-main) tabular-nums">
+        <div
+          class="mt-1 font-mono text-sm font-semibold break-words text-(--text-main) tabular-nums @[22rem]:text-base"
+        >
           {{ helpers.formatPurchaseCurrency(detail.actual_shipping_cost, detail.currency) }}
         </div>
       </div>
-      <div class="rounded-2xl bg-(--bg-muted)/40 p-3">
+      <div class="min-w-0 rounded-2xl bg-(--bg-muted)/40 p-3">
         <div class="text-xs text-(--text-secondary)">
           {{ t('purchaseOrder.table.actualTariff') }}
         </div>
-        <div class="mt-1 font-mono text-base font-semibold text-(--text-main) tabular-nums">
+        <div
+          class="mt-1 font-mono text-sm font-semibold break-words text-(--text-main) tabular-nums @[22rem]:text-base"
+        >
           {{ helpers.formatPurchaseCurrency(detail.actual_tariff_cost, detail.currency) }}
         </div>
       </div>

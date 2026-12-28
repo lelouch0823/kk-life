@@ -72,13 +72,14 @@
           </ActionBar>
 
           <!-- 统计卡片 -->
-          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div class="grid grid-cols-2 gap-3">
             <MetricTile
               :label="t('customer.detail.orderCount')"
               :value="stats?.orderCount ?? '-'"
               icon="shopping-bag"
               tone="primary"
               flat
+              compact
             />
             <MetricTile
               :label="t('customer.detail.lastOrder')"
@@ -86,13 +87,15 @@
               icon="clock"
               tone="info"
               flat
+              compact
             />
             <MetricTile
               :label="t('customer.detail.firstOrder')"
-              :value="stats?.firstOrderAt ? formatDate(stats.firstOrderAt) : '-'"
+              :value="stats?.firstOrderAt ? formatDateOnly(stats.firstOrderAt) : '-'"
               icon="calendar"
               tone="success"
               flat
+              compact
             />
             <MetricTile
               :label="t('customer.detail.segment')"
@@ -100,6 +103,7 @@
               :icon="segmentIcon"
               :tone="segmentVariant"
               flat
+              compact
             />
           </div>
 
@@ -509,7 +513,7 @@ import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { extractErrorMessage } from '@/utils/api-helpers';
-import { formatDate } from '@/utils/formatters';
+import { formatDate, formatDateOnly } from '@/utils/formatters';
 import { getStatusVariant } from '@/utils/status';
 import { formatOrderStatusLabel } from '@/utils/display-labels';
 import { API } from '@/utils/constants';

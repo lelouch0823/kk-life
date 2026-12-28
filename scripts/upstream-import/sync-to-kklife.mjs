@@ -9,7 +9,7 @@
  *   KK_ADMIN_TOKEN="..." node scripts/upstream-import/sync-to-kklife.mjs \
  *     --catalog ".upstream-import-out/merged-catalog.json" \
  *     --images-manifest ".upstream-import-out/compressed-images/image-manifest.json" \
- *     --base-url "http://127.0.0.1:8080" \
+ *     --base-url "http://127.0.0.1:8787" \
  *     [--batch-size 100] [--dry-run]
  */
 
@@ -133,7 +133,7 @@ async function uploadImageIfNeeded({ baseUrl, token, entry, uploadCache }) {
 
 async function main() {
   const args = parseArgs(process.argv);
-  const baseUrl = String(args['base-url'] || 'http://127.0.0.1:8080').trim();
+  const baseUrl = String(args['base-url'] || 'http://127.0.0.1:8787').trim();
   const dryRun = Boolean(args['dry-run']);
 
   if (!isLocalBaseUrl(baseUrl) && !args['confirm-remote'] && !dryRun) {

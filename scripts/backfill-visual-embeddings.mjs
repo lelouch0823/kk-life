@@ -7,11 +7,11 @@
  * - 任意中断后重新运行即可无缝断点续传。
  *
  * 用法：
- *   BASE_URL=http://127.0.0.1:8080 CRON_SECRET=xxx node scripts/backfill-visual-embeddings.mjs
+ *   BASE_URL=http://127.0.0.1:8787 CRON_SECRET=xxx node scripts/backfill-visual-embeddings.mjs
  *   BASE_URL=https://index.kaylaart.com CRON_SECRET=xxx MAX_ROUNDS=5 BATCH_SIZE=25 node scripts/backfill-visual-embeddings.mjs
  */
 
-const baseUrl = String(process.env.BASE_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
+const baseUrl = String(process.env.BASE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const cronSecret = String(process.env.CRON_SECRET || '').trim();
 const batchSize = Math.max(1, Math.min(60, Number(process.env.BATCH_SIZE) || 25));
 const maxRounds = Math.max(1, Math.min(200, Number(process.env.MAX_ROUNDS) || 20));

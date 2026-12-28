@@ -1,6 +1,7 @@
 <template>
   <div class="space-y-6">
     <SettingsSection
+      hide-header
       :title="t('settings.backup.title', 'System Backups')"
       :description="
         t(

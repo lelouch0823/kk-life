@@ -49,33 +49,35 @@
       </div>
       <div class="flex shrink-0 items-center gap-1">
         <!-- 桌面端折叠按钮（支持 [ 快捷键一键折叠，带右侧 Tooltip 与快捷键提示） -->
-        <Tooltip
-          :content="collapseActionLabel"
-          shortcut="["
-          position="right"
-          :delay="150"
-          class="hidden lg:inline-flex"
-        >
-          <AppButton
-            variant="ghost"
-            :size="isCollapsed ? 'xs' : 'sm'"
-            icon-only
-            data-testid="sidebar-collapse-toggle"
-            :aria-label="collapseActionLabel"
-            :aria-expanded="(!isCollapsed).toString()"
-            aria-keyshortcuts="["
-            class="text-(--text-secondary) hover:text-(--color-primary-text)"
-            @click="toggleCollapse"
+        <div class="hidden lg:inline-flex">
+          <Tooltip
+            :content="collapseActionLabel"
+            shortcut="["
+            position="right"
+            :delay="150"
           >
-            <template #icon-left>
-              <AppIcon
-                name="chevron-double-left"
-                class="size-4.5 transition-transform duration-200 motion-reduce:transition-none"
-                :class="isCollapsed ? 'rotate-180' : ''"
-              />
-            </template>
-          </AppButton>
-        </Tooltip>
+            <AppButton
+              variant="ghost"
+              :size="isCollapsed ? 'xs' : 'sm'"
+              icon-only
+              tooltip-disabled
+              data-testid="sidebar-collapse-toggle"
+              :aria-label="collapseActionLabel"
+              :aria-expanded="(!isCollapsed).toString()"
+              aria-keyshortcuts="["
+              class="text-(--text-secondary) hover:text-(--color-primary-text)"
+              @click="toggleCollapse"
+            >
+              <template #icon-left>
+                <AppIcon
+                  name="chevron-double-left"
+                  class="size-4.5 transition-transform duration-200 motion-reduce:transition-none"
+                  :class="isCollapsed ? 'rotate-180' : ''"
+                />
+              </template>
+            </AppButton>
+          </Tooltip>
+        </div>
 
         <!-- 移动端关闭按钮 -->
         <AppButton
@@ -96,15 +98,6 @@
     <!-- 菜单 -->
     <nav :aria-label="t('sidebar.menu', '主导航')" class="min-h-0 flex-1 overflow-y-auto px-3 py-4">
       <div class="mb-6">
-        <transition name="fade">
-          <div
-            v-if="!isCollapsed"
-            class="mb-2 px-3 text-xs font-medium tracking-wider text-(--text-muted) uppercase"
-          >
-            {{ t('sidebar.menu') }}
-          </div>
-        </transition>
-
         <!-- 权限加载失败可重试状态（区分网络故障与无权限） -->
         <div
           v-if="permissionStatus === 'error' && !permissionsLoaded"
@@ -123,6 +116,7 @@
               variant="secondary"
               size="sm"
               :icon-only="isCollapsed"
+              tooltip-disabled
               :loading="permissionsLoading"
               :text="isCollapsed ? '' : t('common.retry')"
               :aria-label="t('common.retry')"
@@ -144,26 +138,46 @@
           ></div>
         </div>
 
-        <!-- 标准 <router-link> 导航（支持中键/Cmd+Click 新标签、aria-current="page" 与折叠态 Tooltip） -->
-        <ul v-else class="space-y-1">
-          <li v-for="item in visibleMenuItems" :key="item.key">
-            <Tooltip :content="isCollapsed ? item.label : ''" position="right" class="w-full">
-              <router-link
-                :to="getAdminFeaturePath(item.key)"
-                :aria-current="currentView === item.key ? 'page' : undefined"
-                :aria-label="isCollapsed ? item.label : undefined"
-                class="flex w-full items-center gap-2.5 rounded-lg border-l-2 py-2.5 text-sm font-medium transition-[color,background-color,border-color] duration-150 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary))/40 focus:outline-none motion-reduce:transition-none"
-                :class="menuItemClass(item.key)"
-                @click="closeSidebar"
-              >
-                <AppIcon :name="item.icon" class="size-5 shrink-0" aria-hidden="true" />
-                <transition name="fade-slide">
-                  <span v-if="!isCollapsed" class="truncate whitespace-nowrap">{{ item.label }}</span>
-                </transition>
-              </router-link>
-            </Tooltip>
-          </li>
-        </ul>
+        <!-- 按业务域分组的标准 <router-link> 导航（支持中键/Cmd+Click 新标签、aria-current="page" 与折叠态 Tooltip） -->
+        <div v-else :class="isCollapsed ? 'space-y-3' : 'space-y-5'">
+          <div
+            v-for="group in visibleMenuGroups"
+            :key="group.key"
+            :class="
+              isCollapsed
+                ? 'border-t border-(--border-color)/70 pt-3 first:border-t-0 first:pt-0'
+                : ''
+            "
+          >
+            <div
+              v-if="!isCollapsed"
+              class="mb-2 px-3 text-xs font-medium tracking-wider text-(--text-muted) uppercase"
+            >
+              {{ t(group.labelKey) }}
+            </div>
+            <ul class="space-y-1" :aria-label="t(group.labelKey)">
+              <li v-for="item in group.items" :key="item.key">
+                <Tooltip :content="isCollapsed ? item.label : ''" position="right" class="w-full">
+                  <router-link
+                    :to="getAdminFeaturePath(item.key)"
+                    :aria-current="currentView === item.key ? 'page' : undefined"
+                    :aria-label="isCollapsed ? item.label : undefined"
+                    class="flex w-full items-center gap-2.5 rounded-lg border-l-2 py-2.5 text-sm font-medium transition-[color,background-color,border-color] duration-150 focus-visible:ring-2 focus-visible:ring-(--color-focus-ring,var(--color-primary))/40 focus:outline-none motion-reduce:transition-none"
+                    :class="menuItemClass(item.key)"
+                    @click="closeSidebar"
+                  >
+                    <AppIcon :name="item.icon" class="size-5 shrink-0" aria-hidden="true" />
+                    <transition name="fade-slide">
+                      <span v-if="!isCollapsed" class="truncate whitespace-nowrap">{{
+                        item.label
+                      }}</span>
+                    </transition>
+                  </router-link>
+                </Tooltip>
+              </li>
+            </ul>
+          </div>
+        </div>
       </div>
 
       <!-- 最近访问（仅展开时显示，移动端点击导航后自动收起抽屉） -->
@@ -215,6 +229,7 @@
             variant="ghost"
             size="sm"
             block
+            tooltip-disabled
             :aria-label="isCollapsed ? t('sidebar.accountSecurity', '账号与设备安全') : undefined"
             :class="[
               'h-auto px-3 py-2.5 text-sm font-medium text-(--text-secondary) hover:bg-(--bg-hover) hover:text-(--text-main)',
@@ -243,6 +258,7 @@
             variant="ghost"
             size="sm"
             block
+            tooltip-disabled
             :aria-label="isCollapsed ? t('sidebar.logout') : undefined"
             :class="[
               'h-auto px-3 py-2.5 text-sm font-medium text-(--text-secondary) hover:bg-(--color-danger-bg) hover:text-(--color-danger-text)',
@@ -273,6 +289,7 @@
           type="button"
           variant="ghost"
           block
+          tooltip-disabled
           class="h-auto w-full rounded-xl p-1.5 text-left hover:bg-(--bg-hover)"
           :class="isCollapsed ? 'justify-center' : 'justify-start'"
           :aria-label="t('sidebar.accountSecurity', '账号与设备安全')"
@@ -334,7 +351,7 @@ import { useKeyboardShortcuts } from '@/composables/useKeyboardShortcuts';
 import { useToast } from '@/composables/useToast';
 import {
   getAdminFeaturePath,
-  getSidebarAdminFeatures,
+  getSidebarAdminFeatureGroups,
   inferAdminFeatureKeyFromPath,
 } from '@/config/admin-features';
 import { getItem, setItem } from '@/utils/storage';
@@ -521,22 +538,31 @@ onUnmounted(() => {
 
 defineExpose({ openSidebar, toggleCollapse, isCollapsed });
 
-const menuItems = computed(() => [
-  ...getSidebarAdminFeatures().map((feature) => ({
-    key: feature.key,
-    label: t(feature.labelKey),
-    icon: feature.icon,
-    permission: feature.permission,
-  })),
-]);
+const menuGroups = computed(() =>
+  getSidebarAdminFeatureGroups().map((group) => ({
+    key: group.key,
+    labelKey: group.labelKey,
+    items: group.features.map((feature) => ({
+      key: feature.key,
+      label: t(feature.labelKey),
+      icon: feature.icon,
+      permission: feature.permission,
+    })),
+  }))
+);
 
-const visibleMenuItems = computed(() => {
-  return menuItems.value.filter((item) => {
-    if (!item.permission) return true;
-    if (!permissionsLoaded.value) return false;
-    return hasPermission(item.permission);
-  });
-});
+const visibleMenuGroups = computed(() =>
+  menuGroups.value
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (!item.permission) return true;
+        if (!permissionsLoaded.value) return false;
+        return hasPermission(item.permission);
+      }),
+    }))
+    .filter((group) => group.items.length > 0)
+);
 
 const showLogoutConfirm = ref(false);
 const logoutLoading = ref(false);

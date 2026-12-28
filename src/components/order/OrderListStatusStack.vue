@@ -1,5 +1,5 @@
 <template>
-  <div class="flex flex-col gap-1" :class="containerClass">
+  <div class="flex gap-1" :class="layoutClass">
     <OrderStatusChanger
       v-if="isInteractive"
       :status="status"
@@ -72,6 +72,11 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
+  layout: {
+    type: String,
+    default: 'stack',
+    validator: (value) => ['stack', 'inline'].includes(value),
+  },
 });
 
 const { t } = useI18n();
@@ -81,6 +86,11 @@ const isInteractive = computed(() => props.mode === 'manage' && props.canManage)
 const containerClass = computed(() => {
   if (props.mode === 'manage') return 'items-center text-center';
   return 'items-end text-right';
+});
+
+const layoutClass = computed(() => {
+  if (props.layout === 'inline') return 'flex-row flex-wrap items-center text-left';
+  return ['flex-col', containerClass.value];
 });
 
 const procurementPreset = computed(() => {

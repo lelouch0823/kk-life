@@ -152,22 +152,25 @@
           size="sm"
           block
           data-testid="suggest-view-all-btn"
-          class="min-h-11 justify-center gap-1.5 text-xs font-medium text-(--text-main)"
+          class="min-h-11 gap-1.5 text-xs font-medium text-(--text-main)"
           @mousedown.prevent
           @click="emit('view-all')"
         >
-          <template #icon-left>
-            <AppIcon name="magnifying-glass" class="size-3.5 text-(--text-muted)" />
-          </template>
-          <span>
-            {{
-              totalMatched > 0
-                ? t('sales.search.liveSuggestSearchAll', {
-                    query: effectiveQuery,
-                    count: totalMatched,
-                  })
-                : t('sales.search.liveSuggestSearchKeyword', { query: effectiveQuery })
-            }}
+          <span class="flex w-full min-w-0 items-center justify-center gap-1.5">
+            <AppIcon
+              name="magnifying-glass"
+              class="size-3.5 shrink-0 text-(--text-muted)"
+            />
+            <span class="min-w-0 truncate">
+              {{
+                totalMatched > 0
+                  ? t('sales.search.liveSuggestSearchAll', {
+                      query: effectiveQuery,
+                      count: totalMatched,
+                    })
+                  : t('sales.search.liveSuggestSearchKeyword', { query: effectiveQuery })
+              }}
+            </span>
           </span>
         </AppButton>
       </div>

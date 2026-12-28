@@ -89,6 +89,40 @@ describe('OrderStatusHeader', () => {
     expect(wrapper.find('[data-testid="order-status-stepper"]').exists()).toBe(true);
   });
 
+  it('renders lifecycle steps in an equal-width grid with wrapping labels', () => {
+    const wrapper = mount(OrderStatusHeader, {
+      props: {
+        orderNo: 'SO-GRID',
+        productName: 'Chair',
+        status: 'pending',
+      },
+      global: {
+        stubs: {
+          StatusBadge: { template: '<div><slot /></div>' },
+          AppIcon: true,
+          OrderProcurementBadge: true,
+          OrderDeliveryStatusBadge: true,
+        },
+      },
+    });
+
+    const stepper = wrapper.get('[data-testid="order-status-stepper"]');
+    expect(stepper.classes()).toContain('@container');
+    const list = stepper.get('ol');
+    expect(list.classes()).toContain('grid');
+    expect(list.element.style.gridTemplateColumns).toBe('repeat(6, minmax(0, 1fr))');
+
+    const labels = list.findAll('li > span');
+    expect(labels).toHaveLength(6);
+    for (const label of labels) {
+      expect(label.classes()).toContain('whitespace-normal');
+      expect(label.classes()).toContain('break-words');
+      expect(label.classes()).toContain('@sm:text-[11px]');
+      expect(label.classes()).toContain('@md:text-xs');
+      expect(label.classes()).not.toContain('whitespace-nowrap');
+    }
+  });
+
   it('renders terminated banner instead of full-checked stepper for void and rejected orders', () => {
     for (const status of ['void', 'rejected']) {
       const wrapper = mount(OrderStatusHeader, {

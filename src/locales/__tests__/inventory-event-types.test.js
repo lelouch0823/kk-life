@@ -8,7 +8,7 @@ describe('inventory dashboard event type labels', () => {
     );
     expect(zhCNInventoryDashboard.movements.eventType.inventory_received).toBe('库存已入库');
     expect(zhCNInventoryDashboard.movements.eventType.order_procurement_progressed).toBe(
-      '预定单采购进度已推进'
+      '预订单采购进度已推进'
     );
     expect(zhCNInventoryDashboard.movements.eventType.purchase_receipt_reversed).toBe(
       '采购收货已冲销'

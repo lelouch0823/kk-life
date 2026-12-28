@@ -3,7 +3,7 @@ import { describeIfRealApi } from './utils/manage-products-real-api.js';
 
 describeIfRealApi('kk-life Local Testing', function () {
   const appBaseUrl = process.env.APP_BASE_URL || 'http://127.0.0.1:3000';
-  const apiBaseUrl = process.env.API_BASE_URL || 'http://127.0.0.1:8080';
+  const apiBaseUrl = process.env.API_BASE_URL || 'http://127.0.0.1:8787';
 
   async function loginAndGetCookie() {
     const response = await fetch(`${apiBaseUrl}/api/v1/auth/login`, {

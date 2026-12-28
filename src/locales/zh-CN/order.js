@@ -92,7 +92,7 @@ export default {
     remarkPlaceholder: '客户特殊要求...',
     uploadImages: '上传实物图',
     uploadHint: '支持多图上传，建议上传清晰的实物照片',
-    submit: '提交预定',
+    submit: '提交预订',
     submitting: '提交中...',
     stepCreating: '正在创建订单...',
     stepUploading: '正在上传图片 ({current}/{total})...',
@@ -104,7 +104,7 @@ export default {
     seriesPlaceholder: '如：Air Force',
     sku: '款号',
     skuPlaceholder: '如：AF1-001',
-    quantity: '预定数量',
+    quantity: '预订数量',
     unitPrice: '单价（元）',
     unitPricePlaceholder: '选填，未填按 0 计应收',
     recentInputs: '最近使用',
@@ -112,13 +112,13 @@ export default {
 
   // 销售端
   portal: {
-    subtitle: '提交商品预定需求',
-    newOrder: '新建预定',
-    emptyOrders: '暂无预定记录',
-    emptyHint: '点击右上角按钮提交新的预定申请',
+    subtitle: '提交商品预订需求',
+    newOrder: '新建预订',
+    emptyOrders: '暂无预订记录',
+    emptyHint: '点击右上角按钮提交新的预订申请',
     hasUpdate: '有新反馈',
     viewCorrection: '查看修正',
-    submitSuccess: '预定申请已提交',
+    submitSuccess: '预订申请已提交',
     passwordError: '密码错误，请重试',
   },
 
@@ -244,7 +244,7 @@ export default {
   // 管理端
   manage: {
     title: '订单管理',
-    subtitle: '审核和管理预定订单',
+    subtitle: '审核和管理预订订单',
     permissionDenied: '订单管理权限不足',
     permissionDeniedDesc: '当前账号没有订单读取权限，请联系管理员分配 orders:read。',
     create: '新建订单',
@@ -384,6 +384,7 @@ export default {
   // 应收账款
   receivables: {
     title: '应收账款',
+    subtitle: '跟踪客户应收款与账龄分布',
     totalOutstanding: '应收总额',
     totalPaid: '已收总额',
     orderCount: '订单数',
@@ -405,7 +406,7 @@ export default {
 
   // 时间轴
   timeline: {
-    created: '提交了初始预定申请',
+    created: '提交了初始预订申请',
     fieldUpdated: '修改了 【{field}】',
     imagesUpdated: '更新了商品图片',
     imageCount: '{count} 张图片',

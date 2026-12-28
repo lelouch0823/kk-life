@@ -29,11 +29,11 @@
           ref="contentRef"
           role="tooltip"
           :style="floatingStyle"
-          class="pointer-events-auto fixed inline-flex max-w-xs items-center gap-1.5 rounded-lg bg-(--text-main) px-2.5 py-1.5 text-xs leading-snug font-medium break-words whitespace-normal text-(--bg-card) shadow-lg"
+          class="pointer-events-auto fixed inline-flex max-w-xs items-center gap-1.5 overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg bg-(--text-main) px-2.5 py-1.5 text-xs leading-snug font-medium break-words whitespace-normal text-(--bg-card) shadow-lg"
           @mouseenter="handleTooltipEnter"
           @mouseleave="handleTooltipLeave"
         >
-          <span>{{ content }}</span>
+          <span class="min-w-0">{{ content }}</span>
           <kbd
             v-if="shortcut"
             class="inline-flex shrink-0 items-center justify-center rounded border border-(--bg-card)/25 bg-(--bg-card)/15 px-1 py-0.5 font-mono text-[10px] leading-none text-(--bg-card)"
@@ -92,9 +92,11 @@ const { floatingStyle, update: updatePosition } = useAnchoredFloating({
   placement: placementRef,
   offset: 8,
   viewportPadding: 8,
+  maxWidth: 320,
+  minMaxHeight: 0,
   estimatedWidth: 180,
   estimatedHeight: 32,
-  zIndex: 'var(--z-popover, 200)',
+  zIndex: 'var(--z-tooltip, 280)',
 });
 
 const clearTimers = () => {

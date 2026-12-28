@@ -5,7 +5,7 @@
       <!-- 主要内容区域 Grid（移动端优先展示商品图/信息/预订明细，桌面端保持左 8 右 4 双栏） -->
       <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         <!-- 左侧：图片与商品明细区域 (PC端占 8列) -->
-        <div class="min-w-0 space-y-4 lg:col-span-8">
+        <div class="min-w-0 space-y-4 lg:col-span-7">
           <!-- 商品图片 -->
           <OrderFileGrid :files="order.files" @preview="handlePreview" />
 
@@ -29,7 +29,7 @@
         </div>
 
         <!-- 右侧：信息区域 (PC端占 4列) -->
-        <div class="min-w-0 space-y-4 lg:col-span-4">
+        <div class="min-w-0 space-y-4 lg:col-span-5">
           <!-- 客户信息 (仅当有有效客户数据时显示) -->
           <OrderPersonCard
             v-if="hasCustomerInfo"

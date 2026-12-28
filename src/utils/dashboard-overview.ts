@@ -706,7 +706,7 @@ export function buildDashboardKpiCards(
     tone: model.pendingCount > 0 ? 'danger' : hasOrderActivity ? 'success' : 'neutral',
     footer: hasOrderActivity
       ? `${t('dashboard.todayShort', '今日')} ${model.todayCount} · ${t('dashboard.weekShort', '本周')} ${model.weekCount}`
-      : t('dashboard.awaitingFirstOrder', '等待首笔预定'),
+      : t('dashboard.awaitingFirstOrder', '等待首笔预订'),
     badgeText:
       model.pendingCount > 0
         ? t('dashboard.actionNeeded', '需要处理')

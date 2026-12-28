@@ -1,6 +1,6 @@
 <template>
   <div class="min-w-0 text-(--text-secondary)">
-    <DashboardShell :title="t('dashboard.title', '控制台')" :description="dashboardDescription">
+    <DashboardShell :title="t('dashboard.title', '仪表盘')" :description="dashboardDescription">
       <template #actions>
         <div class="flex flex-wrap items-center gap-2">
           <AppButton

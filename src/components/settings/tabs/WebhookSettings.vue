@@ -2,6 +2,7 @@
   <div class="space-y-6">
     <!-- Webhook 列表 -->
     <SettingsSection
+      hide-header
       :title="t('settings.webhooks.title', 'Webhook 管理')"
       :description="
         t(

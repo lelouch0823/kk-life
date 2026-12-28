@@ -72,7 +72,7 @@ pnpm test:real-api:full-chain:blackbox
 
 运行 blackbox profile 前先确认：
 
-- 8080 端口未被残留 `workerd` / `wrangler pages dev` 占用
+- 8787 端口未被残留 `workerd` / `wrangler pages dev` 占用
 - `/api/v1/health` 可访问
 - 真实 API 失败时先区分源码问题、测试问题和本地环境问题
 

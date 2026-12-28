@@ -6,6 +6,7 @@ export default {
   selectFolder: '选择文件夹 {name}',
   openFolder: '打开文件夹 {name}',
   title: '文件管理',
+  subtitle: '上传、整理与分享文件素材',
   permissionDenied: '文件管理权限不足',
   permissionDeniedDesc: '当前账号没有文件管理读取权限，请联系管理员分配 files:read。',
   upload: '上传文件',

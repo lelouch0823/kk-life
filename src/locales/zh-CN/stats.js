@@ -1,5 +1,6 @@
 // 统计分析
 export default {
+  title: '统计分析',
   hotBadge: '热门',
 
   subtitle: '销量、库存与流量的多维数据分析',

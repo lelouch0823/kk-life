@@ -1,7 +1,7 @@
 <template>
   <OverlayScaffold
     v-model="isVisible"
-    size="6xl"
+    size="7xl"
     placement="bottom-sheet"
     :title="t('order.detail.title')"
     :description="order?.orderNo || ''"
@@ -12,24 +12,33 @@
         v-if="effectiveCanManage"
         variant="secondary"
         size="sm"
-        class="bg-(--color-primary-bg) text-(--color-primary-text) hover:bg-primary/15"
+        class="bg-(--color-primary-bg) text-(--color-primary-text) hover:bg-primary/15 max-sm:size-9 max-sm:px-0"
+        :aria-label="t('order.manage.editOrder')"
+        :title="t('order.manage.editOrder')"
         :disabled="!order || hydrating || editPending"
         @click="$emit('edit', order)"
       >
-        <template #icon-left>
+        <span class="inline-flex items-center gap-1.5">
           <AppIcon
             :name="editPending ? 'spinner' : 'pencil-square'"
-            class="size-3.5"
+            class="size-3.5 shrink-0"
             :class="{ 'animate-spin': editPending }"
           />
-        </template>
-        {{ t('order.manage.editOrder') }}
+          <span class="hidden sm:inline">{{ t('order.manage.editOrder') }}</span>
+        </span>
       </AppButton>
-      <AppButton variant="surface" size="sm" @click="detailRef?.handleSavePdf?.()">
-        <template #icon-left>
-          <AppIcon name="arrow-down-tray" class="size-3.5" />
-        </template>
-        {{ t('common.savePdf') }}
+      <AppButton
+        variant="surface"
+        size="sm"
+        class="max-sm:size-9 max-sm:px-0"
+        :aria-label="t('common.savePdf')"
+        :title="t('common.savePdf')"
+        @click="detailRef?.handleSavePdf?.()"
+      >
+        <span class="inline-flex items-center gap-1.5">
+          <AppIcon name="arrow-down-tray" class="size-3.5 shrink-0" />
+          <span class="hidden sm:inline">{{ t('common.savePdf') }}</span>
+        </span>
       </AppButton>
     </template>
 

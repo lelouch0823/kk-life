@@ -1,6 +1,6 @@
 <template>
   <div class="text-(--text-main)">
-    <DashboardShell :title="t('stats.statusOverview')" :description="t('stats.subtitle')">
+    <DashboardShell :title="t('stats.title', '统计分析')" :description="t('stats.subtitle')">
       <template #actions>
         <AppButton
           variant="outline"

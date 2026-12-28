@@ -68,7 +68,7 @@ export async function main({
   runCommandImpl = runCommand,
   stopChildImpl = stopChild,
 } = {}) {
-  const baseUrl = env.DEPLOY_URL || 'http://localhost:8080';
+  const baseUrl = env.DEPLOY_URL || 'http://localhost:8787';
   const waitResource = env.DEPLOY_VERIFY_WAIT_ON || createWaitResource(baseUrl);
   let serverProcess = null;
 

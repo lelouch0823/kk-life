@@ -34,6 +34,10 @@ export interface UseAnchoredFloatingOptions {
   matchReferenceWidth?: boolean;
   /** 固定宽度（如 StatusSelector 192px） */
   fixedWidth?: number;
+  /** 最大宽度（px），会按视口宽度减去安全边距自动收紧，防止窄屏裁切 */
+  maxWidth?: number;
+  /** 上下翻转时允许的最小可用高度（px）；Tooltip 可传 0 以避免极矮视口下压住触发器 */
+  minMaxHeight?: number;
   /** 首帧测量前预估高度，用于更准确的上下翻转判断 */
   estimatedHeight?: number;
   /** 首帧测量前预估宽度 */
@@ -54,9 +58,11 @@ interface FloatingCoords {
 
 function getViewportSize(): { width: number; height: number } {
   if (typeof window === 'undefined') return { width: 1024, height: 768 };
+  const docEl = document.documentElement;
+  // 优先使用 layout viewport（排除滚动条宽度），避免贴近右/下边缘的浮层被滚动条覆盖
   return {
-    width: window.innerWidth || document.documentElement.clientWidth || 1024,
-    height: window.innerHeight || document.documentElement.clientHeight || 768,
+    width: docEl?.clientWidth || window.innerWidth || 1024,
+    height: docEl?.clientHeight || window.innerHeight || 768,
   };
 }
 
@@ -97,6 +103,8 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
     viewportPadding = 8,
     matchReferenceWidth = false,
     fixedWidth,
+    maxWidth,
+    minMaxHeight = 80,
     estimatedHeight = 220,
     estimatedWidth = 200,
     zIndex = 'var(--z-popover, 200)',
@@ -154,12 +162,12 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
             : preferred === 'bottom-end'
               ? 'top-end'
               : 'top';
-        const availableH = Math.max(80, spaceAbove);
+        const availableH = Math.max(minMaxHeight, spaceAbove);
         maxHeight = availableH;
         const usedH = Math.min(targetHeight, availableH);
         top = refRect.top - usedH - offset;
       } else {
-        const availableH = Math.max(80, spaceBelow);
+        const availableH = Math.max(minMaxHeight, spaceBelow);
         maxHeight = availableH;
         top = refRect.bottom + offset;
       }
@@ -179,11 +187,11 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
             : preferred === 'top-end'
               ? 'bottom-end'
               : 'bottom';
-        const availableH = Math.max(80, spaceBelow);
+        const availableH = Math.max(minMaxHeight, spaceBelow);
         maxHeight = availableH;
         top = refRect.bottom + offset;
       } else {
-        const availableH = Math.max(80, spaceAbove);
+        const availableH = Math.max(minMaxHeight, spaceAbove);
         maxHeight = availableH;
         const usedH = Math.min(targetHeight, availableH);
         top = refRect.top - usedH - offset;
@@ -196,6 +204,7 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
         left = refRect.left + refRect.width / 2 - targetWidth / 2;
       }
     } else if (preferred === 'left') {
+      maxHeight = Math.max(0, vp.height - viewportPadding * 2);
       if (spaceLeft < targetWidth && spaceRight > spaceLeft) {
         resolved = 'right';
         left = refRect.right + offset;
@@ -204,6 +213,7 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
       }
       top = refRect.top + refRect.height / 2 - targetHeight / 2;
     } else if (preferred === 'right') {
+      maxHeight = Math.max(0, vp.height - viewportPadding * 2);
       if (spaceRight < targetWidth && spaceLeft > spaceRight) {
         resolved = 'left';
         left = refRect.left - targetWidth - offset;
@@ -217,7 +227,8 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
     const maxLeft = Math.max(viewportPadding, vp.width - targetWidth - viewportPadding);
     left = Math.min(Math.max(viewportPadding, left), maxLeft);
 
-    const effectiveHeight = maxHeight ? Math.min(targetHeight, maxHeight) : targetHeight;
+    const effectiveHeight =
+      maxHeight !== undefined ? Math.min(targetHeight, maxHeight) : targetHeight;
     const maxTop = Math.max(viewportPadding, vp.height - effectiveHeight - viewportPadding);
     top = Math.min(Math.max(viewportPadding, top), maxTop);
 
@@ -225,7 +236,7 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
       top: Math.round(top),
       left: Math.round(left),
       width: matchReferenceWidth || fixedWidth ? Math.round(targetWidth) : undefined,
-      maxHeight: maxHeight ? Math.round(maxHeight) : undefined,
+      maxHeight: maxHeight !== undefined ? Math.round(maxHeight) : undefined,
       resolvedPlacement: resolved,
     };
   };
@@ -324,6 +335,10 @@ export function useAnchoredFloating(options: UseAnchoredFloatingOptions) {
     };
     if (coords.value.width !== undefined) {
       style.width = `${coords.value.width}px`;
+    }
+    if (maxWidth !== undefined) {
+      const available = Math.max(0, getViewportSize().width - viewportPadding * 2);
+      style.maxWidth = `${Math.max(0, Math.min(maxWidth, available))}px`;
     }
     if (coords.value.maxHeight !== undefined) {
       style.maxHeight = `${coords.value.maxHeight}px`;

@@ -177,6 +177,7 @@ describe('Design tokens WCAG 2.1 AA contrast & Tailwind v4 contract', () => {
       '--z-modal-base',
       '--z-popover',
       '--z-banner',
+      '--z-tooltip',
       '--z-toast',
     ].map((name) => [name, Number(resolveVar(name, lightVars))]);
 

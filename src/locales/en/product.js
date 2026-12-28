@@ -8,7 +8,7 @@ export default {
   fallbackName: 'Product {id}',
   manager: {
     createdHiddenByFilters: 'Product created, but hidden by the current filters',
-    title: 'Product Catalog',
+    title: 'Products',
     subtitle: 'Manage your inventory and pricing',
     stats_overview: 'Stats Overview',
     detail_title: 'Product Detail',

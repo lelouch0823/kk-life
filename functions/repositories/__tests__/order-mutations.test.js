@@ -405,6 +405,75 @@ describe('Order Mutations SQL Binding', () => {
       expect(batchDb.batchCalls[0].length).toBeLessThanOrEqual(100);
     });
 
+    it('links the resolved bound product main image into order_files when no files were uploaded', async () => {
+      const batchDb = createBatchAwareDb();
+
+      await create(batchDb, timelineRepo, {
+        id: 'o_bound_images',
+        orderNo: 'no_bound_images',
+        salespersonId: 's_sales',
+        data: { name: 'Bound Item', sku: 'SKU-BOUND' },
+        status: 'pending',
+        quantity: 2,
+        productId: 'p_bound',
+        variantId: 'v_bound',
+        mainImageId: 'img-main',
+        fileIds: [],
+        lines: [
+          {
+            productId: 'p_bound',
+            variantId: 'v_bound',
+            quantity: 1,
+            mainImageId: 'img-main',
+            data: { name: 'Bound Item', sku: 'SKU-BOUND' },
+          },
+          {
+            productId: 'p_other',
+            variantId: 'v_other',
+            quantity: 1,
+            mainImageId: 'img-second',
+            data: { name: 'Second Item', sku: 'SKU-SECOND' },
+          },
+        ],
+      });
+
+      const fileStatements = batchDb.batchCalls[0].filter((statement) =>
+        statement.sql.includes('INSERT OR IGNORE INTO order_files')
+      );
+      expect(fileStatements).toHaveLength(1);
+      expect(fileStatements[0].params.slice(1, 4)).toEqual(['o_bound_images', 'img-main', 0]);
+    });
+
+    it('keeps uploaded fileIds as the sole order_files source when attachments exist', async () => {
+      const batchDb = createBatchAwareDb();
+
+      await create(batchDb, timelineRepo, {
+        id: 'o_uploaded_files',
+        orderNo: 'no_uploaded_files',
+        salespersonId: 's_sales',
+        data: { name: 'Uploaded Item' },
+        status: 'pending',
+        quantity: 1,
+        mainImageId: 'img-uploaded',
+        fileIds: ['img-uploaded'],
+        lines: [
+          {
+            productId: 'p_bound',
+            variantId: 'v_bound',
+            quantity: 1,
+            mainImageId: 'img-bound',
+            data: { name: 'Uploaded Item' },
+          },
+        ],
+      });
+
+      const fileStatements = batchDb.batchCalls[0].filter((statement) =>
+        statement.sql.includes('INSERT OR IGNORE INTO order_files')
+      );
+      expect(fileStatements).toHaveLength(1);
+      expect(fileStatements[0].params.slice(1, 4)).toEqual(['o_uploaded_files', 'img-uploaded', 0]);
+    });
+
     it('creates multiple order_lines rows and rolls total quantity into the order header when lines are provided', async () => {
       const batchDb = createBatchAwareDb();
 

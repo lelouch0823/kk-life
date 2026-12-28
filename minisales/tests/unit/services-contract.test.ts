@@ -255,6 +255,6 @@ describe('Backend /api/sales/* DTO contract alignment', () => {
       files: [],
     });
     expect(space.viewCount).toBe(38);
-    expect(space.publicShareUrl).toBe('http://127.0.0.1:8080/space/tok-autumn-2026');
+    expect(space.publicShareUrl).toBe('http://127.0.0.1:8787/space/tok-autumn-2026');
   });
 });

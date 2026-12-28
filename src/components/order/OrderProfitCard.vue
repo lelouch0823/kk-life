@@ -1,5 +1,5 @@
 <template>
-  <div v-if="profit" class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
+  <div v-if="profit" class="@container rounded-2xl border border-(--border-color) bg-(--bg-card) p-4">
     <!-- 标题栏 -->
     <div class="mb-4 flex items-center justify-between">
       <h3 class="text-sm font-medium text-(--text-main)">{{ t('order.profit.title') }}</h3>
@@ -15,23 +15,23 @@
     </div>
 
     <!-- 利润汇总 -->
-    <div class="mb-4 grid grid-cols-3 gap-3">
-      <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
+    <div class="mb-4 grid grid-cols-1 gap-2.5 @[24rem]:grid-cols-3">
+      <div class="min-w-0 rounded-lg bg-(--bg-secondary) p-2.5 text-center @[24rem]:p-3">
         <div class="text-xs text-(--text-secondary)">{{ t('order.profit.revenue') }}</div>
-        <div class="mt-1 text-lg font-semibold text-(--text-main)">
+        <div class="mt-1 text-base leading-tight font-semibold break-words text-(--text-main) tabular-nums sm:text-lg">
           {{ formatAmount(profit.revenue) }}
         </div>
       </div>
-      <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
+      <div class="min-w-0 rounded-lg bg-(--bg-secondary) p-2.5 text-center @[24rem]:p-3">
         <div class="text-xs text-(--text-secondary)">{{ t('order.profit.cost') }}</div>
-        <div class="mt-1 text-lg font-semibold text-(--text-main)">
+        <div class="mt-1 text-base leading-tight font-semibold break-words text-(--text-main) tabular-nums sm:text-lg">
           {{ formatAmount(profit.cost) }}
         </div>
       </div>
-      <div class="rounded-lg bg-(--bg-secondary) p-3 text-center">
+      <div class="min-w-0 rounded-lg bg-(--bg-secondary) p-2.5 text-center @[24rem]:p-3">
         <div class="text-xs text-(--text-secondary)">{{ t('order.profit.profit') }}</div>
         <div
-          class="mt-1 text-lg font-semibold"
+          class="mt-1 text-base leading-tight font-semibold break-words tabular-nums sm:text-lg"
           :class="profit.profit >= 0 ? 'text-success' : 'text-danger'"
         >
           {{ formatAmount(profit.profit) }}

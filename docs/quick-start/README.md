@@ -65,7 +65,7 @@ pnpm test:real-api:full-chain:blackbox
 - `pnpm test` 代表默认仓库测试套件通过，不等于真实 API 链路已经验证。
 - `pnpm test:real-api` / `pnpm test:real-api:fast` 默认是本地快速回归口径，仍需要 `REAL_API_BASE_URL` 指向可访问 Worker；部分销售链路会使用 direct in-process transport，不等于黑盒 HTTP 真实性验证。
 - `pnpm test:real-api:blackbox` 与 `pnpm test:real-api:full-chain:blackbox` 更接近本地真实 Worker / HTTP 形态。
-- 跑 real API 前应确认本地 Worker 在 `127.0.0.1:8080` 正常启动，并且 `/api/v1/health` 可访问；只有显式 direct-only 单文件调试例外。
+- 跑 real API 前应确认本地 Worker 在 `127.0.0.1:8787` 正常启动，并且 `/api/v1/health` 可访问；只有显式 direct-only 单文件调试例外。
 
 ## 下一步阅读
 

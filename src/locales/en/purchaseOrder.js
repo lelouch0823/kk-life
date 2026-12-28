@@ -2,6 +2,8 @@
 export default {
   title: 'Procurement',
   subtitle: 'Manage overseas purchase orders, track freight/tariff allocation and order sync',
+  overviewTitle: 'Procurement Overview',
+  overviewSubtitle: 'Review status distribution, in-transit pipeline, and key operational signals',
   permissionDenied: 'Permission Denied for Purchase Orders',
   permissionDeniedDesc:
     'Your account does not have purchase order management access. Please contact the admin to assign products:manage.',

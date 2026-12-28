@@ -319,7 +319,7 @@
             </div>
             <div class="mt-0.5 text-xs text-(--text-muted) tabular-nums">
               {{
-                t('dashboard.poLinkedSummary', '关联 {orders} 笔预定 · 共 {qty} 件', {
+                t('dashboard.poLinkedSummary', '关联 {orders} 笔预订 · 共 {qty} 件', {
                   orders: po.linkedOrderCount,
                   qty: po.orderedQty,
                 })
@@ -400,7 +400,7 @@ const visibleTabs = computed(() => {
   const list = [
     {
       id: 'pending',
-      label: t('dashboard.tabPending', '待审预定'),
+      label: t('dashboard.tabPending', '待审预订'),
       count: props.pendingCount,
     },
   ];

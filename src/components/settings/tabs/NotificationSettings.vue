@@ -22,6 +22,7 @@
     </div>
 
     <SettingsSection
+      hide-header
       :title="t('settings.notifications.title', '通知渠道')"
       :description="
         t(

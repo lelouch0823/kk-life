@@ -1,7 +1,16 @@
 import type { RouteRecordRaw } from 'vue-router';
 
+export type AdminFeatureGroupKey =
+  | 'overview'
+  | 'orders'
+  | 'catalog'
+  | 'content'
+  | 'organization'
+  | 'system';
+
 export interface AdminFeature {
   key: string;
+  group?: AdminFeatureGroupKey;
   path: string;
   name: string;
   component: RouteRecordRaw['component'];
@@ -21,6 +30,7 @@ export const adminFeatures = Object.freeze(
   [
     freezeFeature({
       key: 'dashboard',
+      group: 'overview',
       path: 'dashboard',
       name: 'Dashboard',
       component: () => import('@/views/Dashboard.vue'),
@@ -32,6 +42,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'files',
+      group: 'content',
       path: 'files',
       name: 'Files',
       component: () => import('@/views/FileManager/index.vue'),
@@ -43,6 +54,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'spaces',
+      group: 'content',
       path: 'spaces',
       name: 'Spaces',
       component: () => import('@/views/SpaceManager/index.vue'),
@@ -54,6 +66,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'members',
+      group: 'organization',
       path: 'members',
       name: 'Members',
       component: () => import('@/views/Members.vue'),
@@ -65,6 +78,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'stores',
+      group: 'organization',
       path: 'stores',
       name: 'Stores',
       component: () => import('@/views/Stores.vue'),
@@ -76,6 +90,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'products',
+      group: 'catalog',
       path: 'products',
       name: 'Products',
       component: () => import('@/components/ProductManager.vue'),
@@ -87,6 +102,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'orders',
+      group: 'orders',
       path: 'orders',
       name: 'Orders',
       component: () => import('@/components/OrderManager.vue'),
@@ -98,6 +114,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'goods-overview',
+      group: 'catalog',
       path: 'goods-overview',
       name: 'GoodsOverview',
       component: () => import('@/views/GoodsOverview.vue'),
@@ -109,6 +126,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'inventory-dashboard',
+      group: 'catalog',
       path: 'inventory-dashboard',
       name: 'InventoryDashboard',
       component: () => import('@/views/InventoryDashboard.vue'),
@@ -121,6 +139,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'purchase-orders',
+      group: 'catalog',
       path: 'purchase-orders',
       name: 'PurchaseOrders',
       component: () => import('@/views/PurchaseOrders.vue'),
@@ -132,6 +151,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'stocktakes',
+      group: 'catalog',
       path: 'stocktakes',
       name: 'Stocktakes',
       component: () => import('@/views/StocktakeManager.vue'),
@@ -144,6 +164,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'customers',
+      group: 'orders',
       path: 'customers',
       name: 'Customers',
       component: () => import('@/views/Customers.vue'),
@@ -155,6 +176,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'stats',
+      group: 'overview',
       path: 'stats',
       name: 'Stats',
       component: () => import('@/views/Stats.vue'),
@@ -166,6 +188,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'receivables',
+      group: 'orders',
       path: 'receivables',
       name: 'Receivables',
       component: () => import('@/components/ReceivablesDashboard.vue'),
@@ -178,6 +201,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'reminders',
+      group: 'orders',
       path: 'reminders',
       name: 'Reminders',
       component: () => import('@/views/ReminderCenter.vue'),
@@ -190,6 +214,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'settings',
+      group: 'system',
       path: 'settings',
       name: 'Settings',
       component: () => import('@/views/Settings.vue'),
@@ -201,6 +226,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'audit-logs',
+      group: 'system',
       path: 'audit-logs',
       name: 'AuditLogs',
       component: () => import('@/views/AuditLogs.vue'),
@@ -212,6 +238,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'outbox-ops',
+      group: 'system',
       path: 'outbox-ops',
       name: 'OutboxOps',
       component: () => import('@/views/OutboxOps.vue'),
@@ -224,6 +251,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'erp-sync',
+      group: 'system',
       path: 'erp-sync',
       name: 'ErpSync',
       component: () => import('@/views/ErpSync.vue'),
@@ -237,6 +265,7 @@ export const adminFeatures = Object.freeze(
     }),
     freezeFeature({
       key: 'oauth-apps',
+      group: 'system',
       path: 'oauth-apps',
       name: 'OAuthApps',
       component: () => import('@/views/OAuthApps.vue'),
@@ -269,6 +298,42 @@ export function getAdminFeaturePath(key: string): string {
 
 export function getSidebarAdminFeatures(): Readonly<AdminFeature>[] {
   return adminFeatures.filter((feature) => feature.sidebar !== false);
+}
+
+export interface AdminFeatureGroupDefinition {
+  readonly key: AdminFeatureGroupKey;
+  readonly labelKey: string;
+}
+
+export const ADMIN_FEATURE_GROUPS: readonly AdminFeatureGroupDefinition[] = Object.freeze([
+  Object.freeze({ key: 'overview', labelKey: 'sidebar.groups.overview' }),
+  Object.freeze({ key: 'orders', labelKey: 'sidebar.groups.orders' }),
+  Object.freeze({ key: 'catalog', labelKey: 'sidebar.groups.catalog' }),
+  Object.freeze({ key: 'content', labelKey: 'sidebar.groups.content' }),
+  Object.freeze({ key: 'organization', labelKey: 'sidebar.groups.organization' }),
+  Object.freeze({ key: 'system', labelKey: 'sidebar.groups.system' }),
+]);
+
+export interface AdminFeatureGroup {
+  readonly key: AdminFeatureGroupKey;
+  readonly labelKey: string;
+  readonly features: readonly Readonly<AdminFeature>[];
+}
+
+export function getSidebarAdminFeatureGroups(): readonly AdminFeatureGroup[] {
+  const featuresByGroup = new Map<AdminFeatureGroupKey, Readonly<AdminFeature>[]>();
+  for (const group of ADMIN_FEATURE_GROUPS) {
+    featuresByGroup.set(group.key, []);
+  }
+  for (const feature of getSidebarAdminFeatures()) {
+    const groupKey =
+      feature.group && featuresByGroup.has(feature.group) ? feature.group : 'system';
+    featuresByGroup.get(groupKey)?.push(feature);
+  }
+  return ADMIN_FEATURE_GROUPS.map((group) => ({
+    ...group,
+    features: featuresByGroup.get(group.key) || [],
+  })).filter((group) => group.features.length > 0);
 }
 
 export function getCommandAdminFeatures(): Readonly<AdminFeature>[] {

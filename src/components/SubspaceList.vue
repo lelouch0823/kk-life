@@ -9,6 +9,7 @@
           <AppButton
             variant="primary"
             size="sm"
+            tooltip-disabled
             class="size-8 !px-0"
             :aria-label="t('spaceManager.createSubspace')"
             @click="showCreateModal = true"
@@ -119,6 +120,7 @@
                 <AppButton
                   variant="ghost"
                   size="sm"
+                  tooltip-disabled
                   class="size-8 !px-0 bg-(--bg-muted) text-(--text-secondary) hover:text-primary"
                   :aria-label="t('spaceManager.copyLink')"
                   @click.stop="copyLink(sub)"
@@ -132,6 +134,7 @@
                 <AppButton
                   variant="ghost"
                   size="sm"
+                  tooltip-disabled
                   class="size-8 !px-0 bg-(--color-danger-bg) text-danger hover:bg-(--color-danger-bg) hover:text-danger"
                   :aria-label="t('spaceManager.deleteSpace')"
                   @click.stop="deleteSubspace(sub)"

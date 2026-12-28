@@ -317,11 +317,11 @@
               variant="surface"
               size="xs"
               shape="pill"
-              class="gap-1 border-primary/30 bg-primary/5 text-[11px] text-(--text-main)"
+              class="max-w-full gap-1 border-primary/30 bg-primary/5 text-[11px] text-(--text-main)"
               @click="removeFilterChip(chip.key)"
             >
-              <span>{{ chip.label }}</span>
-              <AppIcon name="x-mark" class="size-3 text-(--text-muted)" />
+              <span class="min-w-0 truncate">{{ chip.label }}</span>
+              <AppIcon name="x-mark" class="size-3 shrink-0 text-(--text-muted)" />
             </AppButton>
           </div>
 

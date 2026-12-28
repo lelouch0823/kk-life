@@ -44,7 +44,7 @@
     <template #cell-po_no="{ row: po }">
       <code
         data-testid="purchase-order-po-chip"
-        class="inline-flex items-center rounded-full border border-(--border-color)/70 bg-(--bg-muted) px-2.5 py-1 font-mono text-xs font-semibold tracking-[0.04em] text-(--text-main)"
+        class="inline-flex items-center rounded-full border border-(--border-color)/70 bg-(--bg-muted) px-2.5 py-1 font-mono text-xs font-semibold tracking-[0.04em] whitespace-nowrap text-(--text-main)"
       >
         {{ po.po_no }}
       </code>
@@ -92,9 +92,11 @@
     </template>
 
     <template #cell-remark="{ row: po }">
-      <span class="max-w-[150px] truncate text-(--text-secondary)" :title="po.remark">{{
-        po.remark || '-'
-      }}</span>
+      <span
+        class="inline-block max-w-[150px] truncate align-bottom text-(--text-secondary)"
+        :title="po.remark"
+        >{{ po.remark || '-' }}</span
+      >
     </template>
 
     <template #cell-created_at="{ row: po }">

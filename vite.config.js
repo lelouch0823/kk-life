@@ -308,11 +308,11 @@ export default defineConfig(({ command }) => ({
     // 代理配置：将 API 请求转发到 Wrangler Pages 服务
     proxy: {
       '/file': {
-        target: 'http://127.0.0.1:8080',
+        target: 'http://127.0.0.1:8787',
         changeOrigin: true
       },
       '/api': {
-        target: 'http://127.0.0.1:8080',
+        target: 'http://127.0.0.1:8787',
         changeOrigin: true
       }
     }

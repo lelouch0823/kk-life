@@ -57,7 +57,7 @@ export default {
 
   // Header
   header: {
-    searchPlaceholder: 'Search files...',
+    searchPlaceholder: 'Search or jump...',
     refresh: 'Refresh',
     notifications: 'Notifications',
     lightMode: 'Switch to light mode',
@@ -70,7 +70,7 @@ export default {
   sidebar: {
     menu: 'MENU',
     manage: 'MANAGE',
-    dashboard: 'Overview',
+    dashboard: 'Dashboard',
     files: 'Files',
     spaces: 'Shared Spaces',
     stats: 'Statistics',
@@ -89,6 +89,16 @@ export default {
     accountSecurity: 'Account Security',
     members: 'Members',
     stores: 'Stores',
+    expandRecent: 'Expand recent views',
+    collapseRecent: 'Collapse recent views',
+    groups: {
+      overview: 'Overview',
+      orders: 'Orders & Customers',
+      catalog: 'Catalog & Inventory',
+      content: 'Files & Spaces',
+      organization: 'Organization',
+      system: 'System',
+    },
   },
 
   // Views
@@ -222,9 +232,9 @@ export default {
     personal_stats: 'My Stats',
     dashboard: 'Dashboard',
     file_management: 'Files',
-    space_management: 'Spaces',
+    space_management: 'Shared Spaces',
     product_management: 'Products',
-    order_management: 'Order Admin',
+    order_management: 'Orders',
     customer_management: 'Customers',
     stats_analysis: 'Statistics',
     system_settings: 'Settings',
@@ -384,6 +394,7 @@ export default {
   // Audit Logs
   auditLogs: {
     title: 'Audit Logs',
+    subtitle: 'Review system activity and security audit trails',
     permissionDenied: 'Permission Denied for Audit Logs',
     permissionDeniedDesc:
       'Your account does not have audit log read access. Please contact the admin to assign audit:read or admin:full.',

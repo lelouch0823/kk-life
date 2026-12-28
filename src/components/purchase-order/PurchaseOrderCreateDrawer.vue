@@ -17,7 +17,7 @@
           {{ t('purchaseOrder.action.create') }}
         </h2>
         <p class="mt-1 text-sm text-(--text-secondary)">
-          {{ t('purchaseOrder.ui.createHint', '先设置成本策略，再补充采购商品和关联预定单。') }}
+          {{ t('purchaseOrder.ui.createHint', '先设置成本策略，再补充采购商品和关联预订单。') }}
         </p>
       </div>
     </template>
@@ -231,7 +231,7 @@
                 <div
                   data-testid="purchase-order-create-locked-qty"
                   class="inline-flex items-center gap-1 rounded-lg border border-(--border-subtle) bg-(--bg-muted)/70 px-2.5 py-1 font-mono text-sm font-semibold tabular-nums text-(--text-main)"
-                  :title="t('purchaseOrder.form.preOrderQtyLockedHint', '关联预定单数量已锁定为订单待采量')"
+                  :title="t('purchaseOrder.form.preOrderQtyLockedHint', '关联预订单数量已锁定为订单待采量')"
                 >
                   <AppIcon name="lock-closed" class="size-3.5 text-(--text-muted)" />
                   <span>{{ row.required_quantity ?? row.quantity }}</span>

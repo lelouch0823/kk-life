@@ -1,5 +1,6 @@
 // Statistics
 export default {
+  title: 'Statistics',
   hotBadge: 'Hot',
 
   subtitle: 'Multi-dimensional analytics for sales, inventory, and traffic',

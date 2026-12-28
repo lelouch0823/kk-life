@@ -21,7 +21,7 @@ describe('event display helpers', () => {
 
     expect(formatDomainEventType('purchase_receipt_recorded')).toBe('采购收货已登记');
     expect(formatDomainEventType('inventory_received')).toBe('库存已入库');
-    expect(formatDomainEventType('order_procurement_progressed')).toBe('预定单采购进度已推进');
+    expect(formatDomainEventType('order_procurement_progressed')).toBe('预订单采购进度已推进');
     expect(formatDomainEventType('webhook.test')).toBe('Webhook 测试事件');
     expect(formatDomainEventType('unknown_future_event')).toBe('UnknownFuture事件');
     expect(formatConsumerJobLabel({ consumer_name: 'notification', status: 'failed' })).toBe(

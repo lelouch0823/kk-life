@@ -6,8 +6,8 @@
     <div class="flex items-center justify-between gap-3">
       <!-- Breadcrumbs -->
       <div
-        class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto lg:max-w-2xl lg:gap-2"
-        :class="{ 'hidden lg:flex': selectedCount > 0 }"
+        class="min-w-0 flex-1 items-center gap-1.5 overflow-x-auto lg:max-w-2xl lg:gap-2"
+        :class="selectedCount > 0 ? 'hidden lg:flex' : 'flex'"
       >
         <AppButton
           variant="link"
@@ -155,23 +155,22 @@
       <div v-if="selectedCount > 0" class="hidden h-6 w-px bg-(--border-color) lg:block"></div>
 
       <!-- Regular Actions (桌面端显示完整, 移动端简化) -->
-      <Tooltip
-        v-if="currentFolder && canManageFolders"
-        :content="t('fileManager.shareFolder')"
-        class="hidden lg:block"
-      >
-        <AppButton
-          variant="white"
-          size="md"
-          icon-only
-          :aria-label="t('fileManager.shareFolder')"
-          @click="$emit('share-folder')"
-        >
-          <template #icon-left>
-            <AppIcon name="share" class="size-5" />
-          </template>
-        </AppButton>
-      </Tooltip>
+      <div v-if="currentFolder && canManageFolders" class="hidden lg:block">
+        <Tooltip :content="t('fileManager.shareFolder')">
+          <AppButton
+            variant="white"
+            size="md"
+            icon-only
+            tooltip-disabled
+            :aria-label="t('fileManager.shareFolder')"
+            @click="$emit('share-folder')"
+          >
+            <template #icon-left>
+              <AppIcon name="share" class="size-5" />
+            </template>
+          </AppButton>
+        </Tooltip>
+      </div>
 
       <!-- 桌面端上传按钮 -->
       <input ref="fileInput" type="file" multiple class="hidden" @change="handleFileSelect" />
@@ -183,6 +182,7 @@
             variant="primary"
             size="md"
             icon-only
+            tooltip-disabled
             class="shadow-lg hover:-translate-y-0.5"
             :disabled="!currentFolder"
             :aria-label="t('fileManager.upload')"
@@ -201,6 +201,7 @@
           variant="white"
           size="sm"
           icon-only
+          tooltip-disabled
           class="size-9 lg:size-10"
           :aria-label="t('fileManager.newFolder')"
           @click="$emit('create-folder')"
@@ -217,6 +218,7 @@
           variant="white"
           size="sm"
           icon-only
+          tooltip-disabled
           class="size-9 hover:border-danger/30 hover:bg-(--color-danger-bg) hover:text-danger lg:size-10"
           :aria-label="t('trash.title')"
           @click="$emit('open-trash')"

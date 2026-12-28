@@ -25,8 +25,8 @@ export const colors = {
 
 export function createConfig(env = process.env) {
   return {
-    BASE_URL: env.DEPLOY_URL || 'http://localhost:8080',
-    API_BASE: env.API_BASE || 'http://localhost:8080/api/v1',
+    BASE_URL: env.DEPLOY_URL || 'http://localhost:8787',
+    API_BASE: env.API_BASE || 'http://localhost:8787/api/v1',
     TIMEOUT: 10000,
     TEST_USERNAME: env.TEST_USERNAME || 'admin',
     TEST_PASSWORD: env.TEST_PASSWORD || '123',

@@ -37,7 +37,7 @@ describe('direct-pages-real-api utils', () => {
       invocation += 1;
 
       if (invocation === 1) {
-        expect(request.url).toBe('http://127.0.0.1:8080/api/manage/products');
+        expect(request.url).toBe('http://127.0.0.1:8787/api/manage/products');
         expect(request.method).toBe('POST');
         expect(request.headers.get('authorization')).toBe('Bearer token-123');
         expect(request.headers.get('x-test-header')).toBe('direct');
@@ -54,7 +54,7 @@ describe('direct-pages-real-api utils', () => {
           })
         );
       } else {
-        expect(request.url).toBe('http://127.0.0.1:8080/api/manage/products?search=direct');
+        expect(request.url).toBe('http://127.0.0.1:8787/api/manage/products?search=direct');
         expect(request.method).toBe('GET');
         expect(request.headers.get('authorization')).toBe('Bearer token-123');
       }
@@ -173,7 +173,7 @@ describe('direct-pages-real-api utils', () => {
         invocation += 1;
         expect(globalThis.caches).not.toBe(runtimeCaches);
 
-        const cacheKey = new Request('http://127.0.0.1:8080/direct-cache', {
+        const cacheKey = new Request('http://127.0.0.1:8787/direct-cache', {
           headers: { Accept: 'application/json' },
         });
         const cached = await globalThis.caches.default.match(cacheKey);

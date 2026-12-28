@@ -77,6 +77,7 @@
           <button
             type="button"
             data-toast-close
+            :title="t('common.close')"
             class="relative ml-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-transparent text-(--toast-pill-muted) transition-colors after:absolute after:-inset-2 after:content-[''] hover:bg-(--toast-pill-hover) hover:text-(--toast-pill-ink) focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:outline-none sm:-m-1 sm:ml-auto sm:size-7 sm:text-(--text-muted) sm:after:inset-0 sm:hover:bg-(--bg-hover) sm:hover:text-(--text-main)"
             @click="handleDismiss(toast.id, index)"
           >

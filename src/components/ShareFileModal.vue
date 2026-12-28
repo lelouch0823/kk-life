@@ -47,7 +47,9 @@
             <AppButton
               variant="secondary"
               size="sm"
+              tooltip-disabled
               class="!size-10 shrink-0 !p-0"
+              :aria-label="t('common.copy')"
               @click="copyLink"
             >
               <template #icon-left>

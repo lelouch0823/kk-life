@@ -9,7 +9,7 @@ const t = (key, fallback) => {
   const messages = {
     'purchaseOrder.form.totalQty': '总数量',
     'purchaseOrder.form.itemList': '采购商品',
-    'purchaseOrder.form.preOrderQtyLockedHint': '关联预定单数量已锁定为订单待采量',
+    'purchaseOrder.form.preOrderQtyLockedHint': '关联预订单数量已锁定为订单待采量',
   };
 
   return fallback || messages[key] || key;

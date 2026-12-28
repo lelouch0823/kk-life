@@ -368,22 +368,26 @@
               type="button"
               variant="ghost"
               size="sm"
-              class="h-9 w-full justify-center gap-1.5 text-xs font-medium text-(--text-main)"
+              block
+              class="h-9 gap-1.5 text-xs font-medium text-(--text-main)"
               @mousedown.prevent
               @click="handleSubmit"
             >
-              <template #icon-left>
-                <AppIcon name="magnifying-glass" class="size-3.5 text-(--text-muted)" />
-              </template>
-              <span>
-                {{
-                  suggestTotalMatched > 0
-                    ? t('product.search.viewAllMatched', {
-                        query: effectiveQuery,
-                        count: suggestTotalMatched,
-                      })
-                    : t('product.search.viewAllQuery', { query: effectiveQuery })
-                }}
+              <span class="flex w-full min-w-0 items-center justify-center gap-1.5">
+                <AppIcon
+                  name="magnifying-glass"
+                  class="size-3.5 shrink-0 text-(--text-muted)"
+                />
+                <span class="min-w-0 truncate">
+                  {{
+                    suggestTotalMatched > 0
+                      ? t('product.search.viewAllMatched', {
+                          query: effectiveQuery,
+                          count: suggestTotalMatched,
+                        })
+                      : t('product.search.viewAllQuery', { query: effectiveQuery })
+                  }}
+                </span>
               </span>
             </AppButton>
           </div>

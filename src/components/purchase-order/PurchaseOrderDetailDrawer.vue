@@ -129,7 +129,7 @@
           <h3 class="mb-2 text-sm font-semibold text-(--text-main)">
             {{ t('purchaseOrder.form.remark') }}
           </h3>
-          <p class="text-sm break-all whitespace-pre-wrap text-(--text-secondary)">
+          <p class="text-sm break-words whitespace-pre-wrap text-(--text-secondary)">
             {{ detail.remark }}
           </p>
         </StatePanel>

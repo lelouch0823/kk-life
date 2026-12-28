@@ -107,11 +107,11 @@ describe('manage-products-real-api utils', () => {
     await requestPromise;
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8080/api/manage/folders/test/upload');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8787/api/manage/folders/test/upload');
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer token-123');
     expect(fetchMock.mock.calls[0][1].body).not.toBe(fetchMock.mock.calls[1][1].body);
     expect(healthFetchMock).toHaveBeenCalledTimes(1);
-    expect(healthFetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8080/api/v1/health');
+    expect(healthFetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8787/api/v1/health');
   });
 
   it('waits for loopback runtime recovery after successful purchase-order status mutations', async () => {
@@ -122,7 +122,7 @@ describe('manage-products-real-api utils', () => {
       .mockResolvedValueOnce(createJsonResponse(503, { success: false }))
       .mockResolvedValueOnce(createJsonResponse(200, { status: 'healthy' }));
     vi.stubGlobal('fetch', fetchMock);
-    process.env.BASE_URL = 'http://127.0.0.1:8080';
+    process.env.BASE_URL = 'http://127.0.0.1:8787';
 
     const realApiUtils = await loadRealApiUtils();
     const requestPromise = realApiUtils.apiRequest('/api/manage/purchase-orders/po-1/status', {
@@ -137,10 +137,10 @@ describe('manage-products-real-api utils', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls[0][0]).toBe(
-      'http://127.0.0.1:8080/api/manage/purchase-orders/po-1/status'
+      'http://127.0.0.1:8787/api/manage/purchase-orders/po-1/status'
     );
-    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8080/api/v1/health');
-    expect(fetchMock.mock.calls[2][0]).toBe('http://127.0.0.1:8080/api/v1/health');
+    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8787/api/v1/health');
+    expect(fetchMock.mock.calls[2][0]).toBe('http://127.0.0.1:8787/api/v1/health');
   });
 
   it('retries loopback api write requests after workerd restarts mid-request', async () => {
@@ -156,7 +156,7 @@ describe('manage-products-real-api utils', () => {
       .mockResolvedValueOnce(createJsonResponse(201, { success: true, data: { ok: true } }))
       .mockResolvedValueOnce(createJsonResponse(200, { status: 'healthy' }));
     vi.stubGlobal('fetch', fetchMock);
-    process.env.BASE_URL = 'http://127.0.0.1:8080';
+    process.env.BASE_URL = 'http://127.0.0.1:8787';
 
     const realApiUtils = await loadRealApiUtils();
     const result = await realApiUtils.apiRequest('/api/manage/products', {
@@ -169,10 +169,10 @@ describe('manage-products-real-api utils', () => {
     expect(result.response.status).toBe(201);
     expect(result.json?.success).toBe(true);
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8080/api/manage/products');
-    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8080/api/v1/health');
-    expect(fetchMock.mock.calls[2][0]).toBe('http://127.0.0.1:8080/api/manage/products');
-    expect(fetchMock.mock.calls[3][0]).toBe('http://127.0.0.1:8080/api/v1/health');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8787/api/manage/products');
+    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8787/api/v1/health');
+    expect(fetchMock.mock.calls[2][0]).toBe('http://127.0.0.1:8787/api/manage/products');
+    expect(fetchMock.mock.calls[3][0]).toBe('http://127.0.0.1:8787/api/v1/health');
   });
 
   it('sends a dedicated forwarded ip when logging in for real api tests', async () => {
@@ -187,7 +187,7 @@ describe('manage-products-real-api utils', () => {
       );
     vi.stubGlobal('fetch', fetchMock);
     delete process.env.ADMIN_TOKEN;
-    process.env.BASE_URL = 'http://127.0.0.1:8080';
+    process.env.BASE_URL = 'http://127.0.0.1:8787';
 
     const realApiUtils = await loadRealApiUtils();
     const token = await realApiUtils.getBearerToken();
@@ -216,16 +216,16 @@ describe('manage-products-real-api utils', () => {
       );
     vi.stubGlobal('fetch', fetchMock);
     delete process.env.ADMIN_TOKEN;
-    process.env.BASE_URL = 'http://127.0.0.1:8080';
+    process.env.BASE_URL = 'http://127.0.0.1:8787';
 
     const realApiUtils = await loadRealApiUtils();
     const token = await realApiUtils.getBearerToken();
 
     expect(token).toBe('recovered-cookie-token');
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8080/api/v1/auth/login');
-    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8080/api/v1/health');
-    expect(fetchMock.mock.calls[2][0]).toBe('http://127.0.0.1:8080/api/v1/auth/login');
+    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:8787/api/v1/auth/login');
+    expect(fetchMock.mock.calls[1][0]).toBe('http://127.0.0.1:8787/api/v1/health');
+    expect(fetchMock.mock.calls[2][0]).toBe('http://127.0.0.1:8787/api/v1/auth/login');
   });
 
   it('routes json api requests through direct pages transport when REAL_API_TRANSPORT=direct', async () => {

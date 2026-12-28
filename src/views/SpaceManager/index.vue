@@ -6,6 +6,7 @@
           <AppButton
             variant="primary"
             size="sm"
+            tooltip-disabled
             :text="t('spaceManager.create')"
             @click="showCreateModal = true"
           >
