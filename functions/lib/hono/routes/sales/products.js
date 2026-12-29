@@ -13,7 +13,10 @@ import {
 } from '../../../../../shared/utils/category-taxonomy.js';
 import { safeWaitUntil } from '../../../../lib/async/wait-until.js';
 import { isProductInNonSellableCategory } from '../../../../services/SalesCatalogPolicy.js';
-import { SalesCatalogSnapshotService } from '../../../../services/SalesCatalogSnapshotService.js';
+import {
+  buildAsciiPrefixUpperBound,
+  SalesCatalogSnapshotService,
+} from '../../../../services/SalesCatalogSnapshotService.js';
 import { CACHE_SCOPES, getCacheGeneration } from '../../../../lib/hono/_shared/cache-generation.js';
 import {
   matchTextWithPinyin,
@@ -787,31 +790,77 @@ app.get(
         Boolean(normCodeToken) && (hasCodeDigit || normCodeToken.length >= 3);
       const upstreamCodeHits =
         shouldQueryUpstreamCodes && env.DB && typeof env.DB.prepare === 'function'
-          ? await env.DB
-              .prepare(
-                `SELECT vuc.product_id, vuc.system_code, vuc.supplier_code, vuc.system_code_norm, vuc.supplier_code_norm
-                 FROM variant_upstream_codes vuc
-                 LEFT JOIN product_variants pv ON pv.id = vuc.variant_id
-                 WHERE vuc.status = 'active'
-                   AND (vuc.variant_id IS NULL OR pv.status = 'active')
-                   AND (vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
-                 LIMIT 100`
-              )
-              .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
-              .all()
-              .catch(() =>
+          ? await (async () => {
+              const upperBound = buildAsciiPrefixUpperBound(normCodeToken);
+              const queryContainsFallback = () =>
                 env.DB
                   .prepare(
-                    `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
-                     FROM variant_upstream_codes
-                     WHERE status = 'active'
-                       AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
-                     LIMIT 60`
+                    `SELECT vuc.product_id, vuc.system_code, vuc.supplier_code, vuc.system_code_norm, vuc.supplier_code_norm
+                     FROM variant_upstream_codes vuc
+                     LEFT JOIN product_variants pv ON pv.id = vuc.variant_id
+                     WHERE vuc.status = 'active'
+                       AND (vuc.variant_id IS NULL OR pv.status = 'active')
+                       AND (vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                     LIMIT 100`
                   )
                   .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
                   .all()
-                  .catch(() => ({ results: [] }))
-              )
+                  .catch(() =>
+                    env.DB
+                      .prepare(
+                        `SELECT product_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                         FROM variant_upstream_codes
+                         WHERE status = 'active'
+                           AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                         LIMIT 60`
+                      )
+                      .bind(buildContainsPattern(normCodeToken), buildContainsPattern(normCodeToken))
+                      .all()
+                      .catch(() => ({ results: [] }))
+                  );
+
+              // 先走 B-Tree 范围前缀索引（纯拼音/非款号输入仅读 ~2 行，绝不扫全表 vuc）；
+              // 仅当含数字且前缀结果不足时才回退包含匹配（支持后段款号检索）。
+              if (upperBound) {
+                try {
+                  const prefixRes = await env.DB
+                    .prepare(
+                      `WITH matched_vuc AS MATERIALIZED (
+                         SELECT product_id, variant_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                         FROM variant_upstream_codes
+                         WHERE status = 'active'
+                           AND TRIM(system_code_norm) <> ''
+                           AND system_code_norm >= ? AND system_code_norm < ?
+                         UNION
+                         SELECT product_id, variant_id, system_code, supplier_code, system_code_norm, supplier_code_norm
+                         FROM variant_upstream_codes
+                         WHERE status = 'active'
+                           AND supplier_code_norm IS NOT NULL AND supplier_code_norm <> ''
+                           AND supplier_code_norm >= ? AND supplier_code_norm < ?
+                       )
+                       SELECT mv.product_id, mv.system_code, mv.supplier_code, mv.system_code_norm, mv.supplier_code_norm
+                       FROM matched_vuc mv
+                       LEFT JOIN product_variants pv ON pv.id = mv.variant_id
+                       WHERE mv.variant_id IS NULL OR pv.status = 'active'
+                       LIMIT 100`
+                    )
+                    .bind(normCodeToken, upperBound, normCodeToken, upperBound)
+                    .all();
+                  const prefixRows = prefixRes?.results || [];
+                  if (prefixRows.length >= 30 || !hasCodeDigit) {
+                    return { results: prefixRows };
+                  }
+                  const containsRes = await queryContainsFallback();
+                  return (containsRes?.results || []).length > 0
+                    ? containsRes
+                    : { results: prefixRows };
+                } catch {
+                  if (!hasCodeDigit) return { results: [] };
+                }
+              }
+
+              return hasCodeDigit ? queryContainsFallback() : { results: [] };
+            })()
           : { results: [] };
 
       const upstreamMatchByProduct = new Map();

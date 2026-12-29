@@ -108,3 +108,67 @@ export function buildPreviousWriteAssertionStatement(db) {
    - Never decrement `blobs.ref_count` for a pre-fetched file list without proving the current request deleted the `files` row while `is_deleted = 1`.
 5. **Resource Lock Ordering**:
    - When acquiring multiple locks in `command_idempotency` (e.g., procurement resource locks), sort `resourceIds` deterministically before locking to prevent deadlocks.
+
+---
+
+## Free-Tier D1 Row-Read Budget & Snapshot Anti-Patterns (5M rows/day)
+
+Cloudflare D1 Free Tier enforces an **account-wide 5,000,000 rows read/day** ceiling (`code: 7500`). Under this ceiling, row-read amplification—not request QPS—is the #1 outage vector. Every query and KV snapshot builder MUST follow the 5 rules below:
+
+### 1. Never Trigger Heavy Snapshot Cold-Builds from High-Concurrency Sub-Resources
+
+Because Workers (`compatibility_date >= 2024-10-14`) forbids sharing pending `Promise` objects across requests, `createVersionedKvCache` builds independently on a cold miss and writes back to KV via async `safeWaitUntil`. If a single page fires 20–50 concurrent `/file/:id` image requests right after a cache generation bump or KV TTL expiry, every request misses memory + KV simultaneously and triggers 20–50 parallel full-catalog rebuilds (burning 1M+ rows in one page load).
+
+```js
+// BAD: every concurrent /file/:id request can trigger a 30k+ row catalog rebuild
+const snapshot = await new SalesCatalogSnapshotService().getSnapshot({ env, executionCtx });
+
+// GOOD: high-concurrency sub-resources are strictly read-only cache consumers;
+// on cold miss they fall back to O(log N) single-key index lookups (2–10 rows).
+const snapshot = await new SalesCatalogSnapshotService().getSnapshot(
+  { env, executionCtx },
+  { allowBuild: false }
+);
+```
+
+### 2. Never Trade a 3-Row Point Lookup for a 20,000-Row Snapshot Scan
+
+Do NOT fold multi-table `UNION` scans over `product_variants` / `variant_images` into a catalog snapshot just to save a Tier-2 indexed point lookup (`idx_variant_images_image` / `idx_product_variants_status_image`).
+
+- In `SalesCatalogSnapshotService._buildSnapshotFromDb`, `imageRefs` MUST only reuse `products.images` already fetched by the main query (**0 extra D1 reads**).
+- For M:N junction tables like `product_categories`, prefer a single covering-index scan (`SELECT product_id, category_id FROM product_categories`) filtered in Worker memory against `validProductIdSet` over a 3-table `JOIN products JOIN product_projection` that multiplies rows read by ~4×.
+
+### 3. Versioned KV Snapshots: Use Long TTLs & Never Cache Partial Errors
+
+- Because versioned keys (`<prefix>${generation}`) rotate immediately on write invalidation via `CACHE_SCOPES`, keeping `kvTtlSeconds` at 600s only causes unnecessary natural-expiry rebuilds every 10 minutes. Use `kvTtlSeconds >= 3600` (1h+) for versioned read-only catalog snapshots.
+- **Never** attach `.catch(() => ({ results: [] }))` to snapshot sub-queries unconditionally: if D1 returns `code: 7500` or times out, swallowing the error writes an incomplete snapshot (empty categories / empty links) into KV for the full TTL. Only fall back to `[]` on explicit `no such table` (minimal mock DBs); rethrow all other errors so `createVersionedKvCache` aborts cleanly without caching.
+
+### 4. Lock SQLite Driving Tables with `CROSS JOIN` & `AS MATERIALIZED`
+
+SQLite's query planner may reorder standard `JOIN` clauses and choose `product_projection` (`idx_product_projection_sales_rank`, 2,000+ rows) as the outer driving loop even when paired with `products_fts MATCH ?` or a tiny `WITH matched AS MATERIALIZED (...)` CTE—turning a 5-row lookup into a 4,000–8,500-row scan on every search.
+
+```sql
+-- BAD: SQLite scans all 2,000+ active product_projection rows first and probes FTS as a list subquery
+SELECT p.id AS product_id
+FROM products p
+JOIN product_projection pp ON pp.product_id = p.id
+WHERE p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
+  AND pp.active_variant_count > 0 AND pp.is_boutique_vm = 0
+LIMIT 500;
+
+-- GOOD: CROSS JOIN locks products_fts as the outer driving table (reads only matched rows)
+SELECT p.id AS product_id
+FROM products_fts
+CROSS JOIN products p ON p.rowid = products_fts.rowid
+CROSS JOIN product_projection pp ON pp.product_id = p.id
+WHERE products_fts MATCH ?
+  AND pp.active_variant_count > 0 AND pp.is_boutique_vm = 0
+LIMIT 500;
+```
+
+### 5. Use B-Tree Range Prefixes for Normalized Codes & Gate `%LIKE%` Fallbacks
+
+- In SQLite's default case-insensitive `LIKE` mode, `col LIKE 'ABC%'` does **not** use a standard `BINARY` index (such as `idx_vuc_system_code_norm_active` or `idx_vuc_supplier_code_norm`). For uppercase-normalized code columns (`system_code_norm`, `supplier_code_norm`), use `col >= ? AND col < ?` via `buildAsciiPrefixUpperBound(normToken)` to guarantee an O(log N) B-Tree range scan (~2 rows on miss).
+- On `product_variants`, suppress index selection on low-cardinality `status` with `+status = 'active'` when ranging on `sku` / `variant_code` / `supplier_sku`.
+- Never run leading-wildcard `%LIKE%` scans on `variant_upstream_codes` or `product_variants` for pure alphabetic/pinyin queries (e.g. `baici`, `tp`); restrict `%LIKE%` fallbacks to code-like tokens containing digits (`/\d/`) when the prefix range scan returns insufficient hits.
+- **Verification Gate**: Before merging any new search, snapshot, or high-frequency SQL, run `EXPLAIN QUERY PLAN` against `scripts/init-database.sql` in `node:sqlite` and verify the outer loop is NOT scanning `products`, `product_projection`, `product_variants`, or `variant_upstream_codes`.

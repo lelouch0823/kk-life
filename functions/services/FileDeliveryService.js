@@ -394,15 +394,17 @@ async function checkSalesScopeForPrincipal({
     return true;
   }
 
-  // Tier 1 (0 DB): 销售端目录 KV/内存快照（含全部在售商品图集 + 活跃变体图，严格透传 { env, executionCtx }）
+  // Tier 1 (0 DB，严格只读缓存，禁止触发冷建):
+  // 销售端目录 KV/内存快照热命中时 0 次 D1 读；未命中直接降级至 Tier 2 单点索引查（仅数行读取），
+  // 严禁让页面并发的几十张 `/file/:id` 图片请求触发重型目录快照冷建风暴打爆 D1 免费额度。
   if (sharedFileCache.snapshotHit === undefined) {
     let hit = false;
     if (env?.KV) {
       try {
-        const snapshot = await new SalesCatalogSnapshotService().getSnapshot({
-          env,
-          executionCtx,
-        });
+        const snapshot = await new SalesCatalogSnapshotService().getSnapshot(
+          { env, executionCtx },
+          { allowBuild: false }
+        );
         const refs = getSnapshotImageRefs(snapshot);
         if (refs) {
           hit =

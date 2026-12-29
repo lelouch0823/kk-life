@@ -108,9 +108,10 @@ export function createVersionedKvCache({
      * @param {Object} params
      * @param {any} params.env - Workers env 对象
      * @param {any} [params.executionCtx=null] - Workers ExecutionContext / Hono c / Pages context
-     * @param {(meta: { generation: string, key: string }) => Promise<any>} params.build - 冷建回调
+     * @param {(meta: { generation: string, key: string }) => Promise<any>} [params.build] - 冷建回调
+     * @param {boolean} [params.allowBuild=true] - 设为 `false` 时仅读内存与 KV，未命中直接返回 `null`（供 `/file/:id` 等高并发只读短路使用，严禁触发重型冷建风暴）
      */
-    async get({ env, executionCtx = null, build } = {}) {
+    async get({ env, executionCtx = null, build, allowBuild = true } = {}) {
       if (!env || (requireKv && !env.KV)) {
         return null;
       }
@@ -156,8 +157,9 @@ export function createVersionedKvCache({
         }
       }
 
-      // 3. 冷未命中：在当前请求生命周期内独立构建（严禁跨请求共享/await Promise）
-      if (typeof build !== 'function') {
+      // 3. 冷未命中：若调用方禁用冷建（如高并发图片鉴权只读快路），直接返 null 走轻量单点索引查；
+      // 否则在当前请求生命周期内独立构建（严禁跨请求共享/await Promise）
+      if (!allowBuild || typeof build !== 'function') {
         return null;
       }
 

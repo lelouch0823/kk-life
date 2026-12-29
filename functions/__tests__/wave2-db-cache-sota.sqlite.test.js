@@ -962,23 +962,27 @@ describe('Wave 2A SOTA 架构根治验证（DB 索引 / EXPLAIN / 缓存原语 /
     expect((await reqFile('f-103', envNoKv)).status).toBe(401); // 已下架商品图拦截 (Tier 4)
     expect((await reqFile('f-104', envNoKv)).status).toBe(401); // 已下架变体图拦截 (Tier 2)
 
-    // 有 KV 时验证 Tier 1 扩面命中副图 f-2 与活跃变体图 f-4，且经 waitUntil 异步写 KV
+    // 冷 KV 态下 /file/:id 图片请求绝不触发目录快照冷建（allowBuild: false），避免多图并发冷建风暴
+    const kvPutCountBeforeFile = envWithKv.KV.put.mock.calls.length;
+    expect((await reqFile('f-1', envWithKv)).status).toBe(200);
+    expect(envWithKv.KV.put.mock.calls.length).toBe(kvPutCountBeforeFile);
+
+    // 目录接口预热快照后：Tier 1 零额外读取覆盖商品主图(f-1)与副图(f-2)，变体图(f-3/f-4)走 Tier 2 单点索引查
     const snapBefore = await new SalesCatalogSnapshotService().getSnapshot({
       env: envWithKv,
       executionCtx: { waitUntil: (p) => waitUntilSpies.push(p) },
     });
     const snapRefs = getSnapshotImageRefs(snapBefore);
     expect(snapRefs?.has('f-1')).toBe(true);
-    expect(snapRefs?.has('f-2')).toBe(true); // 非主图副图命中 Tier 1
-    expect(snapRefs?.has('f-3')).toBe(true); // product_variants.image_id 命中 Tier 1
-    expect(snapRefs?.has('f-4')).toBe(true); // variant_images.image_id 命中 Tier 1
+    expect(snapRefs?.has('f-2')).toBe(true); // 非主图副图命中 Tier 1（0 额外 D1 读）
     expect(snapRefs?.has('f-101')).toBe(false); // 非卖品绝不进入 Tier 1
     expect(snapRefs?.has('f-103')).toBe(false); // 已下架绝不进入 Tier 1
     expect(waitUntilSpies.length).toBeGreaterThanOrEqual(1);
     await Promise.all(waitUntilSpies);
 
     expect((await reqFile('f-2', envWithKv)).status).toBe(200);
-    expect((await reqFile('f-4', envWithKv)).status).toBe(200);
+    expect((await reqFile('f-3', envWithKv)).status).toBe(200); // 变体 image_id 经 Tier 2 单点索引放行
+    expect((await reqFile('f-4', envWithKv)).status).toBe(200); // variant_images 经 Tier 2 单点索引放行
 
     // 模拟商品 prod-1 下架 + 同步 bump SALES_PRODUCTS 代际 -> 零滞后立即撤权 401
     sqlite.prepare("UPDATE product_variants SET status = 'archived' WHERE product_id = 'prod-1'").run();

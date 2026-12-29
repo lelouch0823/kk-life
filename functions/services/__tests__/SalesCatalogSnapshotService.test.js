@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildAsciiPrefixUpperBound,
   getSnapshotImageRefs,
   SalesCatalogSnapshotService,
   resetSalesCatalogSnapshotCache,
@@ -339,7 +340,7 @@ describe('SalesCatalogSnapshotService', () => {
     });
     expect(extraRes.pageIds).toEqual(['p-3']);
 
-    // 6. loadSearchExtraProductIds：纯中文不查询变体/上游码表；含数字字母时并发查询
+    // 6. loadSearchExtraProductIds：纯中文不查询变体/上游码表；纯拼音只走范围前缀不触发 %LIKE%；含数字款号正确召回
     const queriedSqls = [];
     const mockSearchDb = {
       prepare: vi.fn((sql) => {
@@ -360,14 +361,34 @@ describe('SalesCatalogSnapshotService', () => {
 
     const cjkIds = await service.loadSearchExtraProductIds(mockSearchDb, '白瓷汤盘');
     expect([...cjkIds]).toEqual(['p-fts']);
+    expect(queriedSqls.some((s) => s.includes('FROM products_fts') && s.includes('CROSS JOIN'))).toBe(true);
     expect(queriedSqls.some((s) => s.includes('product_variants'))).toBe(false);
     expect(queriedSqls.some((s) => s.includes('variant_upstream_codes'))).toBe(false);
+
+    // 纯拼音输入（无数字）：只允许 B-Tree 范围前缀查，绝不触发 %LIKE% 全表扫描
+    queriedSqls.length = 0;
+    const emptyRangeDb = {
+      prepare: vi.fn((sql) => {
+        queriedSqls.push(sql);
+        const stmt = {
+          bind: vi.fn(() => stmt),
+          first: vi.fn(async () => ({ name: 'products_fts' })),
+          all: vi.fn(async () => ({ results: [] })),
+        };
+        return stmt;
+      }),
+    };
+    await service.loadSearchExtraProductIds(emptyRangeDb, 'baici');
+    expect(queriedSqls.some((s) => s.includes('LIKE ?'))).toBe(false);
+    expect(queriedSqls.some((s) => s.includes('system_code_norm >= ? AND system_code_norm < ?'))).toBe(true);
 
     queriedSqls.length = 0;
     const codeIds = await service.loadSearchExtraProductIds(mockSearchDb, 'ADV001');
     expect([...codeIds].sort()).toEqual(['p-fts', 'p-pv', 'p-vuc']);
     expect(queriedSqls.some((s) => s.includes('product_variants'))).toBe(true);
     expect(queriedSqls.some((s) => s.includes('variant_upstream_codes'))).toBe(true);
+    expect(buildAsciiPrefixUpperBound('AST')).toBe('ASU');
+    expect(buildAsciiPrefixUpperBound('ADV001')).toBe('ADV002');
   });
 
   it('gracefully falls back to null when KV is missing, throws, or schema column is absent', async () => {
@@ -409,9 +430,10 @@ describe('SalesCatalogSnapshotService', () => {
     expect(kv.put).not.toHaveBeenCalled();
   });
 
-  it('avoids cross-request Promise sharing on concurrent cold builds, suppresses duplicate KV puts via numeric lease, uses waitUntil, and extracts full product gallery + active variant image refs', async () => {
+  it('avoids cross-request Promise sharing on concurrent cold builds, supports allowBuild=false, never scans variants/variant_images, and aborts on D1 quota errors without poisoning KV', async () => {
     const kv = createMockKv();
     let productsQueryCalls = 0;
+    const seenSql = [];
     const waitUntilCalls = [];
     const executionCtx = {
       waitUntil: vi.fn((promise) => {
@@ -420,19 +442,12 @@ describe('SalesCatalogSnapshotService', () => {
     };
     const db = {
       prepare: vi.fn((sql) => {
+        seenSql.push(sql);
         const stmt = {
           bind: vi.fn(() => stmt),
           first: vi.fn(async () => null),
           all: vi.fn(async () => {
             if (sql.includes('LIMIT 0')) return { results: [] };
-            if (sql.includes('SELECT DISTINCT image_ref')) {
-              return {
-                results: [
-                  { image_ref: 'variant-img-1' },
-                  { image_ref: '/file/variant-img-2' },
-                ],
-              };
-            }
             if (sql.includes('FROM products p')) {
               productsQueryCalls += 1;
               await new Promise((resolve) => setTimeout(resolve, 15));
@@ -472,37 +487,72 @@ describe('SalesCatalogSnapshotService', () => {
 
     const service = new SalesCatalogSnapshotService();
     const env = { DB: db, KV: kv };
+
+    // 1. allowBuild=false（供 /file/:id Tier 1 使用）：冷未命中必须立即返回 null 且 0 次 D1 查询
+    const coldReadOnly = await service.getSnapshot({ env, executionCtx }, { allowBuild: false });
+    expect(coldReadOnly).toBeNull();
+    expect(productsQueryCalls).toBe(0);
+    expect(kv.put).not.toHaveBeenCalled();
+
     const [snapA, snapB] = await Promise.all([
       service.getSnapshot({ env, executionCtx }),
       service.getSnapshot({ env, executionCtx }),
     ]);
 
-    // Workers-safe：并发冷请求各自独立构建（严禁跨请求 await 同一 Promise 触发 workerd 500），
-    // 同时通过数值租约抑止并发重复 KV 写放大（仅触发 1 次 kv.put 且经 waitUntil 异步落盘）
+    // 2. Workers-safe：并发冷请求各自独立构建（严禁跨请求 await 同一 Promise 触发 workerd 500），
+    //    同时通过数值租约抑止并发重复 KV 写放大（仅触发 1 次 kv.put 且经 waitUntil 异步落盘）
     expect(snapB).not.toBeNull();
     expect(productsQueryCalls).toBe(2);
     expect(kv.put).toHaveBeenCalledTimes(1);
     expect(executionCtx.waitUntil).toHaveBeenCalledTimes(1);
     await Promise.all(waitUntilCalls);
 
-    // 后续热读直接命中 Isolate 有界同步内存缓存（零 D1 读）
-    const snapC = await service.getSnapshot({ env, executionCtx });
+    // 3. 免费额度守卫：快照冷建绝不扫描 product_variants / variant_images（杜绝 2.2 万行/次读放大）
+    expect(seenSql.some((s) => s.includes('variant_images') || s.includes('product_variants'))).toBe(
+      false
+    );
+
+    // 4. 后续热读（含 allowBuild=false）直接命中 Isolate 有界同步内存缓存（零 D1 读）
+    const snapC = await service.getSnapshot({ env, executionCtx }, { allowBuild: false });
     expect(productsQueryCalls).toBe(2);
     expect(snapC).not.toBeNull();
 
-    // Tier 1 扩面校验：包含商品主图、副图与全部活跃变体图（含原始值与剥离 /file/ 前缀值）
+    // 5. Tier 1 零额外读取校验：覆盖商品主图与全部副图（含原始值与剥离 /file/ 前缀值）
     const refs = getSnapshotImageRefs(snapA);
     expect(refs?.has('/file/hash-1')).toBe(true);
     expect(refs?.has('hash-1')).toBe(true);
     expect(refs?.has('/file/hash-1-gallery-2')).toBe(true);
     expect(refs?.has('hash-1-gallery-2')).toBe(true);
     expect(refs?.has('img-2')).toBe(true);
-    expect(refs?.has('variant-img-1')).toBe(true);
-    expect(refs?.has('/file/variant-img-2')).toBe(true);
-    expect(refs?.has('variant-img-2')).toBe(true);
 
-    // 下发前端的精简目录索引不包含服务端鉴权专用的 imageRefs 数组
+    // 6. 下发前端的精简目录索引不包含服务端鉴权专用的 imageRefs 数组
     const clientIndex = service.toClientCatalogIndex(snapA);
     expect('imageRefs' in clientIndex).toBe(false);
+
+    // 7. D1 超额/故障（非 no such table）绝不能把残缺空分类写入 KV
+    resetSalesCatalogSnapshotCache();
+    const freshKv = createMockKv();
+    const quotaFailDb = {
+      prepare: vi.fn((sql) => {
+        const stmt = {
+          bind: vi.fn(() => stmt),
+          first: vi.fn(async () => null),
+          all: vi.fn(async () => {
+            if (sql.includes('LIMIT 0')) return { results: [] };
+            if (sql.includes('FROM product_categories')) {
+              throw new Error('Your account has exceeded D1 free tier daily row read limit [code: 7500]');
+            }
+            if (sql.includes('FROM products p')) {
+              return { results: [{ id: 'p-1', name: '白瓷杯', images: '[]', price: 100, available: 1 }] };
+            }
+            return { results: [] };
+          }),
+        };
+        return stmt;
+      }),
+    };
+    const aborted = await service.getSnapshot({ env: { DB: quotaFailDb, KV: freshKv }, executionCtx });
+    expect(aborted).toBeNull();
+    expect(freshKv.put).not.toHaveBeenCalled();
   });
 });

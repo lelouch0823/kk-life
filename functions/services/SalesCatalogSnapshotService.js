@@ -3,14 +3,18 @@
  * ====================================================
  *
  * 将销售端高频聚合/检索（默认筛选分面、`/suggest` 发现态与实时联想、拼音召回、全维度查询）
- * 及文件分发 Tier 1 全商品/变体图集引用白名单，从每请求数千行 D1 扫描收敛到统一的 Workers-safe
+ * 及文件分发 Tier 1 商品图集引用白名单，从每请求数千行 D1 扫描收敛到统一的 Workers-safe
  * 版本化 KV + Isolate 有界同步内存缓存（`createVersionedKvCache`）：
  *
  * - KV Key: `sales:catalog:snapshot:v2:g:${generation}`（绑定 `CACHE_SCOPES.SALES_PRODUCTS` 代际号）
- * - KV TTL: 600s；Isolate 内存 TTL: 15s（严禁模块级保存任何跨请求 Promise/thenable）
- * - 强制透传 `{ env, executionCtx }`，非关键 KV 回填一律走双层兜底 `safeWaitUntil` 异步落盘
+ * - KV TTL: 3600s（代际号保证写变更即时失效，延长 TTL 降低无变更自然过期重建频率）；
+ *   Isolate 内存 TTL: 30s（严禁模块级保存任何跨请求 Promise/thenable）
+ * - 强制透传 `{ env, executionCtx }`，非关键 KV 回填一律走双层兜底 `safeWaitUntil` 异步落盘；
+ *   高频子资源（如 `/file/:id`）须传 `{ allowBuild: false }` 仅读热缓存，严禁触发冷建风暴
+ * - 免费额度守卫：严禁在快照构建中全扫 `product_variants` / `variant_images`（单次 2 万+ 行）；
+ *   `imageRefs` 仅复用主查询已取出的 `products.images`，变体专属图由 `FileDeliveryService` Tier 2 单点索引查承接
  * - 字段白名单：仅包含销售端展示与检索必要字段，绝不包含 `cost_price`、`supplier_sku`、`suggested_purchase_price` 等内部采购字段
- * - 优雅降级：KV 缺失、KV 读写抛错、或序列化超过 4MiB 上限时静默返回 `null`，由调用方透明回退 D1 查询，绝不缓存异常状态
+ * - 优雅降级：KV 缺失、KV 读写抛错、D1 故障或序列化超过 4MiB 上限时静默返回 `null`，绝不缓存残缺或异常状态
  *
  * @module services/SalesCatalogSnapshotService
  */
@@ -35,10 +39,30 @@ import {
 } from './SalesCatalogPolicy.js';
 
 const SNAPSHOT_KEY_PREFIX = 'sales:catalog:snapshot:v2:g:';
-const SNAPSHOT_KV_TTL_SECONDS = 600;
-const SNAPSHOT_MEMORY_TTL_MS = 15_000;
+const SNAPSHOT_KV_TTL_SECONDS = 3600;
+const SNAPSHOT_MEMORY_TTL_MS = 30_000;
 const SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024;
 const SNAPSHOT_PRODUCT_LIMIT = 6000;
+
+function isMissingTableError(error) {
+  return /no such table/i.test(String(error?.message || error || ''));
+}
+
+/**
+ * 计算 SQLite BINARY 排序下的前缀范围上界（`col >= prefix AND col < upperBound`），
+ * 使规范化大写编码列在默认大小写不敏感 `LIKE` 之外也能 100% 命中 B-Tree 范围索引。
+ */
+export function buildAsciiPrefixUpperBound(prefix) {
+  const str = String(prefix || '');
+  if (!str) return null;
+  for (let i = str.length - 1; i >= 0; i -= 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0xffff) {
+      return str.slice(0, i) + String.fromCharCode(code + 1);
+    }
+  }
+  return null;
+}
 
 const snapshotCache = createVersionedKvCache({
   keyPrefix: SNAPSHOT_KEY_PREFIX,
@@ -98,9 +122,10 @@ export class SalesCatalogSnapshotService {
    * 非关键 KV 回填一律通过双层兜底 `safeWaitUntil` 异步落盘，消除冷启动同步阻塞。
    *
    * @param {import('hono').Context | { env?: any, executionCtx?: any, waitUntil?: Function, DB?: any, KV?: any }} contextOrEnv
+   * @param {{ allowBuild?: boolean }} [options]
    * @returns {Promise<{ generation: string, builtAt: number, items: Array<object>, categories: Array<object>, imageRefs?: Array<string> } | null>}
    */
-  async getSnapshot(contextOrEnv) {
+  async getSnapshot(contextOrEnv, { allowBuild = true } = {}) {
     const { env, executionCtx } = normalizeCacheRuntime(contextOrEnv);
     if (!env?.KV || !env?.DB || typeof env.DB.prepare !== 'function') {
       return null;
@@ -109,6 +134,7 @@ export class SalesCatalogSnapshotService {
     return snapshotCache.get({
       env,
       executionCtx,
+      allowBuild,
       build: async ({ generation }) => {
         const hasBoutiqueVm = await hasProjectionBoutiqueVmColumn(env.DB);
         if (!hasBoutiqueVm) {
@@ -146,7 +172,11 @@ export class SalesCatalogSnapshotService {
   async _buildSnapshotFromDb(db, generation) {
     const sellable = await buildActiveSellableProductClause(db, 'p', 'pp');
 
-    const [productsRes, pcRes, categoriesRes, variantImagesRes] = await Promise.all([
+    // 免费额度防爆设计：
+    // 1. 严禁全表扫 product_variants / variant_images（单次 2.2 万+ 行）；变体图由 FileDeliveryService Tier 2 单点索引查承接；
+    // 2. product_categories 直接走主键覆盖扫描并在内存中按在售商品集合过滤，避免 3 表 JOIN 放大 4 倍读行数；
+    // 3. 仅在明确 `no such table` 时回退空数组，D1 超额/瞬态错一律向上抛出，严禁把残缺空分类写入 KV。
+    const [productsRes, pcRes, categoriesRes] = await Promise.all([
       db
         .prepare(
           `SELECT
@@ -178,16 +208,12 @@ export class SalesCatalogSnapshotService {
         .bind(...sellable.params)
         .all(),
       db
-        .prepare(
-          `SELECT pc.product_id, pc.category_id
-           FROM product_categories pc
-           JOIN products p ON p.id = pc.product_id
-           JOIN product_projection pp ON pp.product_id = pc.product_id
-           WHERE ${sellable.clause}`
-        )
-        .bind(...sellable.params)
+        .prepare('SELECT product_id, category_id FROM product_categories')
         .all()
-        .catch(() => ({ results: [] })),
+        .catch((err) => {
+          if (isMissingTableError(err)) return { results: [] };
+          throw err;
+        }),
       db
         .prepare(
           `SELECT id, name, parent_id, sort_order
@@ -195,32 +221,10 @@ export class SalesCatalogSnapshotService {
            ORDER BY sort_order ASC, name COLLATE NOCASE`
         )
         .all()
-        .catch(() => ({ results: [] })),
-      db
-        .prepare(
-          `SELECT DISTINCT image_ref FROM (
-             SELECT pv.image_id AS image_ref
-             FROM product_variants pv
-             JOIN products p ON p.id = pv.product_id
-             JOIN product_projection pp ON pp.product_id = p.id
-             WHERE pv.status = 'active'
-               AND pv.image_id IS NOT NULL
-               AND TRIM(pv.image_id) != ''
-               AND ${sellable.clause}
-             UNION
-             SELECT vi.image_id AS image_ref
-             FROM variant_images vi
-             JOIN product_variants pv ON pv.id = vi.variant_id AND pv.status = 'active'
-             JOIN products p ON p.id = pv.product_id
-             JOIN product_projection pp ON pp.product_id = p.id
-             WHERE vi.image_id IS NOT NULL
-               AND TRIM(vi.image_id) != ''
-               AND ${sellable.clause}
-           )`
-        )
-        .bind(...sellable.params, ...sellable.params)
-        .all()
-        .catch(() => ({ results: [] })),
+        .catch((err) => {
+          if (isMissingTableError(err)) return { results: [] };
+          throw err;
+        }),
     ]);
 
     const productRows = productsRes?.results || [];
@@ -228,9 +232,17 @@ export class SalesCatalogSnapshotService {
       return null;
     }
 
+    const validProductIdSet = new Set();
+    for (const row of productRows) {
+      if (!row?.id) continue;
+      if (row.category && isNonSellableBoutiqueCategory(row.category)) continue;
+      validProductIdSet.add(row.id);
+    }
+
     const catIdsByProductId = new Map();
     for (const row of pcRes?.results || []) {
       if (!row?.product_id || !row?.category_id) continue;
+      if (!validProductIdSet.has(row.product_id)) continue;
       if (!catIdsByProductId.has(row.product_id)) {
         catIdsByProductId.set(row.product_id, []);
       }
@@ -240,8 +252,7 @@ export class SalesCatalogSnapshotService {
     const imageRefSet = new Set();
     const items = [];
     for (const row of productRows) {
-      if (!row?.id) continue;
-      if (row.category && isNonSellableBoutiqueCategory(row.category)) continue;
+      if (!row?.id || !validProductIdSet.has(row.id)) continue;
 
       const images = parseJsonArray(row.images, []);
       const priceNum = Number(row.price);
@@ -249,7 +260,7 @@ export class SalesCatalogSnapshotService {
       const alertThresholdNum = Number(row.alert_threshold ?? 10);
       const weightNum = Number(row.weight ?? 30);
 
-      // Tier 1 扩面：收集该在售商品的全部图集引用（不仅是主图 images[0]）
+      // Tier 1 零额外读取：仅复用主查询已取出的在售商品图集（含主图与副图）
       if (Array.isArray(images)) {
         for (const img of images) {
           if (typeof img === 'string' && img.trim()) {
@@ -281,14 +292,6 @@ export class SalesCatalogSnapshotService {
       });
     }
 
-    // Tier 1 扩面：合并全部在售商品的活跃变体图引用（product_variants.image_id + variant_images.image_id）
-    for (const row of variantImagesRes?.results || []) {
-      const ref = typeof row?.image_ref === 'string' ? row.image_ref.trim() : '';
-      if (ref) {
-        imageRefSet.add(ref);
-      }
-    }
-
     const categories = (categoriesRes?.results || [])
       .filter((row) => row?.id && row?.name)
       .map((row) => ({
@@ -308,9 +311,10 @@ export class SalesCatalogSnapshotService {
   }
 
   /**
-   * 搜索关键词时的轻量增量 D1 召回（仅在 search 非空时触发，最多 3 条带上限查询）：
-   * 1. `products_fts` 补全 description 正文等全文检索召回；
-   * 2. 当包含字母或数字时，补查 `product_variants`（sku / variant_code / supplier_sku）与 `variant_upstream_codes`。
+   * 搜索关键词时的轻量增量 D1 召回（仅在 search 非空时触发，最多 3 条索引驱动查询）：
+   * 1. `products_fts` 通过 `CROSS JOIN` 强制 FTS 倒排驱动，杜绝先扫全表 `product_projection`；
+   * 2. 当包含字母或数字时，`variant_upstream_codes` 与 `product_variants` 优先走 B-Tree 前缀范围索引
+   *    （未命中仅读个位数行，不因拼音搜索误扫全表）；仅在含数字且前缀无命中时执行有界 `MATERIALIZED` 包含兜底。
    *
    * @param {D1Database} db
    * @param {string} rawSearch
@@ -325,10 +329,16 @@ export class SalesCatalogSnapshotService {
 
     const normToken = normalizeLookupToken(trimmed);
     const hasAlphaNum = /[a-zA-Z0-9]/.test(normToken);
+    const hasDigit = /\d/.test(normToken);
     const term = buildContainsPattern(trimmed);
     const normTerm = normToken ? buildContainsPattern(normToken) : '';
     const sellable = await buildActiveSellableProductClause(db, 'p', 'pp');
+    const needsProductsJoin = sellable.params.length > 0;
+    const projectionJoinSql = needsProductsJoin
+      ? 'CROSS JOIN products p ON p.id = matched.product_id CROSS JOIN product_projection pp ON pp.product_id = p.id'
+      : 'CROSS JOIN product_projection pp ON pp.product_id = matched.product_id';
 
+    // 1. FTS5 驱动：使用 CROSS JOIN 锁定 products_fts 为外层驱动表（避免 SQLite 重排先扫 2,000+ 行 pp）
     const ftsPromise = (async () => {
       try {
         const hasFts = await checkFtsTable(db, 'products_fts');
@@ -338,9 +348,10 @@ export class SalesCatalogSnapshotService {
         const res = await db
           .prepare(
             `SELECT p.id AS product_id
-             FROM products p
-             JOIN product_projection pp ON pp.product_id = p.id
-             WHERE p.rowid IN (SELECT rowid FROM products_fts WHERE products_fts MATCH ?)
+             FROM products_fts
+             CROSS JOIN products p ON p.rowid = products_fts.rowid
+             CROSS JOIN product_projection pp ON pp.product_id = p.id
+             WHERE products_fts MATCH ?
                AND ${sellable.clause}
              LIMIT 500`
           )
@@ -352,41 +363,149 @@ export class SalesCatalogSnapshotService {
       }
     })();
 
+    // 2. product_variants：优先走 +status 抑制 + B-Tree 前缀范围索引，仅含数字且无前缀命中时回退有界包含查
     const variantPromise = hasAlphaNum
-      ? db
-          .prepare(
-            `SELECT DISTINCT pv.product_id
-             FROM product_variants pv
-             JOIN products p ON p.id = pv.product_id
-             JOIN product_projection pp ON pp.product_id = pv.product_id
-             WHERE pv.status = 'active'
-               AND ${sellable.clause}
-               AND (pv.sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE} OR pv.supplier_sku LIKE ? ${LIKE_ESCAPE_CLAUSE})
-             LIMIT 200`
-          )
-          .bind(...sellable.params, term, term, term)
-          .all()
-          .then((res) => res?.results || [])
-          .catch(() => [])
+      ? (async () => {
+          try {
+            const rawPrefix = trimmed;
+            const upperPrefix = trimmed.toUpperCase();
+            const rawUpperBound = buildAsciiPrefixUpperBound(rawPrefix);
+            const upperBound = buildAsciiPrefixUpperBound(upperPrefix);
+            if (rawUpperBound && upperBound) {
+              const branches = [
+                'SELECT product_id FROM product_variants WHERE +status = \'active\' AND sku >= ? AND sku < ?',
+                'SELECT product_id FROM product_variants WHERE +status = \'active\' AND variant_code >= ? AND variant_code < ?',
+                'SELECT product_id FROM product_variants WHERE +status = \'active\' AND supplier_sku >= ? AND supplier_sku < ?',
+              ];
+              const params = [
+                rawPrefix,
+                rawUpperBound,
+                rawPrefix,
+                rawUpperBound,
+                rawPrefix,
+                rawUpperBound,
+              ];
+              if (upperPrefix !== rawPrefix) {
+                branches.push(
+                  'SELECT product_id FROM product_variants WHERE +status = \'active\' AND sku >= ? AND sku < ?',
+                  'SELECT product_id FROM product_variants WHERE +status = \'active\' AND variant_code >= ? AND variant_code < ?',
+                  'SELECT product_id FROM product_variants WHERE +status = \'active\' AND supplier_sku >= ? AND supplier_sku < ?'
+                );
+                params.push(
+                  upperPrefix,
+                  upperBound,
+                  upperPrefix,
+                  upperBound,
+                  upperPrefix,
+                  upperBound
+                );
+              }
+              const prefixRes = await db
+                .prepare(
+                  `WITH matched AS MATERIALIZED (
+                     ${branches.join('\n                     UNION\n                     ')}
+                   )
+                   SELECT matched.product_id
+                   FROM matched
+                   ${projectionJoinSql}
+                   WHERE ${sellable.clause}
+                   LIMIT 200`
+                )
+                .bind(...params, ...sellable.params)
+                .all();
+              const prefixRows = prefixRes?.results || [];
+              if (prefixRows.length > 0 || !hasDigit) {
+                return prefixRows;
+              }
+            }
+            if (!hasDigit) {
+              return [];
+            }
+            const fallbackRes = await db
+              .prepare(
+                `WITH matched AS MATERIALIZED (
+                   SELECT DISTINCT product_id
+                   FROM product_variants
+                   WHERE status = 'active'
+                     AND (sku LIKE ? ${LIKE_ESCAPE_CLAUSE} OR variant_code LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_sku LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                   LIMIT 200
+                 )
+                 SELECT matched.product_id
+                 FROM matched
+                 ${projectionJoinSql}
+                 WHERE ${sellable.clause}
+                 LIMIT 200`
+              )
+              .bind(term, term, term, ...sellable.params)
+              .all();
+            return fallbackRes?.results || [];
+          } catch {
+            return [];
+          }
+        })()
       : Promise.resolve([]);
 
+    // 3. variant_upstream_codes：优先走 B-Tree 前缀范围索引（命中 idx_vuc_system_code_norm_active / idx_vuc_supplier_code_norm），
+    //    纯拼音输入未命中仅读 ~2 行；仅含数字且前缀无命中时再走 MATERIALIZED 包含兜底（杜绝先扫全表 pp）
     const upstreamPromise =
-      hasAlphaNum && normTerm
-        ? db
-            .prepare(
-              `SELECT DISTINCT vuc.product_id
-               FROM variant_upstream_codes vuc
-               JOIN products p ON p.id = vuc.product_id
-               JOIN product_projection pp ON pp.product_id = vuc.product_id
-               WHERE vuc.status = 'active'
-                 AND ${sellable.clause}
-                 AND (vuc.system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR vuc.supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
-               LIMIT 200`
-            )
-            .bind(...sellable.params, normTerm, normTerm)
-            .all()
-            .then((res) => res?.results || [])
-            .catch(() => [])
+      hasAlphaNum && normToken
+        ? (async () => {
+            try {
+              const upperBound = buildAsciiPrefixUpperBound(normToken);
+              if (upperBound) {
+                const prefixRes = await db
+                  .prepare(
+                    `WITH matched AS MATERIALIZED (
+                       SELECT product_id
+                       FROM variant_upstream_codes
+                       WHERE status = 'active'
+                         AND TRIM(system_code_norm) <> ''
+                         AND system_code_norm >= ? AND system_code_norm < ?
+                       UNION
+                       SELECT product_id
+                       FROM variant_upstream_codes
+                       WHERE status = 'active'
+                         AND supplier_code_norm IS NOT NULL AND supplier_code_norm <> ''
+                         AND supplier_code_norm >= ? AND supplier_code_norm < ?
+                     )
+                     SELECT matched.product_id
+                     FROM matched
+                     ${projectionJoinSql}
+                     WHERE ${sellable.clause}
+                     LIMIT 200`
+                  )
+                  .bind(normToken, upperBound, normToken, upperBound, ...sellable.params)
+                  .all();
+                const prefixRows = prefixRes?.results || [];
+                if (prefixRows.length > 0 || !hasDigit) {
+                  return prefixRows;
+                }
+              }
+              if (!hasDigit || !normTerm) {
+                return [];
+              }
+              const fallbackRes = await db
+                .prepare(
+                  `WITH matched AS MATERIALIZED (
+                     SELECT DISTINCT product_id
+                     FROM variant_upstream_codes
+                     WHERE status = 'active'
+                       AND (system_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE} OR supplier_code_norm LIKE ? ${LIKE_ESCAPE_CLAUSE})
+                     LIMIT 200
+                   )
+                   SELECT matched.product_id
+                   FROM matched
+                   ${projectionJoinSql}
+                   WHERE ${sellable.clause}
+                   LIMIT 200`
+                )
+                .bind(normTerm, normTerm, ...sellable.params)
+                .all();
+              return fallbackRes?.results || [];
+            } catch {
+              return [];
+            }
+          })()
         : Promise.resolve([]);
 
     const [ftsRows, variantRows, upstreamRows] = await Promise.all([

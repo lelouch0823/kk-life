@@ -152,6 +152,11 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 3. **D1 批处理与参数硬上限**：单次 `env.DB.batch()` ≤ 100 语句；单条 SQL 绑定参数 ≤ 100（含 N 个固定参数的 `IN` 块上限 `<= 100 - N`，推荐 ≤ 90 且逐块独立查询）；`executeBatchChunks`（`functions/lib/db/batch.js`）**跨块不原子**，聚合写与单条库存变更严禁跨块拆解。
 4. **原子并发守卫**：乐观锁与容量校验必须下沉 SQL `WHERE` 或 `INSERT ... SELECT ... WHERE`，并紧跟 `SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$')`（或 `buildPreviousWriteAssertionStatement`）断言回滚（`malformed json` 统一映射为 409）。
 5. **SQL 安全与默认软删除过滤**：全量参数化查询禁拼 SQL；动态 `UPDATE` 须在 Repository 维护显式 `ALLOWED_UPDATE_COLUMNS` 白名单；`files`/`folders` 读查询默认过滤 `is_deleted = 0`，普通订单读与统计默认过滤 `archived_at IS NULL`。
+6. **D1 免费额度（5M 行/天共享）红线——严禁在免费模式下写读放大代码**：
+   - **禁止高频子资源触发重型快照冷建**：`/file/:id` 等单页并发几十次的子资源端点严禁触发全库目录/图集快照冷建，只允许传 `{ allowBuild: false }` 仅读热缓存，未命中直接走单点索引查（几行读取），杜绝因 Workers 禁跨请求 Promise + KV 异步写导致的 20~50× 并发冷建雪崩。
+   - **禁止快照构建夹带万行级大表扫表**：版本化 KV 快照构建 SQL 单次总扫描行数须严控在最小必需范围，严禁为了省 2~5 行的单点索引查（如 `FileDeliveryService` Tier 2 变体图查）而在快照里追加全表 `product_variants` / `variant_images` `UNION`（单次 2.2 万+ 行）；关联表可走主键覆盖扫描后在内存过滤，严禁冗余多表 `JOIN` 放大行数。
+   - **代际化 KV 快照长 TTL + 禁止残缺毒化**：绑定 `CACHE_SCOPES` 代际号的只读快照，写变更已即时切 Key 零陈旧窗，KV TTL 应设为 `>= 3600s`（避免 10 分钟频繁自然过期）；快照构建子查询仅允许对明确 `no such table` 降级空数组，其他 D1 异常（如 `code: 7500`/超时）必须向上抛出，严禁把空分类/空关联写入 KV。
+   - **防止 SQLite 驱动表反转与纯拼音误扫全表**：涉及 `*_fts`、`variant_upstream_codes`、`product_variants` 增量召回时，必须使用 `CROSS JOIN` 显式锁定高选择性过滤集（`products_fts` 或 `WITH matched AS MATERIALIZED (...)`）为外层驱动表，绝不可让 SQLite 先扫全表 `product_projection`；规范化大写编码列前缀检索优先使用 B-Tree 范围 `>= prefix AND < upperBound`（而非在默认大小写不敏感下失效 BINARY 索引的 `LIKE 'prefix%'`），纯拼音/无数字词禁止触发前导 `%` `LIKE` 全表扫描。详细反模式对照见 `.trellis/spec/backend/database-guidelines.md`。
 
 ### 4.4 库存、订单、幂等、Outbox 与 R2 CAS
 

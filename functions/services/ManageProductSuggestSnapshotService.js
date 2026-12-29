@@ -28,11 +28,15 @@ import {
 import { normalizeLookupToken } from '../../shared/utils/upstream-code-normalizer.js';
 
 const SNAPSHOT_KEY_PREFIX = 'manage:products:suggest:snapshot:v1:g:';
-const SNAPSHOT_KV_TTL_SECONDS = 600;
-const SNAPSHOT_MEMORY_TTL_MS = 15_000;
+const SNAPSHOT_KV_TTL_SECONDS = 3600;
+const SNAPSHOT_MEMORY_TTL_MS = 30_000;
 const SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024;
 const SNAPSHOT_PRODUCT_LIMIT = 6000;
 const SNAPSHOT_UPSTREAM_CODE_LIMIT = 15000;
+
+function isMissingTableError(error) {
+  return /no such table/i.test(String(error?.message || error || ''));
+}
 
 const snapshotCache = createVersionedKvCache({
   keyPrefix: SNAPSHOT_KEY_PREFIX,
@@ -502,7 +506,10 @@ export class ManageProductSuggestSnapshotService {
            LIMIT ${SNAPSHOT_UPSTREAM_CODE_LIMIT + 1}`
         )
         .all()
-        .catch(() => ({ results: [] })),
+        .catch((err) => {
+          if (isMissingTableError(err)) return { results: [] };
+          throw err;
+        }),
     ]);
 
     const productRows = productsRes?.results || [];
