@@ -72,7 +72,7 @@
 
 - [x] 子任务 1 完成并通过代码与门禁（全量单测仅 2 个纯净 HEAD 基线环境失败，非本任务引入）：`pnpm lint`、`pnpm typecheck:frontend`、`npx tsc --noEmit -p tsconfig.backend.json`、`pnpm test:unit:run`、`pnpm qa:all`、`pnpm build`
 - [x] 子任务 2 完成并通过全量单测（除上述 2 个基线环境失败外零新增失败）、静态门禁、类型检查与构建
-- [ ] 子任务 3 完成并全部通过自身测试套件（含 Webhook 验签、三路分诊、高危目录写保护、TDD 先红后绿校验、超重试熔断、双卡点门控）与主仓门禁
+- [x] 子任务 3 完成并通过自身测试套件（52 用例，含 Webhook 验签/限长/幂等、三路分诊、高危目录与符号链接写保护、临时 git 仓真实 worktree TDD 先红后绿、假红灯拒绝、超重试熔断清理、双卡点门控、PR 永不合并）与主仓门禁（全量单测除 2 个纯净 HEAD 基线环境失败外零新增失败）
 
 ## Out of Scope
 

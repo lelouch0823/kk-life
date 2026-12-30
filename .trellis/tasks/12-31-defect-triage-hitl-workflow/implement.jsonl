@@ -1,1 +1,3 @@
-{"_example": "Fill with {\"file\": \"<path>\", \"reason\": \"<why>\"}. Put spec/research files only — no code paths. Run `python3 .trellis/scripts/get_context.py --mode packages` to list available specs. Delete this line once real entries are added."}
+{"file": "AGENTS.md", "reason": "工程红线、目录边界、语言边界与权威门禁命令"}
+{"file": ".trellis/workflow.md", "reason": "Trellis 子任务 Phase 2/3 执行与提交流程"}
+{"file": ".github/workflows/ci-test.yml", "reason": "CI Node/pnpm/action 版本基线与 OPA SHA256 固定版本对齐"}

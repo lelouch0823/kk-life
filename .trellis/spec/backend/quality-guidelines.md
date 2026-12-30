@@ -28,6 +28,7 @@ This document captures concrete, regression-tested backend engineering contracts
 8. Owner Hierarchy, Buyer Role, And Scoped Custom Direct Permissions
 9. Preorder Dual-Stage Triage And Visual Fail-Closed Contract
 10. Overseas Buyer Procurement Advice Card And Provenance Contract
+11. Independent Repo Tooling And HITL Sandboxed TDD Contract
 
 ---
 
@@ -886,4 +887,84 @@ try {
 } finally {
   clearTimeout(timer);
 }
+```
+
+---
+
+## Scenario: Independent Repo Tooling And HITL Sandboxed TDD Contract
+
+### 1. Scope / Trigger
+
+- Trigger: Adding or modifying repository automation toolchains under `tools/` (specifically `tools/defect-triage/` + `.github/workflows/defect-triage-hitl.yml`), webhook ingest, AI triage, local approval gates, or `git worktree` TDD sandboxes.
+- Applies to: Any workflow where an AI proposes code changes inside a local sandbox and pushes branches or opens pull requests.
+
+### 2. Signatures
+
+- State store: `new StateStore({ stateDir })` (`tools/defect-triage/state-store.mjs`) with atomic tmp+rename JSON writes, `isDuplicate(key, nowMs)` (TTL + max entries), `upsertFeaturePoolItem(item)` (keyed by `id`/`ticketId`), `saveCard/getCard`, `saveApproval/getApproval`, `hashObjectSha256(obj)`.
+- Protected paths: `isProtectedPath(relPath)`, `isTestFilePath(relPath)`, `validateSandboxFileWrites(files, { phase: 'test' | 'fix' })`, `assertPathInsideWorktree(worktreeRoot, relPath)` (`protected-paths.mjs`).
+- HITL gates: `GATE1_LABEL = 'hitl:approved-fix'`, `verifyGate1Approval({ ticketId, rootCauseCard, labels, labelActor, labelAppliedAt, stateStore })`, `recordLocalApproval(...)`, `assertRemotePrGate({ allowRemotePr, env, branchName, baseBranch })` (`hitl-gates.mjs`).
+- Sandbox: `runDefectSandboxFix(options)`, `createSandboxWorktree`, `cleanupSandboxWorktree`, `inspectWorktreeChanges` (`sandbox.mjs`); `runCommand(cmd, argsArray, opts)` using `spawn(..., { shell: false })`.
+
+### 3. Contracts
+
+- **Zero main-runtime coupling & zero new dependencies**: `tools/` uses only Node built-ins; `functions/` and `src/` never import `tools/`; root `package.json` / `pnpm-lock.yaml` stay untouched. Tool tests live in `test/__tests__/` so `pnpm test:unit:run` and `pnpm lint` execute them automatically. For `eslint.config.js` Node globals coverage include `tools/**/*.mjs` — do not add redundant `/* global ... */` header comments on `.mjs` files (causes `no-redeclare`).
+- **Canonical hash roundtrip stability**: `hashObjectSha256` (`stableStringify`) must match `JSON.parse(JSON.stringify(obj))` semantics (skip `undefined` object properties), otherwise an object with optional `undefined` fields hashed in memory fails its own `rootCauseHash` integrity check after `StateStore.saveCard` → `getCard` JSON roundtrip.
+- **Webhook fail-closed**: `createDefectWebhookServer` throws when `secret` is missing; HMAC-SHA256 hex verified via `crypto.timingSafeEqual` on raw request bytes **before** `JSON.parse`; `Content-Length` and streaming byte caps both reject with `413` without double-sending headers; dedup persisted via `stateStore.isDuplicate` so duplicate deliveries never re-invoke `onTicket`. Feishu `url_verification` challenge echoed only after valid signature.
+- **Three-way triage grounding**: `usage_inquiry` cites only real `.md` paths verified in repo/index; `feature_request` upserts into feature pool idempotently by `ticketId`; `suspected_bug` persists a root cause card with `rootCauseHash` and stops at `awaiting_gate1_approval` (never auto-fixes). LLM triage timeout/parse failure falls back to deterministic heuristic without throwing.
+- **Gate 1 (Root Cause Gate)**:
+  - Evaluated before any git command, worktree creation or AI generator callback runs.
+  - Requires matching `rootCauseHash` integrity + local approval bound to exact `rootCauseHash` (stale approval invalid after card regeneration/edit), OR GitHub label `hitl:approved-fix` with non-bot `labelActor` and valid `labelAppliedAt >= card.createdAt`.
+  - On GitHub Actions (stateless runners), card is persisted in an Issue comment HTML marker and restored via `github-context` after verifying hash integrity; approval actor/timestamp comes from GitHub **timeline `labeled` audit** (and rejects if later `unlabeled`), never from workflow trigger self-report.
+- **Sandbox isolation & anti-cheat**:
+  - Worktrees live outside main repo (`os.tmpdir()` default via `mkdtempSync`); `git reset --hard` / `git clean` / `cleanup` helpers guard with both lexical and `realpath` containment so symlink paths into main repo are refused.
+  - Red phase writes test files only; `runTests` on unfixed code MUST return non-zero exit (passing red test = fake reproduction, counted as failed attempt and never reaching fix generator).
+  - Fix phase forbids modifying test files, protected dirs/files (`policy/**`, `migrations/**`, `.github/**`, `package.json`, lockfiles, `wrangler.toml`, `.env*`, `scripts/qa/**`, config files) and symlink escapes.
+  - Real `git status` audit between patch and test run rejects protected-path changes (including renames), any tracked file deletion, and injected `.skip`/`.only` in both tracked diff and untracked files. Between fix attempts, restore clean baseline and rewrite the fixed red test files from memory so tests cannot drift across retries.
+- **Circuit breaker & Gate 2**:
+  - Retry cap `maxRetries` clamped `1..5` (default `3`). On exhaustion: remove worktree directory and delete local `fix/ai-defect-*` branch, save diagnostic report with verified `worktreeCleaned: true`, notify human (`notifyHuman`), never push/PR.
+  - On green: commit sandbox branch locally (`git -c user.name=... commit`), export patch + PR body.
+  - Remote push/PR disabled by default (`REMOTE_PR_DISABLED_BY_DEFAULT` → local `.patch` + `.body.md` exported and local branch cleaned). Requires BOTH `allowRemotePr === true` AND `DEFECT_TRIAGE_ENABLE_REMOTE_PR === '1'`, branch matching `^fix/ai-defect-[a-zA-Z0-9-]+$`, then push without `--force` and create PR via `POST /repos/{owner}/{repo}/pulls`. **Never** call `gh pr merge`, `/merge` (including URL-encoded variants), or auto-merge APIs.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected outcome |
+|---|---|
+| Gate 1 called without approval / mismatched hash / bot actor / label before card | `{ outcome: 'blocked_gate1' }`, zero commands, zero worktrees, zero generator calls; CLI exit code `2` |
+| Reproduction test passes on unfixed code (`exit 0`) | Red assertion failure recorded, fix generator never invoked in that round, fuses after `maxRetries` |
+| Fix generator writes test file or `migrations/` | Blocked by phase validation; subsequent attempt resets worktree and rewrites original red tests |
+| Patch deletes tracked file or adds `.skip` | Rejected by `inspectWorktreeChanges`, counted as failed attempt, never exported as success |
+| `allowRemotePr: true` without `DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1'` | No push/PR; local patch output |
+| All green with double opt-in + injected push/PR callbacks | `outcome: 'pr_created'`, `autoMerged: false`, ticket status `awaiting_human_pr_merge` |
+
+### 5. Good/Base/Bad Cases
+
+- Good: temp fixture repo with buggy `sum(a,b)=a-b` → isolated worktree repro test fails red (`node --test` exit 1) → minimal `calc.mjs` patch turns green → local patch contains both test and source changes, worktree removed, local branch deleted, main repo still on `main` with `git status` clean.
+- Base: Webhook receives same `x-github-delivery` twice → second returns `{ ok: true, duplicate: true }` without calling `onTicket` again.
+- Bad: approving with `labelActor = 'github-actions[bot]'`, running `git worktree add` inside repo subfolder, using `exec('git ... ' + userInput)` with shell strings, or merging PR via `gh pr merge`.
+
+### 6. Tests Required
+
+- Run all tests in temporary `os.tmpdir()` directories/micro git repositories (`git init` + fixture commit) — never run `runDefectSandboxFix` against the developer's real working repo in tests.
+- Cover: HMAC fail-closed + body limits + idempotency + adapters; triage 3 lanes + fake path filtering + AI fallback; card save→load JSON roundtrip approval integrity; symlink escape guards; real `git worktree` red-green pass; fake-red rejection; protected/test-mutation blocking; retry circuit-breaker cleanup (no leftover worktree or local branch); Gate 2 double opt-in and PR-only output; workflow YAML parsed by `js-yaml` plus `bash -n` on every `run` script.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```js
+// Hash mismatch after JSON roundtrip due to undefined fields; shell string execution; trusting trigger actor:
+const h = hashWithUndefinedProps(card); // produces {"a":undefined} text
+exec('git worktree add ' + worktreePath);
+// Auto merge on CI green:
+exec('gh pr merge --auto');
+```
+
+#### Correct
+
+```js
+// Skip undefined object props to match JSON.stringify roundtrip; argument-array spawn with shell:false:
+const clean = Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined));
+spawn('git', ['worktree', 'add', '-b', branchName, worktreePath, baseRef], { cwd: repoRoot, shell: false });
+// Gate 2 creates pull request via POST /repos/{repo}/pulls only and never merges:
+await createGithubPullRequestViaApi({ repoFullName, baseBranch, branchName, title, body, token });
 ```
