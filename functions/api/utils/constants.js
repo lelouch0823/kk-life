@@ -34,11 +34,11 @@ export const DEFAULT_PAGE_LIMIT = 20;
 export const LARGE_PAGE_LIMIT = 50;
 
 // 缓存 TTL（秒）— 语义化分层
-export const CACHE_TTL_REALTIME = 15;    // 高频变化数据（通知、回收站）
-export const CACHE_TTL_SHORT = 20;       // 中频变化数据（仪表盘、采购单）
-export const CACHE_TTL_MEDIUM = 30;      // 低频变化数据（列表、分类、开关）
-export const CACHE_TTL_LONG = 60;        // 统计数据
-export const CACHE_TTL_STATIC = 120;     // 低频统计数据（设置、上传趋势）
+export const CACHE_TTL_REALTIME = 15; // 高频变化数据（通知、回收站）
+export const CACHE_TTL_SHORT = 20; // 中频变化数据（仪表盘、采购单）
+export const CACHE_TTL_MEDIUM = 30; // 低频变化数据（列表、分类、开关）
+export const CACHE_TTL_LONG = 60; // 统计数据
+export const CACHE_TTL_STATIC = 120; // 低频统计数据（设置、上传趋势）
 
 // JWT/Cookie 过期时间（7 天）
 export const JWT_EXPIRY_SECONDS = 7 * SECONDS_PER_DAY;
@@ -109,7 +109,26 @@ export function normalizeOrderStatusFilter(status) {
   return ORDER_FILTER_STATUSES.includes(canonical) ? canonical : null;
 }
 
+export const ORDER_STATUS_GROUP_FILTERS = Object.freeze({
+  in_progress: Object.freeze(['confirmed', 'production', 'shipping']),
+  completed: Object.freeze(['fulfilled', 'delivered']),
+});
+
+export function normalizeOrderStatusFilterToken(status) {
+  const raw = String(status || '')
+    .trim()
+    .toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(ORDER_STATUS_GROUP_FILTERS, raw)) return raw;
+  return normalizeOrderStatusFilter(status);
+}
+
 export function expandOrderStatusFilter(status) {
+  const raw = String(status || '')
+    .trim()
+    .toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(ORDER_STATUS_GROUP_FILTERS, raw)) {
+    return [...ORDER_STATUS_GROUP_FILTERS[raw]];
+  }
   const normalized = normalizeOrderStatusFilter(status);
   if (!normalized) return [];
   const aliases = Object.entries(ORDER_STATUS_ALIASES)

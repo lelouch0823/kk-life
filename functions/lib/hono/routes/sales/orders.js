@@ -6,7 +6,7 @@ import {
   UpdateSalesOrderSchema,
 } from '../../schemas/sales.js';
 import { MSG } from '../../../../_shared/utils.js';
-import { normalizeOrderStatusFilter } from '../../../../api/utils/constants.js';
+import { normalizeOrderStatusFilterToken } from '../../../../api/utils/constants.js';
 import { OrderRepository } from '../../../../repositories/OrderRepository.js';
 import { parsePagination, requireEntity } from '../../_shared/route-helpers.js';
 import { NotFoundError } from '../../errors.js';
@@ -101,7 +101,7 @@ app.get('/', withCache(20), async (c) => {
 
   const orderRepo = new OrderRepository(env.DB);
   const result = await orderRepo.listBySalesperson(salesperson.id, {
-    status: normalizeOrderStatusFilter(status),
+    status: normalizeOrderStatusFilterToken(status),
     search: search.trim(),
     page,
     limit,

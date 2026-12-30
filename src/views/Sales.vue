@@ -242,16 +242,7 @@
 </template>
 
 <script setup>
-import {
-  ref,
-  reactive,
-  nextTick,
-  onMounted,
-  onUnmounted,
-  computed,
-  provide,
-  watch,
-} from 'vue';
+import { ref, reactive, nextTick, onMounted, onUnmounted, computed, provide, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
@@ -259,6 +250,7 @@ import { useTheme } from '@/composables/useTheme';
 import { useModalStack } from '@/composables/useModalStack';
 import { usePushNotification } from '@/composables/usePushNotification';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
+import { useSalesOrderPulse } from '@/composables/sales/useSalesOrderPulse';
 import { useSalesOrderStateMachine } from '@/composables/sales/useSalesOrderStateMachine';
 import { useNotifications } from '@/composables/useNotifications';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
@@ -326,20 +318,11 @@ const {
   setSalespersonScope: setBagScope,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
-const {
-  bagCatching,
-  bagCatchPulse,
-  resolveDisplayBagQty,
-  flushFlights,
-} = useSalesFlyToBag();
+const { bagCatching, bagCatchPulse, resolveDisplayBagQty, flushFlights } = useSalesFlyToBag();
 const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
-const {
-  totalCount: favoriteTotalCount,
-  setSalespersonScope: setFavoritesScope,
-} = useSalesFavorites();
-const {
-  setSalespersonScope: setCatalogCacheScope,
-} = useSalesCatalogCache();
+const { totalCount: favoriteTotalCount, setSalespersonScope: setFavoritesScope } =
+  useSalesFavorites();
+const { setSalespersonScope: setCatalogCacheScope } = useSalesCatalogCache();
 
 // 销售端自有订单列表状态（完全与管理端 useOrders 解耦）
 const orders = ref([]);
@@ -446,11 +429,7 @@ const syncMetaThemeColor = () => {
 };
 
 watch(shellBottomSpace, syncDocumentEditorialAttributes, { immediate: true });
-watch(
-  () => isDark?.value,
-  syncMetaThemeColor,
-  { immediate: true }
-);
+watch(() => isDark?.value, syncMetaThemeColor, { immediate: true });
 
 const pageTitle = computed(() => {
   if (isCatalogPage.value) return t('sales.nav.catalog', '选品');
@@ -519,16 +498,15 @@ const bottomNavItems = computed(() => [
 let pendingBadgeRequestId = 0;
 let ordersRequestSeq = 0;
 
+const { pulseData: orderPulseData, refresh: refreshOrderPulse } = useSalesOrderPulse();
+
 const refreshPendingBadgeFromStats = async () => {
   const reqId = ++pendingBadgeRequestId;
   try {
-    const res = await salesApi.stats();
+    const res = await refreshOrderPulse({ force: true });
     if (reqId !== pendingBadgeRequestId) return;
-    if (res?.ok && res.data && typeof res.data === 'object') {
-      const pending = Number(res.data.pendingOrders ?? res.data.pending);
-      if (Number.isFinite(pending) && pending >= 0) {
-        baselinePendingCount.value = pending;
-      }
+    if (res?.ok && orderPulseData.value) {
+      baselinePendingCount.value = Number(orderPulseData.value.pendingOrders || 0);
     }
   } catch {
     // 辅助徽标静默降级
@@ -588,10 +566,7 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
         ordersPagination.page = Number(res.pagination.page || page);
         ordersPagination.limit = Number(res.pagination.limit || SALES_ORDER_PAGE_SIZE);
         ordersPagination.total = Number(res.pagination.total || orders.value.length);
-        ordersPagination.totalPages = Math.max(
-          1,
-          Number(res.pagination.totalPages || 1)
-        );
+        ordersPagination.totalPages = Math.max(1, Number(res.pagination.totalPages || 1));
         ordersListTruncated.value = Boolean(res.pagination.truncated);
       } else {
         ordersPagination.page = Number(page || 1);
@@ -626,10 +601,7 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
   },
   loadDetail: async ({ id } = {}, ctx = {}) => {
     if (!id) return { ok: false, data: null, error: t('common.loadFailed') };
-    const res = await salesApi.detail(
-      String(id),
-      ctx?.signal ? { signal: ctx.signal } : undefined
-    );
+    const res = await salesApi.detail(String(id), ctx?.signal ? { signal: ctx.signal } : undefined);
     if (res.aborted) {
       return { ok: false, data: null, error: null, aborted: true };
     }
@@ -685,9 +657,7 @@ const salesStores = computed(() => {
 const activeSalesStore = computed(() => {
   if (!activeSalesStoreId.value) return salesStores.value[0] || null;
   return (
-    salesStores.value.find((s) => s.id === activeSalesStoreId.value) ||
-    salesStores.value[0] ||
-    null
+    salesStores.value.find((s) => s.id === activeSalesStoreId.value) || salesStores.value[0] || null
   );
 });
 
@@ -729,9 +699,7 @@ const notificationLayerId = generateModalId();
 let notificationLayerHandle = null;
 let lastNotificationTrigger = null;
 
-const notificationPopoverZIndex = computed(
-  () => notificationLayerHandle?.zIndex?.value ?? 200
-);
+const notificationPopoverZIndex = computed(() => notificationLayerHandle?.zIndex?.value ?? 200);
 
 const restoreNotificationFocus = () => {
   const trigger = lastNotificationTrigger;

@@ -143,7 +143,9 @@
         </div>
       </div>
 
-      <div class="flex items-center justify-end border-t border-(--border-subtle) bg-(--bg-muted)/35 px-3 py-1">
+      <div
+        class="flex items-center justify-end border-t border-(--border-subtle) bg-(--bg-muted)/35 px-3 py-1"
+      >
         <AppButton
           variant="ghost"
           size="sm"
@@ -281,7 +283,8 @@ import {
   onDeactivated,
   onBeforeUnmount,
 } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
+import { normalizeSalesOrderStatusQuery } from '@/utils/sales-order-status-query';
 import { navigateSalesWithMotion } from '@/composables/sales/useSalesTransition';
 import { useSalesScrollChrome } from '@/composables/sales/useSalesScrollChrome';
 import { vScrollFadeX } from '@/composables/sales/useHorizontalScrollFade';
@@ -303,6 +306,7 @@ import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.
 defineOptions({ name: 'SalesListView' });
 
 const router = useRouter();
+const route = useRoute();
 const { t } = useI18n();
 const salesApi = useSalesOrderApi();
 const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 12 });
@@ -311,11 +315,7 @@ const {
   lastAddedPulse: bagPulse,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
-const {
-  bagCatching,
-  bagCatchPulse,
-  resolveDisplayBagQty,
-} = useSalesFlyToBag();
+const { bagCatching, bagCatchPulse, resolveDisplayBagQty } = useSalesFlyToBag();
 const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
 
 const salesContext = inject('salesContext', {});
@@ -375,8 +375,7 @@ const summaryMetrics = computed(() => {
     (item) => String(item?.status || '').toLowerCase() === 'pending'
   ).length;
   const authoritativePending =
-    typeof statsSnapshot.value.pendingOrders === 'number' &&
-    statsSnapshot.value.pendingOrders >= 0
+    typeof statsSnapshot.value.pendingOrders === 'number' && statsSnapshot.value.pendingOrders >= 0
       ? statsSnapshot.value.pendingOrders
       : contextPendingOrderCount &&
           typeof contextPendingOrderCount.value === 'number' &&
@@ -403,6 +402,7 @@ const statusTabs = computed(() => [
   { value: 'confirmed', label: t('order.statuses.confirmed', '已确认') },
   { value: 'production', label: t('order.statuses.production', '备货中') },
   { value: 'shipping', label: t('order.statuses.shipping', '在途') },
+  { value: 'in_progress', label: t('sales.orders.statusInProgress', '跟进中') },
   { value: 'arrived', label: t('order.statuses.arrived', '已到货') },
   { value: 'fulfilled', label: t('order.statuses.fulfilled', '已完成') },
   { value: 'rejected', label: t('order.statuses.rejected', '已驳回') },
@@ -524,8 +524,28 @@ const handleSearch = async () => {
   syncInfiniteScrollBounds();
 };
 
+const syncStatusToRouteQuery = (statusVal) => {
+  if (typeof router?.replace !== 'function') return;
+  const currentRaw = Array.isArray(route?.query?.status)
+    ? String(route.query.status[0] || '')
+    : String(route?.query?.status || '');
+  const nextRaw = String(statusVal || '');
+  if (currentRaw === nextRaw) return;
+  try {
+    const nextQuery = { ...(route?.query || {}) };
+    if (nextRaw) nextQuery.status = nextRaw;
+    else delete nextQuery.status;
+    Promise.resolve(
+      router.replace({ path: route?.path || '/sales/orders', query: nextQuery })
+    ).catch(() => {});
+  } catch {
+    // 忽略测试中 mock router 或导航守卫拒绝
+  }
+};
+
 const handleStatusSelect = async (statusVal) => {
   orderStatusFilter.value = statusVal;
+  syncStatusToRouteQuery(statusVal);
   if (statusVal) {
     await loadOrders(1, false, searchQuery.value.trim(), statusVal);
   } else {
@@ -537,9 +557,48 @@ const handleStatusSelect = async (statusVal) => {
 const handleClearFilters = async () => {
   searchQuery.value = '';
   orderStatusFilter.value = '';
+  syncStatusToRouteQuery('');
   await loadOrders(1, false, '');
   syncInfiniteScrollBounds();
 };
+
+// URL ?status= 预选（支持 pending/arrived 单状态与 in_progress/completed 分组别名，Keep-Alive 安全）
+let isListActive = true;
+let pendingRouteStatusReload = false;
+
+const applyStatusQueryFromRoute = async ({ force = false } = {}) => {
+  const rawQuery = Array.isArray(route?.query?.status)
+    ? route.query.status[0]
+    : route?.query?.status;
+  if (!rawQuery) return false;
+  const mapped = normalizeSalesOrderStatusQuery(rawQuery);
+
+  if (!isListActive) {
+    if (orderStatusFilter.value !== mapped || force) {
+      orderStatusFilter.value = mapped;
+      pendingRouteStatusReload = true;
+    }
+    return false;
+  }
+
+  const changed = orderStatusFilter.value !== mapped;
+  if (!changed && !force) return false;
+  orderStatusFilter.value = mapped;
+  await loadOrders(1, false, searchQuery.value.trim(), mapped);
+  syncInfiniteScrollBounds();
+  return true;
+};
+
+watch(
+  () => route?.query?.status,
+  (next, prev) => {
+    if (next === prev) return;
+    const mapped = normalizeSalesOrderStatusQuery(next);
+    // 自身 handleStatusSelect 同步 URL 时 filter 已等于目标值，不重复触发请求
+    if (next && mapped === orderStatusFilter.value && isListActive) return;
+    void applyStatusQueryFromRoute({ force: true });
+  }
+);
 
 // Keep-Alive 首次挂载伴随 onActivated 时跳过重复 fetchStatsSummary，仅在切走再切回后刷新
 let wasDeactivated = false;
@@ -560,11 +619,14 @@ const cancelKeepAliveRestoreRaf = () => {
 };
 
 onMounted(() => {
+  isListActive = true;
   infiniteScroll.setCanLoadMore(Boolean(pagination && pagination.page < pagination.totalPages));
+  void applyStatusQueryFromRoute({ force: false });
   void fetchStatsSummary();
 });
 
 onDeactivated(() => {
+  isListActive = false;
   wasDeactivated = true;
   abortStatsRequest();
   cancelKeepAliveRestoreRaf();
@@ -572,9 +634,17 @@ onDeactivated(() => {
 });
 
 onActivated(() => {
+  const reactivated = wasDeactivated;
+  isListActive = true;
   if (wasDeactivated) {
     wasDeactivated = false;
     void fetchStatsSummary();
+  }
+  if (pendingRouteStatusReload) {
+    pendingRouteStatusReload = false;
+    void applyStatusQueryFromRoute({ force: true });
+  } else if (reactivated) {
+    void applyStatusQueryFromRoute({ force: false });
   }
   if (keepAliveRestored.value) {
     if (typeof requestAnimationFrame === 'function') {

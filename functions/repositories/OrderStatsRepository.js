@@ -233,7 +233,7 @@ export class OrderStatsRepository {
          LIMIT 1`,
         [spId],
         'order.stats.salesOrderPulse.latestActionable'
-      ),
+      ).catch(() => null),
     ]);
 
     const statusCounts = {};
