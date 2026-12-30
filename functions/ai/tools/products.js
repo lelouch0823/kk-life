@@ -5,11 +5,7 @@
 import { z } from 'zod';
 import { buildVariantDisplayName } from '../../lib/utils/variant-meta.js';
 import { VisualSearchService } from '../../services/visual-search/VisualSearchService.js';
-import { resolveVisualSearchConfig } from '../../services/visual-search/config.js';
-import {
-  assertSafeExternalUrl,
-  buildSafeExternalFetchOptions,
-} from '../../lib/hono/_shared/url-security.js';
+import { loadVisualSearchImageBytes, resolveVisualSearchMaxBytes } from './_visual-image.js';
 import {
   LimitSchema,
   PageSchema,
@@ -25,15 +21,6 @@ import {
 } from './_shared.js';
 
 const ALLOWED_PRICE_TYPES = new Set(['retail', 'wholesale', 'vip']);
-
-async function cancelBodyQuietly(body) {
-  if (!body || typeof body.cancel !== 'function') return;
-  try {
-    await body.cancel();
-  } catch {
-    // 已锁定或已关闭的流取消失败可忽略，绝不掩盖原始业务返回
-  }
-}
 
 export const productsTools = [
   {
@@ -274,116 +261,17 @@ export const productsTools = [
       .passthrough(),
     async execute(args, ctx) {
       const env = ctx.env || ctx.c?.env || {};
-      const config = resolveVisualSearchConfig(env);
-      const parsedMaxBytes = Number(config?.maxImageBytes);
-      const maxBytes =
-        Number.isFinite(parsedMaxBytes) && parsedMaxBytes > 0
-          ? Math.min(Math.floor(parsedMaxBytes), 20 * 1024 * 1024)
-          : 4 * 1024 * 1024;
+      const maxBytes = resolveVisualSearchMaxBytes(env);
       const rawImageUrl = String(
         args.imageUrl || (Array.isArray(ctx.imageUrls) ? ctx.imageUrls[0] : '') || ''
       ).trim();
 
-      if (!rawImageUrl) {
-        return unavailable('当前消息未包含可用于以图搜图的图片，请提示用户上传商品图片。');
-      }
-
-      let imageBytes = null;
-      try {
-        if (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(rawImageUrl)) {
-          const commaIdx = rawImageUrl.indexOf(',');
-          const b64 = rawImageUrl.slice(commaIdx + 1).replace(/\s+/g, '');
-          // 粗略体积预检：base64 长度约为字节数的 4/3，超限直接拒绝防内存放大
-          if (b64.length > maxBytes * 2 || b64.length === 0) {
-            return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
-          }
-          const binary = atob(b64);
-          imageBytes = new Uint8Array(binary.length);
-          for (let i = 0; i < binary.length; i += 1) {
-            imageBytes[i] = binary.charCodeAt(i);
-          }
-        } else if (/^https:\/\//i.test(rawImageUrl)) {
-          assertSafeExternalUrl(rawImageUrl, { allowHttp: false });
-          const response = await fetch(
-            rawImageUrl,
-            buildSafeExternalFetchOptions({ timeoutMs: 8000, method: 'GET' })
-          );
-          if (!response.ok) {
-            await cancelBodyQuietly(response.body);
-            return unavailable(`图片拉取失败（HTTP ${response.status}），请重新上传图片。`);
-          }
-          const contentType = String(response.headers.get('content-type') || '')
-            .trim()
-            .toLowerCase();
-          if (!contentType.startsWith('image/')) {
-            await cancelBodyQuietly(response.body);
-            return unavailable('图片链接返回的内容不是有效图片，请上传 JPG/PNG/WebP 图片。');
-          }
-          const contentLength = Number(response.headers.get('content-length') || 0);
-          if (Number.isFinite(contentLength) && contentLength > maxBytes) {
-            await cancelBodyQuietly(response.body);
-            return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
-          }
-          if (response.body && typeof response.body.getReader === 'function') {
-            const reader = response.body.getReader();
-            const chunks = [];
-            let totalBytes = 0;
-            let completedNormally = false;
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) {
-                  completedNormally = true;
-                  break;
-                }
-                if (!value || value.byteLength === 0) continue;
-                totalBytes += value.byteLength;
-                // 无 Content-Length 的 chunked 响应边读边累计，超限立即中止并 cancel，绝不全量入内存
-                if (totalBytes > maxBytes) {
-                  return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
-                }
-                chunks.push(value);
-              }
-            } finally {
-              if (!completedNormally) {
-                try {
-                  await reader.cancel();
-                } catch {
-                  // 忽略流已关闭或取消异常
-                }
-              }
-              try {
-                reader.releaseLock?.();
-              } catch {
-                // 忽略 releaseLock 异常
-              }
-            }
-            if (totalBytes === 0) {
-              return unavailable('图片内容为空，请重新上传。');
-            }
-            imageBytes = new Uint8Array(totalBytes);
-            let writeOffset = 0;
-            for (const chunk of chunks) {
-              imageBytes.set(chunk, writeOffset);
-              writeOffset += chunk.byteLength;
-            }
-          } else {
-            // 极端无 ReadableStream getReader 环境兜底：仍做硬体积校验
-            const buf = await response.arrayBuffer();
-            if (buf.byteLength > maxBytes) {
-              return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
-            }
-            imageBytes = new Uint8Array(buf);
-          }
-        } else {
-          return unavailable('仅支持本轮上传的图片（data:image）或安全的 https 图片链接。');
-        }
-      } catch {
-        return unavailable('图片解析或下载失败，请重新上传 JPG/PNG/WebP 图片。');
-      }
-
-      if (!imageBytes || imageBytes.byteLength === 0) {
-        return unavailable('图片内容为空，请重新上传。');
+      const { imageBytes, message: imageErrorMessage } = await loadVisualSearchImageBytes(
+        rawImageUrl,
+        maxBytes
+      );
+      if (!imageBytes) {
+        return unavailable(imageErrorMessage || '图片解析失败，请重新上传。');
       }
 
       let service = getRepo(ctx, 'visualSearchService');

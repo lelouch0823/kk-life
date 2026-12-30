@@ -39,6 +39,8 @@ describe('sales top-level router middleware isolation', () => {
       ['GET', '/api/sales/favorites/summary'],
       ['GET', '/api/sales/orders'],
       ['GET', '/api/sales/stats'],
+      ['POST', '/api/sales/ai/chat'],
+      ['POST', '/api/sales/ai/stream'],
     ];
 
     for (const [method, path] of guardedRequests) {

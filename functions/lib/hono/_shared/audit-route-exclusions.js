@@ -81,20 +81,38 @@ export const ignoredAuditRoutes = [
     reason:
       'non-mutating visual image search query using POST to carry multipart image payload; rate-limited and quota-guarded',
   }),
+  defineAuditRouteExclusion({
+    file: 'functions/lib/hono/routes/sales/ai.js',
+    method: 'POST',
+    path: '/chat',
+    classification: 'non_mutating_post',
+    reason:
+      'non-mutating sales read-only AI chat endpoint restricted to the 6 salesperson-scoped read-only tools; write proposals are physically excluded',
+  }),
+  defineAuditRouteExclusion({
+    file: 'functions/lib/hono/routes/sales/ai.js',
+    method: 'POST',
+    path: '/stream',
+    classification: 'non_mutating_post',
+    reason:
+      'non-mutating sales read-only AI SSE endpoint restricted to the 6 salesperson-scoped read-only tools; write proposals are physically excluded',
+  }),
   // Pages 文件式写路由显式策略登记（禁止未评审新增 Pages 写端点游离在审计门禁之外）
   defineAuditRouteExclusion({
     file: 'functions/api/gallery/[token].js',
     method: 'POST',
     path: '/api/gallery/:token',
     classification: 'non_mutating_post',
-    reason: 'non-mutating public gallery password verification endpoint protected by LoginLockoutService',
+    reason:
+      'non-mutating public gallery password verification endpoint protected by LoginLockoutService',
   }),
   defineAuditRouteExclusion({
     file: 'functions/api/space/[token].js',
     method: 'POST',
     path: '/api/space/:token',
     classification: 'non_mutating_post',
-    reason: 'non-mutating public space password verification endpoint protected by LoginLockoutService',
+    reason:
+      'non-mutating public space password verification endpoint protected by LoginLockoutService',
   }),
   defineAuditRouteExclusion({
     file: 'functions/api/turnstile/verify.js',
@@ -108,21 +126,24 @@ export const ignoredAuditRoutes = [
     method: 'POST',
     path: '/api/cron/backup',
     classification: 'system_cron_runner',
-    reason: 'machine-to-machine scheduled backup runner authenticated via CRON_SECRET and guardCronRoute',
+    reason:
+      'machine-to-machine scheduled backup runner authenticated via CRON_SECRET and guardCronRoute',
   }),
   defineAuditRouteExclusion({
     file: 'functions/api/cron/outbox.js',
     method: 'POST',
     path: '/api/cron/outbox',
     classification: 'system_cron_runner',
-    reason: 'machine-to-machine scheduled outbox dispatch & maintenance runner guarded by guardCronRoute',
+    reason:
+      'machine-to-machine scheduled outbox dispatch & maintenance runner guarded by guardCronRoute',
   }),
   defineAuditRouteExclusion({
     file: 'functions/api/cron/reconcile.js',
     method: 'POST',
     path: '/api/cron/reconcile',
     classification: 'system_cron_runner',
-    reason: 'machine-to-machine scheduled 4D inventory reconciliation runner guarded by guardCronRoute',
+    reason:
+      'machine-to-machine scheduled 4D inventory reconciliation runner guarded by guardCronRoute',
   }),
   defineAuditRouteExclusion({
     file: 'functions/api/cron/reminders.js',
