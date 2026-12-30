@@ -14,6 +14,7 @@ import { inventoryTools } from './inventory.js';
 import { customersTools } from './customers.js';
 import { storesTools } from './stores.js';
 import { workspaceTools } from './workspace.js';
+import { proposeTools } from './propose.js';
 
 const ALL_DEFINITIONS = [
   ...statsTools,
@@ -23,6 +24,7 @@ const ALL_DEFINITIONS = [
   ...customersTools,
   ...storesTools,
   ...workspaceTools,
+  ...proposeTools,
 ];
 
 const DEFINITION_MAP = new Map();
@@ -120,15 +122,24 @@ export async function checkToolAccess(defOrName, user) {
     }
   }
 
+  let primaryOk = false;
   if (Array.isArray(def.anyOfPermissions) && def.anyOfPermissions.length > 0) {
     const checks = await Promise.all(
       def.anyOfPermissions.map((perm) => hasPermissionWithScope(user, perm, def.globalOnly))
     );
-    return checks.some(Boolean);
+    primaryOk = checks.some(Boolean);
+  } else {
+    if (!def.permission) return false;
+    primaryOk = await hasPermissionWithScope(user, def.permission, def.globalOnly);
   }
+  if (!primaryOk) return false;
 
-  if (!def.permission) return false;
-  return hasPermissionWithScope(user, def.permission, def.globalOnly);
+  if (Array.isArray(def.extraPermissions) && def.extraPermissions.length > 0) {
+    for (const extraPerm of def.extraPermissions) {
+      if (!(await hasPermissionWithScope(user, extraPerm, false))) return false;
+    }
+  }
+  return true;
 }
 
 /**

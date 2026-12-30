@@ -3,18 +3,32 @@
     <div class="flex items-start justify-between gap-3">
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="bg-primary/12 text-primary rounded-full px-2.5 py-1 text-xs font-medium"
-            >{{ t('ai.actionPreview.step2Chip', 'Step 2 · 确认预览') }}</span
-          >
+          <span class="bg-primary/12 text-primary rounded-full px-2.5 py-1 text-xs font-medium">{{
+            t('ai.actionPreview.step2Chip', 'Step 2 · 确认预览')
+          }}</span>
           <span
             class="rounded-full bg-(--bg-card) px-2.5 py-1 text-xs font-medium text-(--text-secondary)"
             >{{ entityLabel }}</span
           >
         </div>
         <p class="mt-3 text-sm font-semibold text-(--text-main)">{{ titleText }}</p>
-        <p class="mt-1 text-sm text-(--text-secondary)">{{ t('ai.actionPreview.confirmHint', '请确认以下信息后再创建。') }}</p>
+        <p class="mt-1 text-sm text-(--text-secondary)">{{ confirmHintText }}</p>
       </div>
-      <AppButton size="sm" class="shrink-0 !rounded-xl" :text="t('ai.actionPreview.confirmCreate', '确认创建')" @click="$emit('confirm')" />
+      <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
+        <AppButton
+          size="sm"
+          class="!rounded-xl"
+          :text="confirmButtonText"
+          @click="$emit('confirm')"
+        />
+        <AppButton
+          size="sm"
+          variant="white"
+          class="!rounded-xl"
+          :text="t('ai.actionPreview.cancelAction', '取消')"
+          @click="$emit('cancel')"
+        />
+      </div>
     </div>
 
     <div class="mt-4 space-y-4">
@@ -50,7 +64,9 @@
                 <p class="mt-1 text-sm leading-6 font-medium text-(--text-main)">{{ row.value }}</p>
               </div>
               <div v-if="row.meta" class="shrink-0 text-right">
-                <p class="text-xs text-(--text-secondary)">{{ t('ai.actionPreview.unitPrice', '单价') }}</p>
+                <p class="text-xs text-(--text-secondary)">
+                  {{ t('ai.actionPreview.unitPrice', '单价') }}
+                </p>
                 <p class="mt-1 text-sm font-medium text-(--text-main)">{{ row.meta }}</p>
               </div>
             </div>
@@ -69,7 +85,7 @@ import { formatSummaryValue } from '@/utils/event-display';
 
 const { t } = useI18n();
 
-defineEmits(['confirm']);
+defineEmits(['confirm', 'cancel']);
 
 const props = defineProps({
   action: {
@@ -78,8 +94,26 @@ const props = defineProps({
   },
 });
 
-const titleText = computed(() => props.action?.title || t('ai.actionPreview.createPreview', '创建预览'));
+const titleText = computed(
+  () => props.action?.title || t('ai.actionPreview.createPreview', '创建预览')
+);
 const entityType = computed(() => String(props.action?.entityType || '').trim());
+const isNonCreateAction = computed(
+  () =>
+    entityType.value.includes('transition') ||
+    entityType.value === 'customer_communication' ||
+    entityType.value === 'store_transfer'
+);
+const confirmHintText = computed(() =>
+  isNonCreateAction.value
+    ? t('ai.actionPreview.confirmExecuteHint', '请核对以下变更信息，确认后才会正式执行。')
+    : t('ai.actionPreview.confirmHint', '请确认以下信息后再创建。')
+);
+const confirmButtonText = computed(() =>
+  isNonCreateAction.value
+    ? t('ai.actionPreview.confirmExecute', '确认执行')
+    : t('ai.actionPreview.confirmCreate', '确认创建')
+);
 const summary = computed(() => props.action?.summary || {});
 const ENTITY_LABELS = computed(() => ({
   order: t('ai.actionPreview.entity.order', '订单'),
@@ -87,6 +121,10 @@ const ENTITY_LABELS = computed(() => ({
   product: t('ai.actionPreview.entity.product', '商品'),
   customer: t('ai.actionPreview.entity.customer', '客户'),
   salesperson: t('ai.actionPreview.entity.salesperson', '销售员'),
+  customer_communication: t('ai.actionPreview.entity.customerCommunication', '客户沟通记录'),
+  order_transition: t('ai.actionPreview.entity.orderTransition', '订单状态流转'),
+  purchase_order_transition: t('ai.actionPreview.entity.purchaseOrderTransition', '采购单状态流转'),
+  store_transfer: t('ai.actionPreview.entity.storeTransfer', '门店调拨单'),
 }));
 const entityLabel = computed(
   () => ENTITY_LABELS.value[entityType.value] || t('ai.actionPreview.entity.record', '记录')
@@ -104,7 +142,12 @@ function buildGridSection(title, entries) {
 }
 
 function resolvePurchaseItemLabel(item) {
-  return toText(item.variant_query || item.product_name || item.variant_name || t('ai.actionPreview.selectedProduct', '已选择商品'));
+  return toText(
+    item.variant_query ||
+      item.product_name ||
+      item.variant_name ||
+      t('ai.actionPreview.selectedProduct', '已选择商品')
+  );
 }
 
 function buildItemsSection(items = []) {
@@ -128,6 +171,57 @@ function buildItemsSection(items = []) {
 }
 
 const sections = computed(() => {
+  if (entityType.value === 'order_transition') {
+    return [
+      buildGridSection(t('ai.actionPreview.coreInfo', '核心信息'), [
+        [t('ai.actionPreview.orderNo', '订单号'), summary.value.orderNo],
+        [t('ai.actionPreview.currentStatus', '当前状态'), summary.value.currentStatus],
+        [t('ai.actionPreview.targetStatus', '目标状态'), summary.value.targetStatus],
+        [t('ai.actionPreview.remark', '备注'), summary.value.note],
+      ]),
+      buildGridSection(t('ai.actionPreview.specAndQty', '规格与数量'), [
+        [t('ai.actionPreview.inventoryImpact', '库存/预留影响'), summary.value.inventoryImpact],
+      ]),
+    ].filter(Boolean);
+  }
+
+  if (entityType.value === 'purchase_order_transition') {
+    return [
+      buildGridSection(t('ai.actionPreview.coreInfo', '核心信息'), [
+        [t('ai.actionPreview.poNo', '采购单号'), summary.value.poNo],
+        [t('ai.actionPreview.currentStatus', '当前状态'), summary.value.currentStatus],
+        [t('ai.actionPreview.targetStatus', '目标状态'), summary.value.targetStatus],
+        [t('ai.actionPreview.status', '状态'), summary.value.statusFlow],
+      ]),
+    ].filter(Boolean);
+  }
+
+  if (entityType.value === 'store_transfer') {
+    return [
+      buildGridSection(t('ai.actionPreview.coreInfo', '核心信息'), [
+        [t('ai.actionPreview.fromStore', '调出仓'), summary.value.fromStoreName],
+        [t('ai.actionPreview.toStore', '调入仓'), summary.value.toStoreName],
+        [
+          t('ai.actionPreview.variantSkuLabel', '变体/SKU'),
+          summary.value.variantSku || summary.value.variantLabel,
+        ],
+        [t('ai.actionPreview.quantity', '数量'), summary.value.quantity],
+        [t('ai.actionPreview.remark', '备注'), summary.value.note],
+      ]),
+    ].filter(Boolean);
+  }
+
+  if (entityType.value === 'customer_communication') {
+    return [
+      buildGridSection(t('ai.actionPreview.coreInfo', '核心信息'), [
+        [t('ai.actionPreview.customerNameLabel', '客户'), summary.value.customerName],
+        [t('ai.actionPreview.commType', '沟通方式'), summary.value.type],
+        [t('ai.actionPreview.storeLabel', '归属门店'), summary.value.storeId],
+        [t('ai.actionPreview.commContent', '沟通内容'), summary.value.content],
+      ]),
+    ].filter(Boolean);
+  }
+
   if (entityType.value === 'order') {
     return [
       buildGridSection(t('ai.actionPreview.coreInfo', '核心信息'), [
@@ -158,7 +252,10 @@ const sections = computed(() => {
       buildItemsSection(summary.value.items),
       buildGridSection(t('ai.actionPreview.feeInfo', '费用信息'), [
         [t('ai.actionPreview.allocationMethod', '分摊方式'), summary.value.allocation_method],
-        [t('ai.actionPreview.estimatedShipping', '预计运费'), summary.value.estimated_shipping_cost],
+        [
+          t('ai.actionPreview.estimatedShipping', '预计运费'),
+          summary.value.estimated_shipping_cost,
+        ],
         [t('ai.actionPreview.estimatedTariff', '预计关税'), summary.value.estimated_tariff_cost],
       ]),
     ].filter(Boolean);
@@ -177,10 +274,15 @@ const sections = computed(() => {
         [
           t('ai.actionPreview.specDimensions', '规格维度'),
           Array.isArray(summary.value.dimensions)
-            ? t('ai.actionPreview.nDimensions', '{n} 个维度', { n: summary.value.dimensions.length })
+            ? t('ai.actionPreview.nDimensions', '{n} 个维度', {
+                n: summary.value.dimensions.length,
+              })
             : t('ai.actionPreview.nDimensions', '{n} 个维度', { n: 0 }),
         ],
-        [t('ai.actionPreview.variantCount', '变体数量'), Array.isArray(summary.value.variants) ? summary.value.variants.length : 0],
+        [
+          t('ai.actionPreview.variantCount', '变体数量'),
+          Array.isArray(summary.value.variants) ? summary.value.variants.length : 0,
+        ],
       ]),
       Array.isArray(summary.value.variants) && summary.value.variants.length > 0
         ? {

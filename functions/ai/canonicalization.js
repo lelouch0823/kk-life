@@ -62,10 +62,22 @@ export function canonicalizeBusinessText(text = '') {
   };
 }
 
+/**
+ * 复合「先查/搜索/对比 ... 再/然后/之后 ... 创建/生成」指令：
+ * 交由 LLM 先调只读工具收集真实数据再调 propose_* 提案工具，避免前缀正则提前截胡导致空槽位草稿。
+ */
+const COMPOUND_QUERY_THEN_CREATE_PATTERN =
+  /(?:先|查询|查一下|查查|搜索|检索|看看|列出|统计|对比|缺货|库存|应收)[\s\S]{0,80}?(?:再|然后|之后|随后|接着)[\s\S]{0,20}?(?:创建|新建|新增|添加|生成|开一|开份|开张|建)/;
+
+export function isCompoundQueryThenCreateIntent(text = '') {
+  return COMPOUND_QUERY_THEN_CREATE_PATTERN.test(String(text || '').trim());
+}
+
 export function detectCreateIntent(text = '') {
   const source = String(text || '').trim();
   if (!source) return null;
   if (CONSULTATIVE_OR_QUESTION_PATTERN.test(source)) return null;
+  if (isCompoundQueryThenCreateIntent(source)) return null;
   if (!includesAny(source, CREATE_PREFIXES)) return null;
 
   let bestMatch = null;

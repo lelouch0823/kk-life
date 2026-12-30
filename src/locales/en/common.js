@@ -64,7 +64,8 @@ export default {
   networkErrorRetry: 'Network error, please try again later',
   loadFailed: 'Load Failed',
   errorDetails: 'View technical details',
-  renderErrorFallback: 'Page rendering encountered an error. Please retry or return to the dashboard.',
+  renderErrorFallback:
+    'Page rendering encountered an error. Please retry or return to the dashboard.',
   fileNotFound: 'File Not Found',
   fileNotFoundDesc: 'The file you are looking for does not exist or has been deleted.',
   backHome: 'Back to Home',
@@ -165,10 +166,11 @@ export default {
   ai: {
     actionResult: {
       created: 'Created Successfully',
+      executed: 'Executed Successfully',
       result: 'Result',
       goTo: 'Go To',
-      defaultSuccess: 'Created successfully. Go to the corresponding module to view.',
-      defaultEntity: 'Created record',
+      defaultSuccess: 'Completed successfully. Go to the corresponding module to view.',
+      defaultEntity: 'Updated record',
       defaultModule: 'Module',
       modules: {
         orders: 'Orders',
@@ -176,6 +178,7 @@ export default {
         products: 'Products',
         customers: 'Customers',
         salespersons: 'Salespersons',
+        stores: 'Stores',
       },
     },
     slotQuestion: {

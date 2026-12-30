@@ -38,6 +38,7 @@ vi.mock('../../../../../ai/action-submitters.js', () => ({
 
 vi.mock('../../../../../ai/action-registry.js', () => ({
   getActionAdapter: vi.fn(),
+  getActionAdapterByActionType: vi.fn(),
 }));
 
 import aiApp from '../ai.js';

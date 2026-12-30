@@ -163,10 +163,11 @@ export default {
   ai: {
     actionResult: {
       created: '创建成功',
-      result: '创建结果',
+      executed: '执行成功',
+      result: '执行结果',
       goTo: '前往查看',
-      defaultSuccess: '已完成创建，请前往对应模块查看。',
-      defaultEntity: '已创建记录',
+      defaultSuccess: '已完成操作，请前往对应模块查看。',
+      defaultEntity: '已处理记录',
       defaultModule: '对应模块',
       modules: {
         orders: '订单管理',
@@ -174,6 +175,7 @@ export default {
         products: '商品管理',
         customers: '客户管理',
         salespersons: '销售员管理',
+        stores: '门店管理',
       },
     },
     slotQuestion: {

@@ -8,7 +8,18 @@ import { CreateProductSchema } from '../lib/hono/schemas/product.js';
 import {
   CreatePurchaseOrderSchema,
   CreateFromOrdersSchema,
+  PURCHASE_ORDER_TARGET_STATUSES,
 } from '../lib/hono/schemas/purchase-order.js';
+import { CreateStoreTransferSchema } from '../lib/hono/schemas/store.js';
+import { COMMUNICATION_TYPES } from '../lib/hono/schemas/customer.js';
+import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
+import {
+  validateCustomerCommunicationSlots,
+  validateOrderTransitionSlots,
+  validatePurchaseOrderTransitionSlots,
+  validateStoreTransferSlots,
+  preWriteError,
+} from './action-domain-guards.js';
 
 const AI_ALLOWED_INITIAL_ORDER_STATUSES = new Set(['pending', 'confirmed']);
 
@@ -105,7 +116,10 @@ function createIdempotentRunner(deps = {}) {
 
       if (existing?.status === 'failed') {
         // 若业务 executor 已落库并产出结果，仅终结 committed 失败：只补写终结并返回原结果，严禁二次执行 executor
-        if (stored?.__aiActionState === PENDING_COMMIT_FINALIZE_STATE && stored.result !== undefined) {
+        if (
+          stored?.__aiActionState === PENDING_COMMIT_FINALIZE_STATE &&
+          stored.result !== undefined
+        ) {
           const claimed = await repo.claimFailedCommandForResume(existing.command_id);
           if (!claimed) {
             throw new ConflictError('该 AI 写操作正在恢复提交中，请稍后查询结果');
@@ -114,7 +128,9 @@ function createIdempotentRunner(deps = {}) {
           return stored.result;
         }
         // 非 preWrite 未知执行异常：严禁静默重跑 executor 造成双写
-        throw new ConflictError('该 AI 写操作上次执行异常，为防止重复创建已阻止自动重试，请核实后重新发起');
+        throw new ConflictError(
+          '该 AI 写操作上次执行异常，为防止重复创建已阻止自动重试，请核实后重新发起'
+        );
       }
 
       throw new ConflictError('该 AI 写操作正在处理中，请勿重复提交');
@@ -299,16 +315,13 @@ export function createActionSubmitters(deps = {}) {
           'estimated_shipping_cost',
           'estimated_tariff_cost',
         ]);
-        const fromOrdersValidationInput = pickDefined(
-          { ...payload, order_ids: orderIds },
-          [
-            'order_ids',
-            'remark',
-            'allocation_method',
-            'estimated_shipping_cost',
-            'estimated_tariff_cost',
-          ]
-        );
+        const fromOrdersValidationInput = pickDefined({ ...payload, order_ids: orderIds }, [
+          'order_ids',
+          'remark',
+          'allocation_method',
+          'estimated_shipping_cost',
+          'estimated_tariff_cost',
+        ]);
         assertZodValid(
           CreateFromOrdersSchema,
           fromOrdersValidationInput,
@@ -435,6 +448,200 @@ export function createActionSubmitters(deps = {}) {
         return {
           id: created.id,
           label: created.name || validated.name || created.id,
+        };
+      });
+    },
+
+    async add_customer_communication(slots = {}, meta = {}) {
+      if (!deps.customerRepo?.addCommunication) {
+        throw new Error('Customer communication create dependency is unavailable');
+      }
+      const user = meta.user || null;
+      const guard = await validateCustomerCommunicationSlots(slots, {
+        customerRepo: deps.customerRepo,
+        orderRepo: deps.orderRepo || null,
+        user,
+      });
+      const { payload } = guard;
+      assertZodValid(
+        z.object({
+          customerId: z.string().min(1),
+          type: z.enum(COMMUNICATION_TYPES),
+          content: z.string().min(1).max(2000),
+        }),
+        { customerId: payload.customerId, type: payload.type, content: payload.content },
+        'add_customer_communication'
+      );
+
+      return runIdempotent('add_customer_communication', payload, meta, async () => {
+        const comm = await deps.customerRepo.addCommunication(
+          payload.customerId,
+          payload.type,
+          payload.content,
+          user?.name || user?.id || meta.userId || 'AI',
+          { storeId: payload.storeId }
+        );
+        return {
+          id: comm.id,
+          auditTargetId: payload.customerId,
+          label: `${guard.summary.customerName || payload.customerId} · ${payload.type}`,
+          message: `已为客户「${guard.summary.customerName || payload.customerId}」添加沟通记录`,
+          communicationCreated: { communication: comm },
+        };
+      });
+    },
+
+    async transition_order_status(slots = {}, meta = {}) {
+      if (!deps.orderStateTransitionService?.transitionOrderStatus || !deps.orderRepo) {
+        throw new Error('Order state transition dependency is unavailable');
+      }
+      const user = meta.user || null;
+      const guard = await validateOrderTransitionSlots(slots, {
+        orderRepo: deps.orderRepo,
+        user,
+      });
+      const { payload } = guard;
+      assertZodValid(
+        z.object({
+          orderId: z.string().min(1),
+          targetStatus: z.string().min(1),
+          note: z.string().max(500).optional(),
+        }),
+        {
+          orderId: payload.orderId,
+          targetStatus: payload.targetStatus,
+          note: payload.note || undefined,
+        },
+        'transition_order_status'
+      );
+
+      return runIdempotent('transition_order_status', payload, meta, async () => {
+        const result = await deps.orderStateTransitionService.transitionOrderStatus({
+          order: guard.order,
+          targetStatus: guard.targetStatus,
+          actor: {
+            id: user?.id || meta.userId || 'ai',
+            name: user?.name || user?.id || 'AI',
+          },
+          actorType: 'admin',
+          note: guard.note || 'AI 助手受控流转',
+          forceStatusTransition: false,
+          expectedCurrentStatus: guard.currentStatus,
+          commandId: meta?.sessionId || null,
+          correlationId: meta?.sessionId || null,
+        });
+        if (!result || result.transitioned === false) {
+          throw preWriteError(new ConflictError('订单状态已变更或本次流转未生效，请刷新后重试'));
+        }
+        return {
+          id: payload.orderId,
+          auditTargetId: payload.orderId,
+          label: guard.summary.orderNo || payload.orderId,
+          message: `订单 ${guard.summary.orderNo} 已从 ${guard.currentStatus} 流转至 ${guard.targetStatus}`,
+          statusTransitioned: {
+            orderId: payload.orderId,
+            fromStatus: result.fromStatus || guard.currentStatus,
+            toStatus: result.toStatus || guard.targetStatus,
+            affectedVariantIds: result.affectedVariantIds || [],
+          },
+        };
+      });
+    },
+
+    async transition_purchase_order_status(slots = {}, meta = {}) {
+      if (!deps.purchaseOrderService?.updateStatus || !deps.purchaseOrderRepo) {
+        throw new Error('Purchase order status update dependency is unavailable');
+      }
+      const guard = await validatePurchaseOrderTransitionSlots(slots, {
+        purchaseOrderRepo: deps.purchaseOrderRepo,
+      });
+      const { payload } = guard;
+      assertZodValid(
+        z.object({
+          purchaseOrderId: z.string().min(1),
+          targetStatus: z.enum(PURCHASE_ORDER_TARGET_STATUSES),
+        }),
+        { purchaseOrderId: payload.purchaseOrderId, targetStatus: payload.targetStatus },
+        'transition_purchase_order_status'
+      );
+
+      return runIdempotent('transition_purchase_order_status', payload, meta, async () => {
+        let result;
+        try {
+          result = await deps.purchaseOrderService.updateStatus(
+            payload.purchaseOrderId,
+            payload.targetStatus,
+            { commandId: meta?.sessionId || undefined }
+          );
+        } catch (err) {
+          const status = Number(err?.statusCode ?? err?.status ?? 0);
+          const msg = String(err?.message || '');
+          if (status === 409 || /状态已变化|concurrently|modified concurrently/i.test(msg)) {
+            throw preWriteError(new ConflictError(msg || '采购单并发冲突，请刷新后重试'));
+          }
+          if (status === 400) {
+            throw preWriteError(err);
+          }
+          throw err;
+        }
+        const poLabel = guard.summary.poNo || payload.purchaseOrderId;
+        return {
+          id: payload.purchaseOrderId,
+          auditTargetId: payload.purchaseOrderId,
+          label: poLabel,
+          message:
+            Number(result?.cascadedOrders) > 0
+              ? `采购单 ${poLabel} 状态已更新为 ${payload.targetStatus}，并同步更新了 ${result.cascadedOrders} 个预订单采购状态`
+              : `采购单 ${poLabel} 状态已更新为 ${payload.targetStatus}`,
+          purchaseOrderStatusUpdated: {
+            purchaseOrderId: payload.purchaseOrderId,
+            targetStatus: payload.targetStatus,
+            result,
+          },
+        };
+      });
+    },
+
+    async create_store_transfer(slots = {}, meta = {}) {
+      if (!deps.storeInventoryService?.createTransfer) {
+        throw new Error('Store inventory transfer dependency is unavailable');
+      }
+      const user = meta.user || null;
+      const validated = assertZodValid(
+        CreateStoreTransferSchema,
+        pickDefined(slots, ['fromStoreId', 'toStoreId', 'variantId', 'quantity', 'note']),
+        'create_store_transfer'
+      );
+
+      return runIdempotent('create_store_transfer', validated, meta, async () => {
+        const orderScope = resolveActionScope(user, 'orders:manage');
+        const guard = await validateStoreTransferSlots(validated, {
+          storeRepo: deps.storeRepo || null,
+          variantRepo: deps.variantRepo || null,
+          storeInventoryService: deps.storeInventoryService,
+          user,
+        });
+        let created;
+        try {
+          created = await deps.storeInventoryService.createTransfer(guard.payload, {
+            actor: {
+              id: user?.id || meta.userId || null,
+              name: user?.name || user?.id || 'AI',
+            },
+            scope: orderScope,
+          });
+        } catch (err) {
+          const status = Number(err?.statusCode ?? err?.status ?? 0);
+          if (status === 409) {
+            throw preWriteError(err);
+          }
+          throw err;
+        }
+        return {
+          id: created.id,
+          label: created.transferNo || created.id,
+          message: `已发起调拨单 ${created.transferNo || created.id}（${guard.summary.fromStoreName} → ${guard.summary.toStoreName}，数量 ${guard.summary.quantity}）`,
+          storeTransferCreated: { transfer: created },
         };
       });
     },

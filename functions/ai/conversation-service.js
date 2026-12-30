@@ -192,7 +192,7 @@ function hasImagePart(content) {
   return false;
 }
 
-function hasImageInLatestUserTurn(history = []) {
+export function hasImageInLatestUserTurn(history = []) {
   if (!Array.isArray(history) || history.length === 0) return false;
   for (let i = history.length - 1; i >= 0; i -= 1) {
     const msg = history[i];
@@ -202,7 +202,36 @@ function hasImageInLatestUserTurn(history = []) {
   return false;
 }
 
-function buildSystemContent(basePrompt, { visionFirst = false } = {}) {
+export function extractLatestUserImageUrls(history = [], maxCount = 4) {
+  if (!Array.isArray(history)) return [];
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const msg = history[i];
+    if (msg?.role !== 'user') continue;
+    const parts = Array.isArray(msg.content)
+      ? msg.content
+      : msg.content && typeof msg.content === 'object'
+        ? [msg.content]
+        : [];
+    return parts
+      .filter((part) => part?.type === 'image_url' && typeof part.image_url?.url === 'string')
+      .map((part) => part.image_url.url)
+      .slice(0, maxCount);
+  }
+  return [];
+}
+
+function buildSystemContent(basePrompt, { visionFirst = false, visionToolsEnabled = false } = {}) {
+  if (visionFirst && visionToolsEnabled) {
+    return `${basePrompt}
+
+<visual_assist_mode>
+本轮用户输入包含图片，且当前模型支持多模态与工具调用协同。
+- 你可以结合图片内容直接进行视觉描述与分析，也可以调用工具检索库内商品辅助找款与报价。
+- 需要按图查库内相似商品时，优先调用 \`visualSearchProducts\`（无需在参数中重复粘贴 base64 图片，后端会自动使用本轮用户上传的图片）。
+- 检索到候选商品后，可串联 \`getProductDetail\`、\`getStoreInventory\` 查询详情与现货；用户要求建单/采购/调拨时可调用对应 \`propose_*\` 提案工具生成待确认草稿。
+- 严禁编造未检索到的商品、SKU 或库存数据。
+</visual_assist_mode>`.trim();
+  }
   if (!visionFirst) return basePrompt;
   return `${basePrompt}
 
@@ -311,6 +340,7 @@ export async function prepareConversationRequest({
   history = [],
   channel = 'chat',
   basePrompt = '',
+  visionToolsEnabled = false,
 } = {}) {
   const rawHistory = Array.isArray(history) ? history : [];
   const sanitizedHistory = sanitizeConversationHistory(rawHistory);
@@ -318,19 +348,24 @@ export async function prepareConversationRequest({
   const inputSummary = summarizeUserInputModalities(sanitizedHistory);
   const userSignals = Array.from(
     new Set(
-      rawHistory.flatMap((msg) =>
-        detectInjectionSignals(extractUserTextForDetection(msg?.content))
-      )
+      rawHistory.flatMap((msg) => detectInjectionSignals(extractUserTextForDetection(msg?.content)))
     )
   );
   const latestUserText = extractLatestUserText(sanitizedHistory);
 
   return {
     visionFirst,
+    imageUrls: extractLatestUserImageUrls(sanitizedHistory),
     latestUserText,
     history: sanitizedHistory,
     messages: [
-      { role: 'system', content: buildSystemContent(basePrompt, { visionFirst }) },
+      {
+        role: 'system',
+        content: buildSystemContent(basePrompt, {
+          visionFirst,
+          visionToolsEnabled: visionFirst && Boolean(visionToolsEnabled),
+        }),
+      },
       ...sanitizedHistory,
     ],
     telemetry: {

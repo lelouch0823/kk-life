@@ -8,6 +8,7 @@
     v-else-if="action?.type === 'action_preview'"
     :action="action"
     @confirm="$emit('confirm')"
+    @cancel="$emit('cancel')"
   />
   <ActionResultCard v-else-if="action?.type === 'action_result'" :action="action" />
 </template>
@@ -17,7 +18,7 @@ import SlotQuestionCard from './SlotQuestionCard.vue';
 import ActionPreviewCard from './ActionPreviewCard.vue';
 import ActionResultCard from './ActionResultCard.vue';
 
-defineEmits(['select', 'confirm']);
+defineEmits(['select', 'confirm', 'cancel']);
 
 defineProps({
   action: {

@@ -1,7 +1,7 @@
 import { AIActionOrchestrator } from './action-orchestrator.js';
 import { ActionSessionRepository } from '../repositories/ActionSessionRepository.js';
 import { createActionSubmitters } from './action-submitters.js';
-import { getActionAdapter } from './action-registry.js';
+import { getActionAdapter, getActionAdapterByActionType } from './action-registry.js';
 import { detectCreateIntent } from './canonicalization.js';
 import { extractActionSlots } from './slot-extraction.js';
 import {
@@ -10,13 +10,32 @@ import {
   resolveOrderVariantSlot,
   resolvePurchaseOrderItemsSlot,
   resolvePurchaseOrderOrderIdsSlot,
+  resolveOrderReferenceSlot,
+  resolvePurchaseOrderReferenceSlot,
+  resolveCustomerReferenceSlot,
+  resolveStoreReferenceSlot,
+  resolveTransferVariantSlot,
+  mapOrderTargetStatusSlot,
+  mapPurchaseOrderTargetStatusSlot,
+  mapCommunicationTypeSlot,
 } from './slot-resolvers.js';
+import {
+  validateCustomerCommunicationSlots,
+  validateOrderTransitionSlots,
+  validatePurchaseOrderTransitionSlots,
+  validateStoreTransferSlots,
+} from './action-domain-guards.js';
 import { CustomerRepository } from '../repositories/CustomerRepository.js';
 import { ProductRepository } from '../repositories/ProductRepository.js';
 import { ProductVariantRepository } from '../repositories/ProductVariantRepository.js';
 import { PurchaseOrderRepository } from '../repositories/PurchaseOrderRepository.js';
+import { OrderRepository } from '../repositories/OrderRepository.js';
+import { StoreRepository } from '../repositories/StoreRepository.js';
 import { PurchaseOrderService } from '../services/PurchaseOrderService.js';
+import { OrderStateTransitionService } from '../services/OrderStateTransitionService.js';
+import { StoreInventoryService } from '../services/StoreInventoryService.js';
 import { SalespersonRepository } from '../repositories/SalespersonRepository.js';
+import { bumpCacheGeneration, CACHE_SCOPES } from '../lib/hono/_shared/cache-generation.js';
 import { MemberService } from '../services/MemberService.js';
 import { resolveDataScope, resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import { BadRequestError, ForbiddenError } from '../lib/hono/errors.js';
@@ -237,15 +256,44 @@ export function createActionOrchestrator({
   user,
   createManagedOrder,
   createManagedProduct,
+  deps: rawDeps = {},
+  repos: injectedRepos = null,
+  proposeOnly = false,
 }) {
-  const customerRepo = new CustomerRepository(env.DB);
-  const productRepo = new ProductRepository(env.DB);
-  const variantRepo = new ProductVariantRepository(env.DB);
-  const purchaseOrderRepo = new PurchaseOrderRepository(env.DB);
-  const purchaseOrderService = new PurchaseOrderService(env.DB);
-  const salespersonRepo = new SalespersonRepository(env.DB, env.PASSWORD_PEPPER || env.JWT_SECRET);
+  const deps =
+    injectedRepos && typeof injectedRepos === 'object' ? { ...injectedRepos, ...rawDeps } : rawDeps;
+  const customerRepo = deps.customerRepo || new CustomerRepository(env.DB);
+  const productRepo = deps.productRepo || new ProductRepository(env.DB);
+  const variantRepo = deps.variantRepo || new ProductVariantRepository(env.DB);
+  const orderRepo = deps.orderRepo || new OrderRepository(env.DB);
+  const storeRepo = deps.storeRepo || new StoreRepository(env.DB);
+  const purchaseOrderRepo = deps.purchaseOrderRepo || new PurchaseOrderRepository(env.DB);
+  const purchaseOrderService = deps.purchaseOrderService || new PurchaseOrderService(env.DB);
+  const orderStateTransitionService =
+    deps.orderStateTransitionService || new OrderStateTransitionService(env.DB);
+  const storeInventoryService = deps.storeInventoryService || new StoreInventoryService(env.DB);
+  const salespersonRepo =
+    deps.salespersonRepo ||
+    new SalespersonRepository(env.DB, env.PASSWORD_PEPPER || env.JWT_SECRET);
   const dataScope = c?.get?.('dataScope') || resolveDataScope(user);
   const scopedStoreIds = dataScope?.mode === 'stores' ? dataScope.storeIds || [] : null;
+  const ordersActionScope = resolveActionScope(user, 'orders:manage');
+  const ordersScopedStoreIds =
+    ordersActionScope?.mode === 'stores' ? ordersActionScope.storeIds || [] : null;
+  const actorIdentifiers = [
+    ...new Set([user?.id, user?.name].map((v) => String(v || '').trim()).filter(Boolean)),
+  ];
+
+  const domainPreviewDeps = {
+    db: env.DB,
+    customerRepo,
+    orderRepo,
+    purchaseOrderRepo,
+    variantRepo,
+    productRepo,
+    storeRepo,
+    storeInventoryService,
+  };
 
   const createUnifiedSalespersonViaMemberService = async (payload = {}) => {
     const memberService = new MemberService(env.DB, {
@@ -285,8 +333,7 @@ export function createActionOrchestrator({
     const baseUsername =
       String(payload.phone || '')
         .replace(/[^a-zA-Z0-9_]/g, '')
-        .trim() ||
-      `sales_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+        .trim() || `sales_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
 
     const created = await memberService.createMember(
       {
@@ -307,38 +354,59 @@ export function createActionOrchestrator({
     };
   };
 
+  const submitters = proposeOnly
+    ? {}
+    : createActionSubmitters({
+        db: env.DB,
+        idempotencyRepo: deps.idempotencyRepo || undefined,
+        customerRepo: {
+          create: (payload) =>
+            customerRepo.create({
+              ...payload,
+              createdBy: user?.id || user?.name || 'AI',
+            }),
+          findById: (id) => customerRepo.findById(id),
+          addCommunication: (id, type, content, createdBy, options) =>
+            customerRepo.addCommunication(id, type, content, createdBy, options),
+        },
+        orderRepo,
+        purchaseOrderRepo,
+        purchaseOrderService,
+        orderStateTransitionService,
+        storeRepo,
+        variantRepo,
+        storeInventoryService,
+        memberSalespersonCreator: {
+          create: createUnifiedSalespersonViaMemberService,
+        },
+        orderService: {
+          create: (payload, meta) =>
+            createManagedOrder(c, payload, user, {
+              skipOrderCreatedEvent: true,
+              idempotencyKey: meta?.idempotencyKey || null,
+            }),
+        },
+        productService: {
+          create: (payload) =>
+            createManagedProduct(c, payload, {
+              skipCacheInvalidation: true,
+            }),
+        },
+      });
+
   return new AIActionOrchestrator({
-    sessionStore: new ActionSessionRepository(env.DB),
+    sessionStore: deps.sessionStore || new ActionSessionRepository(env.DB),
     getActionAdapter,
+    getActionAdapterByActionType,
     slotEncryptionEnv: env,
-    submitters: createActionSubmitters({
-      db: env.DB,
-      customerRepo: {
-        create: (payload) =>
-          customerRepo.create({
-            ...payload,
-            createdBy: user?.id || user?.name || 'AI',
-          }),
-      },
-      purchaseOrderRepo,
-      purchaseOrderService,
-      memberSalespersonCreator: {
-        create: createUnifiedSalespersonViaMemberService,
-      },
-      orderService: {
-        create: (payload, meta) =>
-          createManagedOrder(c, payload, user, {
-            skipOrderCreatedEvent: true,
-            idempotencyKey: meta?.idempotencyKey || null,
-          }),
-      },
-      productService: {
-        create: (payload) =>
-          createManagedProduct(c, payload, {
-            skipCacheInvalidation: true,
-          }),
-      },
-    }),
+    submitters,
+    domainValidators: {
+      customer_communication: validateCustomerCommunicationSlots,
+      order_transition: validateOrderTransitionSlots,
+      purchase_order_transition: validatePurchaseOrderTransitionSlots,
+      store_transfer: validateStoreTransferSlots,
+    },
+    previewDeps: domainPreviewDeps,
     slotResolvers: {
       order: {
         salespersonId: async (rawValue, slots) =>
@@ -356,19 +424,68 @@ export function createActionOrchestrator({
             storeIds: scopedStoreIds,
           }),
       },
+      order_transition: {
+        orderId: async (rawValue, slots) =>
+          resolveOrderReferenceSlot(rawValue || slots?.orderNo, {
+            orderRepo,
+            storeIds: ordersScopedStoreIds,
+          }),
+        targetStatus: async (rawValue) => mapOrderTargetStatusSlot(rawValue),
+      },
+      purchase_order_transition: {
+        purchaseOrderId: async (rawValue, slots) =>
+          resolvePurchaseOrderReferenceSlot(rawValue || slots?.poNo, { purchaseOrderRepo }),
+        targetStatus: async (rawValue) => mapPurchaseOrderTargetStatusSlot(rawValue),
+      },
+      customer_communication: {
+        customerId: async (rawValue, slots) =>
+          resolveCustomerReferenceSlot(rawValue || slots?.customerName, {
+            customerRepo,
+            storeIds: ordersScopedStoreIds,
+            actorIdentifiers,
+          }),
+        type: async (rawValue) => mapCommunicationTypeSlot(rawValue),
+      },
+      store_transfer: {
+        fromStoreId: async (rawValue, slots) =>
+          resolveStoreReferenceSlot(rawValue || slots?.fromStore, { storeRepo }),
+        toStoreId: async (rawValue, slots) =>
+          resolveStoreReferenceSlot(rawValue || slots?.toStore, { storeRepo }),
+        variantId: async (rawValue, slots) =>
+          resolveTransferVariantSlot(rawValue || slots?.sku || slots?.variantQuery, {
+            variantRepo,
+          }),
+        quantity: async (rawValue) => {
+          if (rawValue === undefined || rawValue === null || rawValue === '') return rawValue;
+          const num = Number(rawValue);
+          return Number.isFinite(num) ? Math.trunc(num) : rawValue;
+        },
+      },
     },
     extractActionSlots,
     canAccessAction: async (subject, adapter) => {
-      if (!adapter?.requiredPermission) return false;
-      const actionScope = resolveActionScope(subject, adapter.requiredPermission);
-      if (actionScope.mode === 'none') return false;
-      const resource =
-        adapter.actionType === 'create_salesperson' ? { target_roles: ['sales'] } : {};
-      return evaluateActionPermission({
-        user: subject,
-        permission: adapter.requiredPermission,
-        resource,
-      });
+      const permissions = [
+        adapter?.requiredPermission,
+        ...(Array.isArray(adapter?.extraPermissions) ? adapter.extraPermissions : []),
+      ].filter(Boolean);
+      if (permissions.length === 0) return false;
+      for (const permission of permissions) {
+        const actionScope = resolveActionScope(subject, permission);
+        if (actionScope.mode === 'none') return false;
+      }
+      for (const permission of permissions) {
+        const resource =
+          adapter.actionType === 'create_salesperson' && permission === adapter.requiredPermission
+            ? { target_roles: ['sales'] }
+            : {};
+        const ok = await evaluateActionPermission({
+          user: subject,
+          permission,
+          resource,
+        });
+        if (!ok) return false;
+      }
+      return true;
     },
   });
 }
@@ -429,9 +546,7 @@ export function createAIActionService(deps = {}) {
         // 真实编排器内部仅在意图匹配且鉴权通过后才惰性推导上下文槽位；
         // 兼容直接 mock orchestrator 的单测，仅在命中创建意图时预解析上下文槽位
         const preDerivedSlots =
-          !isRealOrchestrator && detectCreateIntent(text)
-            ? await lazyResolveContextSlots()
-            : {};
+          !isRealOrchestrator && detectCreateIntent(text) ? await lazyResolveContextSlots() : {};
 
         actionResult = await orchestrator.advance({
           userId: authenticatedUserId,
@@ -594,22 +709,108 @@ export function createAIActionService(deps = {}) {
         throw effectError;
       }
 
+      // 新受控动作的非阻塞后置副作用（Outbox 投递 nudge + 缓存代际失效）：
+      // 核心写已提交，任何副作用异常仅记录告警，绝不向上抛出误导前端重试造成重复扣账
+      if (actionResult.kind === 'action_submitted') {
+        try {
+          const envForEffects = {
+            ...(actionContext?.env || {}),
+            ...(actionContext?.c?.env || {}),
+            DB: actionContext?.c?.env?.DB || actionContext?.env?.DB || null,
+          };
+          const cForEffects = actionContext?.c || null;
+          const entityType = actionResult.payload?.entityType || '';
+          const workerId = `${actionResult.payload?.actionType || entityType}:${actionResult.payload?.createdEntityId || ''}:ai`;
+
+          if (entityType === 'order_transition') {
+            const scopes = [
+              CACHE_SCOPES.MANAGE_ORDERS,
+              CACHE_SCOPES.SALES_ORDERS,
+              CACHE_SCOPES.MANAGE_DASHBOARD,
+            ];
+            if (envForEffects.DB) await bumpCacheGeneration(envForEffects, scopes).catch(() => {});
+            if (envForEffects.DB) scheduleOutboxNudge(cForEffects, envForEffects, workerId);
+          } else if (entityType === 'purchase_order_transition') {
+            const scopes = [
+              CACHE_SCOPES.MANAGE_PURCHASE_ORDERS,
+              CACHE_SCOPES.MANAGE_GOODS_OVERVIEW,
+              CACHE_SCOPES.MANAGE_INVENTORY_DASHBOARD,
+            ];
+            if (envForEffects.DB) await bumpCacheGeneration(envForEffects, scopes).catch(() => {});
+            if (envForEffects.DB) scheduleOutboxNudge(cForEffects, envForEffects, workerId);
+          } else if (entityType === 'store_transfer') {
+            const scopes = [
+              CACHE_SCOPES.SALES_PRODUCTS,
+              CACHE_SCOPES.MANAGE_STORES,
+              CACHE_SCOPES.MANAGE_STOCK_TRANSFERS,
+            ];
+            if (envForEffects.DB) await bumpCacheGeneration(envForEffects, scopes).catch(() => {});
+          } else if (entityType === 'customer_communication') {
+            const scopes = [CACHE_SCOPES.MANAGE_CUSTOMERS, CACHE_SCOPES.MANAGE_DASHBOARD];
+            if (envForEffects.DB) await bumpCacheGeneration(envForEffects, scopes).catch(() => {});
+          }
+        } catch (sideEffectErr) {
+          aiLogger.warn('[AI Action]', {
+            event: 'nonblocking_side_effect_failed',
+            entityType: actionResult.payload?.entityType || null,
+            message: sideEffectErr?.message || String(sideEffectErr),
+          });
+        }
+      }
+
       if (actionResult.kind === 'action_submitted' && auditCtx) {
         const entityType = actionResult.payload?.entityType || 'entity';
+        const actionType = actionResult.payload?.actionType || null;
         const createdId = actionResult.payload?.createdEntityId || null;
+        const auditTargetId = actionResult.payload?.auditTargetId || createdId;
         const createdLabel = actionResult.payload?.createdEntityLabel || createdId;
+        const defaultCreateAudit = {
+          action: `ai.action.${entityType}.create`,
+          targetType: entityType,
+          summary: `Created ${entityType} ${createdLabel || ''} via AI action`.trim(),
+        };
+        const specializedAuditByEntity = {
+          customer_communication: {
+            action: 'ai.action.customer_communication.add',
+            targetType: 'customer',
+            summary:
+              actionResult.payload?.successMessage ||
+              `Added customer communication ${auditTargetId}`,
+          },
+          order_transition: {
+            action: 'ai.action.order.transition_status',
+            targetType: 'order',
+            summary:
+              actionResult.payload?.successMessage || `Transitioned order status ${auditTargetId}`,
+          },
+          purchase_order_transition: {
+            action: 'ai.action.purchase_order.transition_status',
+            targetType: 'purchase_order',
+            summary:
+              actionResult.payload?.successMessage ||
+              `Transitioned purchase order status ${auditTargetId}`,
+          },
+          store_transfer: {
+            action: 'ai.action.store_transfer.create',
+            targetType: 'store_transfer',
+            summary:
+              actionResult.payload?.successMessage || `Created store transfer ${auditTargetId}`,
+          },
+        };
+        const auditSpec = specializedAuditByEntity[entityType] || defaultCreateAudit;
         await scheduleAuditEvent(auditCtx, {
           domain: 'ai-action',
-          action: `ai.action.${entityType}.create`,
+          action: auditSpec.action,
           result: 'success',
           severity: entityType === 'salesperson' ? 'critical' : 'high',
-          targetType: entityType,
-          targetId: createdId,
+          targetType: auditSpec.targetType,
+          targetId: auditTargetId,
           target_label: createdLabel,
-          summary: `Created ${entityType} ${createdLabel || ''} via AI action`.trim(),
+          summary: auditSpec.summary,
           metadata: {
             sessionId: actionResult.payload?.sessionId || sessionId,
             entityType,
+            actionType,
             createdEntityId: createdId,
             targetModule: actionResult.payload?.targetModule || null,
           },

@@ -9,7 +9,7 @@
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-2">
           <p class="text-sm font-semibold text-(--text-main)">
-            {{ t('common.ai.actionResult.created') }}
+            {{ resultChipText }}
           </p>
           <span
             class="rounded-full bg-(--bg-card) px-2.5 py-1 text-xs font-medium text-(--text-secondary)"
@@ -62,7 +62,20 @@ const MODULE_LABELS = computed(() => ({
   products: t('common.ai.actionResult.modules.products'),
   customers: t('common.ai.actionResult.modules.customers'),
   salespersons: t('common.ai.actionResult.modules.salespersons'),
+  stores: t('common.ai.actionResult.modules.stores'),
 }));
+
+const isNonCreateEntity = computed(() => {
+  const type = String(props.action?.entityType || '');
+  return (
+    type.includes('transition') || type === 'customer_communication' || type === 'store_transfer'
+  );
+});
+const resultChipText = computed(() =>
+  isNonCreateEntity.value
+    ? t('common.ai.actionResult.executed', '执行成功')
+    : t('common.ai.actionResult.created', '创建成功')
+);
 
 const successText = computed(
   () => props.action?.successMessage || t('common.ai.actionResult.defaultSuccess')

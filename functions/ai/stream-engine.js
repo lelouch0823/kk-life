@@ -67,9 +67,7 @@ export async function runAIStreamEngine({
 
   const resolvedStreamOptions = {
     ...streamOptions,
-    lookahead:
-      streamOptions.lookahead ??
-      normalizePositiveInt(runtimeEnv?.AI_STREAM_LOOKAHEAD, 80),
+    lookahead: streamOptions.lookahead ?? normalizePositiveInt(runtimeEnv?.AI_STREAM_LOOKAHEAD, 80),
     suspectWindow:
       streamOptions.suspectWindow ??
       normalizePositiveInt(
@@ -104,6 +102,7 @@ export async function runAIStreamEngine({
   let round = 0;
   let executedTools = 0;
   const executedToolNameSet = new Set();
+  const proposalEvents = [];
 
   while (allowTools && pendingCalls.length > 0 && round < maxToolRounds) {
     throwIfAborted(requestContext?.signal, () => getAbortReason(requestContext));
@@ -161,10 +160,29 @@ export async function runAIStreamEngine({
           type: 'tool_result',
           data: { name: result.name, status: 'success', summary: MSG.AI.TOOLS.RESULT_READY },
         });
+        const output = result.output;
+        const isProposalOutput =
+          output &&
+          typeof output === 'object' &&
+          output.__aiActionProposal === true &&
+          (output.kind === 'action_preview' || output.kind === 'slot_request');
+        let toolMessageContent = JSON.stringify(output);
+        if (isProposalOutput) {
+          const eventPayload = output.payload || {};
+          proposalEvents.push({ type: output.kind, data: eventPayload });
+          await emit({ type: output.kind, data: eventPayload });
+          toolMessageContent = JSON.stringify({
+            kind: output.kind,
+            sessionId: eventPayload.sessionId || null,
+            missingSlots: eventPayload.missingSlots || undefined,
+            summary: eventPayload.summary || undefined,
+            message: output.message,
+          });
+        }
         messages.push({
           role: 'tool',
           tool_call_id: result.toolCallId,
-          content: JSON.stringify(result.output),
+          content: toolMessageContent,
         });
         executedTools += 1;
         if (result.name) executedToolNameSet.add(result.name);
@@ -272,6 +290,7 @@ export async function runAIStreamEngine({
   return {
     initialResult: initialStreamResult,
     initialParsed,
+    proposalEvents,
     fullContent: currentContent,
     roundTelemetry: {
       rounds: round,

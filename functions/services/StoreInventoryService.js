@@ -4,10 +4,7 @@ import { inClause } from '../api/utils/sql.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 import { buildPreviousWriteAssertionStatement } from '../lib/db/assertions.js';
 import { executeAtomicBatch } from '../lib/db/batch.js';
-import {
-  isPreviousWriteAssertionError,
-  isUniqueConstraintError,
-} from '../lib/db/errors.js';
+import { isPreviousWriteAssertionError, isUniqueConstraintError } from '../lib/db/errors.js';
 import {
   BadRequestError,
   ConflictError,
@@ -154,7 +151,13 @@ export class StoreInventoryService {
 
   async setGlobalVisibilityMode(mode) {
     const normalized = normalizeVisibilityMode(mode);
-    if (!VALID_VISIBILITY_MODES.includes(String(mode || '').trim().toLowerCase())) {
+    if (
+      !VALID_VISIBILITY_MODES.includes(
+        String(mode || '')
+          .trim()
+          .toLowerCase()
+      )
+    ) {
       throw new BadRequestError('跨店库存可见性仅支持 off / availability_only / exact_quantity');
     }
     await this.settingsRepo.upsert(CROSS_STORE_VISIBILITY_SETTING_KEY, {
@@ -353,6 +356,20 @@ export class StoreInventoryService {
     }
 
     return result;
+  }
+
+  /**
+   * 只读查询指定门店与变体的本地现货 on_hand（供调拨充足性校验走 Service 边界）
+   */
+  async getLocalStockBalance(storeId, variantId) {
+    if (!storeId || !variantId) return 0;
+    const row = await this.db
+      .prepare(
+        `SELECT on_hand FROM store_inventory_balances WHERE store_id = ? AND variant_id = ? LIMIT 1`
+      )
+      .bind(storeId, variantId)
+      .first();
+    return Number(row?.on_hand || 0);
   }
 
   async listStoreInventory(
@@ -708,8 +725,7 @@ export class StoreInventoryService {
     }
 
     if (scope?.mode === 'stores') {
-      const allowed =
-        scope.storeIds.includes(fromStoreId) || scope.storeIds.includes(toStoreId);
+      const allowed = scope.storeIds.includes(fromStoreId) || scope.storeIds.includes(toStoreId);
       if (!allowed) {
         throw new ForbiddenError('无权发起与所辖门店无关的调拨单');
       }
@@ -854,9 +870,7 @@ export class StoreInventoryService {
           updatedAt: timestamp,
         },
         mapError: (err) =>
-          isPreviousWriteAssertionError(err)
-            ? new ConflictError('调拨单当前状态不支持审批')
-            : err,
+          isPreviousWriteAssertionError(err) ? new ConflictError('调拨单当前状态不支持审批') : err,
       };
     }
 

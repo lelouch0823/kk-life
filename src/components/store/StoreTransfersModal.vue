@@ -308,9 +308,19 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import {
+  computed,
+  onActivated,
+  onDeactivated,
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue';
 import { useAuth } from '@/composables/useAuth';
 import { useStoreInventory } from '@/composables/useStoreInventory';
+import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { useI18n } from '@/composables/useI18n';
 import { useAIPageContext } from '@/composables/useAIPageContext';
 import Modal from '@/components/ui/Modal.vue';
@@ -331,6 +341,7 @@ defineEmits(['update:modelValue']);
 
 const { t } = useI18n();
 const { currentUser } = useAuth();
+const { subscribeModule, getTopicVersion } = useAppRefreshBus();
 const {
   transfers,
   transfersLoading,
@@ -612,6 +623,7 @@ watch(
     showCreateForm.value = false;
     currentPage.value = 1;
     await Promise.all([reloadTransfers(1), loadTransferPeers()]);
+    lastStoresVersion = getTopicVersion?.('stores') ?? lastStoresVersion;
     if (localInventoryStores.value.length >= 2) {
       const ownFirst = localInventoryStores.value.find((s) => managedStoreIdSet.value.has(s.id));
       if (ownFirst) {
@@ -625,4 +637,41 @@ watch(
     }
   }
 );
+
+let lastStoresVersion = getTopicVersion?.('stores') ?? 0;
+let stopTransfersRefreshSubscription = null;
+
+const startTransfersRefreshSubscription = () => {
+  if (stopTransfersRefreshSubscription || typeof subscribeModule !== 'function') return;
+  stopTransfersRefreshSubscription = subscribeModule('stores', () => {
+    const version = getTopicVersion?.('stores') ?? 0;
+    if (version === lastStoresVersion) return;
+    lastStoresVersion = version;
+    // 收到 AI 调拨写入等 module_refresh（module='stores'）时自动无感刷新已打开的调拨列表
+    if (props.modelValue && !busyTransferId.value) {
+      void reloadTransfers(currentPage.value);
+    }
+  });
+};
+
+const stopTransfersRefreshSubscriptionSafe = () => {
+  stopTransfersRefreshSubscription?.();
+  stopTransfersRefreshSubscription = null;
+};
+
+onMounted(() => {
+  startTransfersRefreshSubscription();
+});
+
+onActivated(() => {
+  startTransfersRefreshSubscription();
+});
+
+onDeactivated(() => {
+  stopTransfersRefreshSubscriptionSafe();
+});
+
+onUnmounted(() => {
+  stopTransfersRefreshSubscriptionSafe();
+});
 </script>

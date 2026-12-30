@@ -275,3 +275,249 @@ export async function resolvePurchaseOrderOrderIdsSlot(
 
   return Array.from(new Set(resolvedIds));
 }
+
+const ORDER_TARGET_STATUS_LABELS = Object.freeze({
+  待处理: 'pending',
+  待确认: 'confirmed',
+  已确认: 'confirmed',
+  确认订单: 'confirmed',
+  生产中: 'production',
+  生产: 'production',
+  运输中: 'shipping',
+  发货: 'shipping',
+  已发货: 'shipping',
+  已到货: 'arrived',
+  到货: 'arrived',
+  已完成: 'fulfilled',
+  完成: 'fulfilled',
+  已履约: 'fulfilled',
+  驳回: 'rejected',
+  已拒绝: 'rejected',
+});
+
+const PO_TARGET_STATUS_LABELS = Object.freeze({
+  已下单: 'ordered',
+  下单: 'ordered',
+  已下单采购: 'ordered',
+  运输中: 'shipping',
+  发货中: 'shipping',
+  已发货: 'shipping',
+  已到货: 'arrived',
+  到货: 'arrived',
+  已入库: 'arrived',
+  已完成: 'completed',
+  完成: 'completed',
+  已取消: 'cancelled',
+});
+
+const COMM_TYPE_LABELS = Object.freeze({
+  备注: 'note',
+  电话: 'call',
+  电话沟通: 'call',
+  邮件: 'email',
+  邮箱: 'email',
+  会议: 'meeting',
+  面谈: 'meeting',
+  微信: 'wechat',
+  其他: 'other',
+});
+
+export function mapOrderTargetStatusSlot(rawValue) {
+  const text = String(rawValue || '').trim();
+  if (!text) return rawValue;
+  return ORDER_TARGET_STATUS_LABELS[text] || text.toLowerCase();
+}
+
+export function mapPurchaseOrderTargetStatusSlot(rawValue) {
+  const text = String(rawValue || '').trim();
+  if (!text) return rawValue;
+  return PO_TARGET_STATUS_LABELS[text] || text.toLowerCase();
+}
+
+export function mapCommunicationTypeSlot(rawValue) {
+  const text = String(rawValue || '').trim();
+  if (!text) return rawValue;
+  return COMM_TYPE_LABELS[text] || text.toLowerCase();
+}
+
+function isExactUuidLike(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+    String(value || '').trim()
+  );
+}
+
+/**
+ * 将订单 ID 或订单号（ORD-...）解析为真实活跃订单 ID，强制按门店作用域过滤
+ */
+export async function resolveOrderReferenceSlot(rawValue, { orderRepo, storeIds = null } = {}) {
+  const query = String(rawValue || '').trim();
+  if (!query || !orderRepo?.listForAdmin) return rawValue;
+
+  if (isExactUuidLike(query) && typeof orderRepo.findActiveById === 'function') {
+    const hit = await orderRepo.findActiveById(query);
+    if (hit && (!Array.isArray(storeIds) || storeIds.includes(hit.storeId || hit.store_id))) {
+      return hit.id;
+    }
+  }
+
+  const res = await orderRepo.listForAdmin({
+    search: query,
+    page: 1,
+    limit: 10,
+    ...(Array.isArray(storeIds) ? { storeIds } : {}),
+  });
+  const items = Array.isArray(res?.items) ? res.items : [];
+  const exact = items.filter(
+    (item) =>
+      String(item?.orderNo || item?.order_no || '').toUpperCase() === query.toUpperCase() ||
+      String(item?.id || '') === query
+  );
+  if (exact.length === 1) return exact[0].id;
+  if (items.length === 1) return items[0].id;
+  if (items.length > 1) {
+    return buildCandidateResult(
+      items.slice(0, 5).map((item) => ({
+        value: item.id,
+        label: item.orderNo || item.order_no || item.id,
+        description: [item.status, item.customerName || item.customer_name]
+          .filter(Boolean)
+          .join(' / '),
+      })),
+      query
+    );
+  }
+  return '';
+}
+
+/**
+ * 将采购单 ID 或采购单号（PO-...）解析为真实采购单 ID
+ */
+export async function resolvePurchaseOrderReferenceSlot(rawValue, { purchaseOrderRepo } = {}) {
+  const query = String(rawValue || '').trim();
+  if (!query || !purchaseOrderRepo) return rawValue;
+  if (purchaseOrderRepo.findById && isExactUuidLike(query)) {
+    const direct = await purchaseOrderRepo.findById(query);
+    if (direct?.id) return direct.id;
+  }
+  if (typeof purchaseOrderRepo.list !== 'function') return rawValue;
+
+  const res = await purchaseOrderRepo.list({ search: query, page: 1, limit: 10 });
+  const items = Array.isArray(res?.items) ? res.items : [];
+  const exact = items.filter(
+    (item) =>
+      String(item?.po_no || item?.poNo || '').toUpperCase() === query.toUpperCase() ||
+      String(item?.id || '') === query
+  );
+  if (exact.length === 1) return exact[0].id;
+  if (items.length === 1) return items[0].id;
+  if (items.length > 1) {
+    return buildCandidateResult(
+      items.slice(0, 5).map((item) => ({
+        value: item.id,
+        label: item.po_no || item.poNo || item.id,
+        description: String(item.status || ''),
+      })),
+      query
+    );
+  }
+  return '';
+}
+
+/**
+ * 将客户 ID 或精确客户姓名解析为客户 ID（按门店/创建人作用域隔离）
+ */
+export async function resolveCustomerReferenceSlot(
+  rawValue,
+  { customerRepo, storeIds = null, actorIdentifiers = [] } = {}
+) {
+  const query = String(rawValue || '').trim();
+  if (!query || !customerRepo?.list) return rawValue;
+  if (isExactUuidLike(query)) return query;
+
+  const res = await customerRepo.list({
+    search: query,
+    page: 1,
+    limit: 10,
+    ...(Array.isArray(storeIds) ? { storeIds, createdByIdentifiers: actorIdentifiers } : {}),
+  });
+  const items = Array.isArray(res?.results)
+    ? res.results
+    : Array.isArray(res?.items)
+      ? res.items
+      : [];
+  const exact = items.filter((item) => String(item?.name || '').trim() === query);
+  if (exact.length === 1) return exact[0].id;
+  if (items.length === 1) return items[0].id;
+  if (items.length > 1) {
+    return buildCandidateResult(
+      items.slice(0, 5).map((item) => ({
+        value: item.id,
+        label: item.name || item.id,
+        description: [item.company, item.phone].filter(Boolean).join(' / '),
+      })),
+      query
+    );
+  }
+  return '';
+}
+
+/**
+ * 将门店名称/编码/ID 解析为门店 ID（优先匹配调用方作用域内门店，不拒绝合法的跨店调拨对端门店名解析为 ID）
+ */
+export async function resolveStoreReferenceSlot(rawValue, { storeRepo } = {}) {
+  const query = String(rawValue || '').trim();
+  if (!query || !storeRepo) return rawValue;
+  if (isExactUuidLike(query) || storeRepo.findById) {
+    if (typeof storeRepo.findById === 'function') {
+      const direct = await storeRepo.findById(query);
+      if (direct?.id) return direct.id;
+    }
+  }
+  if (typeof storeRepo.list !== 'function') return rawValue;
+  const res = await storeRepo.list({ search: query, page: 1, limit: 10, isActive: true });
+  const items = Array.isArray(res?.results) ? res.results : [];
+  const exact = items.filter(
+    (item) => String(item?.name || '').trim() === query || String(item?.code || '').trim() === query
+  );
+  if (exact.length === 1) return exact[0].id;
+  if (items.length === 1) return items[0].id;
+  if (items.length > 1) {
+    return buildCandidateResult(
+      items.slice(0, 5).map((item) => ({
+        value: item.id,
+        label: item.name || item.code || item.id,
+        description: item.code || item.region || '',
+      })),
+      query
+    );
+  }
+  return '';
+}
+
+/**
+ * 将 SKU / 变体编码 / 商品关键词解析为活跃变体 ID
+ */
+export async function resolveTransferVariantSlot(rawValue, { variantRepo } = {}) {
+  const query = String(rawValue || '').trim();
+  if (!query || !variantRepo?.searchForAI) return rawValue;
+  if (isExactUuidLike(query)) return query;
+
+  const res = await variantRepo.searchForAI({ search: query, status: 'active', limit: 5 });
+  const items = Array.isArray(res?.items) ? res.items : [];
+  const exactSku = items.filter(
+    (item) => String(item?.sku || '').toUpperCase() === query.toUpperCase()
+  );
+  if (exactSku.length === 1) return exactSku[0].id;
+  if (items.length === 1) return items[0].id;
+  if (items.length > 1) {
+    return buildCandidateResult(
+      items.slice(0, 5).map((item) => ({
+        value: item.id,
+        label: `${item.product?.name || item.product_name || ''} · ${item.sku || item.id}`.trim(),
+        description: item.variantLabel || item.sku || '',
+      })),
+      query
+    );
+  }
+  return '';
+}

@@ -5,6 +5,7 @@ import { ForbiddenError } from '../lib/hono/errors.js';
 import { resolveDataScope, normalizeUserAssignments } from '../lib/hono/_shared/data-scope.js';
 import { detectCreateIntent } from './canonicalization.js';
 import { DEFAULT_SUBMISSION_LEASE_MS } from '../repositories/ActionSessionRepository.js';
+import { getActionAdapterByActionType as defaultGetActionAdapterByActionType } from './action-registry.js';
 import {
   isSensitiveSlotKey,
   isSealedSlotEnvelope,
@@ -120,13 +121,19 @@ function buildSubmittedActionPayload(session, adapter, created = {}) {
   return {
     sessionId: session.id,
     entityType: session.entity_type,
+    actionType: session.action_type || adapter.actionType || null,
     createdEntityId: created.id,
     createdEntityLabel: created.label || created.id,
+    auditTargetId: created.auditTargetId || created.id || null,
     purchaseOrderCreated: created.purchaseOrderCreated || null,
     productCreated: created.productCreated || null,
     orderCreated: created.orderCreated || null,
+    communicationCreated: created.communicationCreated || null,
+    statusTransitioned: created.statusTransitioned || null,
+    purchaseOrderStatusUpdated: created.purchaseOrderStatusUpdated || null,
+    storeTransferCreated: created.storeTransferCreated || null,
     targetModule: adapter.targetModule,
-    successMessage: created.message || '已完成创建，请前往对应模块查看。',
+    successMessage: created.message || '已完成操作，请前往对应模块查看。',
   };
 }
 
@@ -134,6 +141,7 @@ export class AIActionOrchestrator {
   constructor({
     sessionStore,
     getActionAdapter,
+    getActionAdapterByActionType = defaultGetActionAdapterByActionType,
     submitters = {},
     slotResolvers = {},
     extractActionSlots = () => ({}),
@@ -141,13 +149,18 @@ export class AIActionOrchestrator {
     slotEncryptionEnv = null,
     slotEncryptionSecret = '',
     submissionLeaseMs = DEFAULT_SUBMISSION_LEASE_MS,
+    domainValidators = {},
+    previewDeps = {},
   }) {
     this.sessionStore = sessionStore;
     this.getActionAdapter = getActionAdapter;
+    this.getActionAdapterByActionType = getActionAdapterByActionType;
     this.submitters = submitters;
     this.slotResolvers = slotResolvers;
     this.extractActionSlots = extractActionSlots;
     this.canAccessAction = canAccessAction;
+    this.domainValidators = domainValidators || {};
+    this.previewDeps = previewDeps || {};
     this.slotEncryptionEnv = slotEncryptionEnv || slotEncryptionSecret || {};
     this.submissionLeaseMs =
       Number.isFinite(Number(submissionLeaseMs)) && Number(submissionLeaseMs) > 0
@@ -233,8 +246,158 @@ export class AIActionOrchestrator {
       ...extractedSlots,
       ...contextualSlots,
     });
+
+    return this.#createDraftSession({
+      adapter,
+      normalizedUserId,
+      user,
+      mergedSlots,
+      actorScopeHash: currentActorScopeHash,
+    });
+  }
+
+  /**
+   * LLM 提案入口：只创建两阶段确认草稿（collecting / awaiting_confirmation），绝不触碰业务落库。
+   * - 提案参数完整但领域预校验失败时直接返回 proposal_rejected，不生成注定失败的会话；
+   * - 用户存在陈旧 collecting / awaiting_confirmation 草稿时原子取消旧草稿后再建新草稿；
+   * - 存在未过期的 submitting 会话时拒绝并发新建，返回 action_conflict。
+   */
+  async proposeDraft({
+    userId,
+    user = null,
+    actionType = null,
+    entityType = null,
+    slots = {},
+    contextualSlots = {},
+  }) {
+    const normalizedUserId = assertAuthenticatedUserId(userId);
+    const currentActorScopeHash = await computeActorScopeHash(user);
+    const adapter = actionType
+      ? (typeof this.getActionAdapterByActionType === 'function'
+          ? this.getActionAdapterByActionType(actionType)
+          : null) || this.#findAdapterByActionType(actionType)
+      : entityType
+        ? this.getActionAdapter(entityType)
+        : null;
+    if (!adapter) return null;
+
+    if (!(await this.canAccessAction(user, adapter))) {
+      return {
+        kind: 'action_denied',
+        payload: {
+          entityType: adapter.entityType,
+          actionType: adapter.actionType,
+          requiredPermission: adapter.requiredPermission || null,
+        },
+      };
+    }
+
+    if (typeof this.sessionStore.getLatestActiveSession === 'function') {
+      const activeSession = await this.sessionStore.getLatestActiveSession(normalizedUserId);
+      if (
+        activeSession &&
+        (!activeSession.user_id || String(activeSession.user_id) === normalizedUserId)
+      ) {
+        const leaseUntil = Number(activeSession.lease_until);
+        const leaseActive =
+          Number.isFinite(leaseUntil) && leaseUntil > 0 && leaseUntil > Date.now();
+        if (activeSession.status === 'submitting' && leaseActive) {
+          return {
+            kind: 'action_conflict',
+            payload: {
+              sessionId: activeSession.id,
+              entityType: adapter.entityType,
+              actionType: adapter.actionType,
+              message: '上一笔写操作正在提交中，请稍后再试。',
+              successMessage: '上一笔写操作正在提交中，请稍后再试。',
+            },
+          };
+        }
+        if (
+          activeSession.status === 'collecting' ||
+          activeSession.status === 'awaiting_confirmation'
+        ) {
+          const oldAdapter = this.getActionAdapter(activeSession.entity_type) || adapter;
+          const oldSlots = parseJsonObject(activeSession.slots_json, {});
+          const oldPreview = parseJsonObject(activeSession.preview_json, {});
+          const cancelRes = await this.sessionStore.updateSession(activeSession.id, {
+            userId: normalizedUserId,
+            status: 'cancelled',
+            slots: redactSensitiveSlots(oldAdapter, oldSlots),
+            preview: redactPreview(oldAdapter, oldPreview),
+            leaseUntil: null,
+            expectedVersion: activeSession.version ?? null,
+          });
+          if (cancelRes?.updated === false) {
+            return {
+              kind: 'action_conflict',
+              payload: {
+                sessionId: activeSession.id,
+                entityType: adapter.entityType,
+                actionType: adapter.actionType,
+                message: '当前操作会话状态已变化，请刷新后重试。',
+                successMessage: '当前操作会话状态已变化，请刷新后重试。',
+              },
+            };
+          }
+        }
+      }
+    }
+
+    const mergedSlots = await this.#applySlotResolvers(adapter.entityType, {
+      ...(contextualSlots && typeof contextualSlots === 'object' ? contextualSlots : {}),
+      ...(slots && typeof slots === 'object' ? slots : {}),
+    });
     const missingSlots = this.#getMissingSlots(adapter, mergedSlots);
 
+    let precomputedSummary = null;
+    if (
+      missingSlots.length === 0 &&
+      typeof this.domainValidators?.[adapter.entityType] === 'function'
+    ) {
+      try {
+        const validated = await this.domainValidators[adapter.entityType](mergedSlots, {
+          ...this.previewDeps,
+          user,
+        });
+        precomputedSummary = validated?.summary || null;
+      } catch (err) {
+        return {
+          kind: 'proposal_rejected',
+          payload: {
+            entityType: adapter.entityType,
+            actionType: adapter.actionType,
+            message: String(err?.message || '提案参数未通过校验').slice(0, 300),
+          },
+        };
+      }
+    }
+
+    return this.#createDraftSession({
+      adapter,
+      normalizedUserId,
+      user,
+      mergedSlots,
+      actorScopeHash: currentActorScopeHash,
+      precomputedSummary,
+    });
+  }
+
+  #findAdapterByActionType(actionType) {
+    return typeof this.getActionAdapterByActionType === 'function'
+      ? this.getActionAdapterByActionType(actionType)
+      : null;
+  }
+
+  async #createDraftSession({
+    adapter,
+    normalizedUserId,
+    user,
+    mergedSlots,
+    actorScopeHash,
+    precomputedSummary = null,
+  }) {
+    const missingSlots = this.#getMissingSlots(adapter, mergedSlots);
     // 先生成 sessionId 再加密，保证从首轮起即强制绑定完整 AAD（sessionId|userId|entityType|slotKey）
     const newSessionId = generateId();
     const cryptoContext = {
@@ -260,7 +423,7 @@ export class AIActionOrchestrator {
         status: 'collecting',
         slots: persistedSlots,
         idempotencyKey,
-        actorScopeHash: currentActorScopeHash,
+        actorScopeHash,
         effectStatus: 'none',
       });
 
@@ -269,6 +432,7 @@ export class AIActionOrchestrator {
         payload: {
           sessionId: newSessionId,
           entityType: adapter.entityType,
+          actionType: adapter.actionType,
           missingSlots,
           prompt: this.#buildPrompt(adapter, missingSlots, mergedSlots),
           fields: this.#buildFieldMeta(adapter, missingSlots, mergedSlots),
@@ -276,7 +440,7 @@ export class AIActionOrchestrator {
       };
     }
 
-    const preview = this.#buildPreview(adapter, mergedSlots);
+    const preview = await this.#buildPreview(adapter, mergedSlots, user, precomputedSummary);
     await this.sessionStore.createSession({
       id: newSessionId,
       userId: normalizedUserId,
@@ -286,7 +450,7 @@ export class AIActionOrchestrator {
       slots: persistedSlots,
       preview,
       idempotencyKey,
-      actorScopeHash: currentActorScopeHash,
+      actorScopeHash,
       effectStatus: 'none',
     });
 
@@ -295,6 +459,7 @@ export class AIActionOrchestrator {
       payload: {
         sessionId: newSessionId,
         entityType: adapter.entityType,
+        actionType: adapter.actionType,
         title: preview.title,
         summary: preview.summary,
       },
@@ -334,8 +499,8 @@ export class AIActionOrchestrator {
     // 权限变更或门店作用域变化：立即取消草稿并拒绝继续推进/确认
     const scopeChanged = Boolean(
       session.actor_scope_hash &&
-        actorScopeHash &&
-        String(session.actor_scope_hash) !== String(actorScopeHash)
+      actorScopeHash &&
+      String(session.actor_scope_hash) !== String(actorScopeHash)
     );
     if (scopeChanged || !(await this.canAccessAction(user, adapter))) {
       await this.sessionStore.updateSession(session.id, {
@@ -399,7 +564,11 @@ export class AIActionOrchestrator {
     if (session.status === 'collecting' && !confirmation) {
       const extractedSlots = this.extractActionSlots(adapter.entityType, text);
       const incomingKeys = new Set(Object.keys(extractedSlots || {}));
-      const nextSlots = this.#mergeCollectedSlots(adapter.entityType, persistedSlots, extractedSlots);
+      const nextSlots = this.#mergeCollectedSlots(
+        adapter.entityType,
+        persistedSlots,
+        extractedSlots
+      );
       const normalizedText = String(text || '').trim();
       const chosenSlot = this.#applyCandidateChoiceFromText(nextSlots, normalizedText);
       if (chosenSlot) {
@@ -466,7 +635,35 @@ export class AIActionOrchestrator {
         };
       }
 
-      const nextPreview = this.#buildPreview(adapter, nextSlots);
+      let nextPreview;
+      try {
+        nextPreview = await this.#buildPreview(adapter, nextSlots, user);
+      } catch (previewErr) {
+        if (!previewErr?.isPreWrite) throw previewErr;
+        // 领域预校验未通过（如库存不足、非法状态流转）：回滚到本轮前的已加密槽位并继续补槽，绝不中断会话
+        await this.sessionStore.updateSession(session.id, {
+          userId,
+          status: 'collecting',
+          slots: persistedSlots,
+          expectedVersion: session.version ?? null,
+        });
+        const missingToReport =
+          missingSlots.length > 0 ? missingSlots : this.#getRequiredSlots(adapter, nextSlots);
+        const labels = this.#buildFieldMeta(adapter, missingToReport, nextSlots).map(
+          (f) => f.label
+        );
+        return {
+          kind: 'slot_request',
+          payload: {
+            sessionId: session.id,
+            entityType: session.entity_type,
+            actionType: adapter.actionType,
+            missingSlots: missingToReport,
+            prompt: `${previewErr.message}。请重新确认或补充：${labels.join('、')}`,
+            fields: this.#buildFieldMeta(adapter, missingToReport, nextSlots),
+          },
+        };
+      }
       const previewUpdateRes = await this.sessionStore.updateSession(session.id, {
         userId,
         status: 'awaiting_confirmation',
@@ -623,10 +820,22 @@ export class AIActionOrchestrator {
     };
   }
 
-  #buildPreview(adapter, slots) {
+  async #buildPreview(adapter, slots, user = null, precomputedSummary = null) {
+    let summary = precomputedSummary;
+    if (!summary && typeof this.domainValidators?.[adapter.entityType] === 'function') {
+      const validated = await this.domainValidators[adapter.entityType](slots, {
+        ...this.previewDeps,
+        user,
+      });
+      summary = validated?.summary || null;
+    }
+    const safeSummary =
+      summary && typeof summary === 'object'
+        ? redactSensitiveSlots(adapter, summary)
+        : redactSensitiveSlots(adapter, slots);
     return {
-      title: `${adapter.entityType} 创建预览`,
-      summary: redactSensitiveSlots(adapter, slots),
+      title: adapter.previewTitle || `${adapter.entityType} 创建预览`,
+      summary: safeSummary,
     };
   }
 

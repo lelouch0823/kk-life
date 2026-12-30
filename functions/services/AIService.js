@@ -44,6 +44,7 @@ import {
   createAIUsageDailyRecord,
 } from '../ai/telemetry.js';
 import { OrderCreationService } from './OrderCreationService.js';
+import { OrderStateTransitionService } from './OrderStateTransitionService.js';
 import { ProductCatalogService } from './ProductCatalogService.js';
 import { executeToolCalls, createStreamToolExecutor } from './ai-tool-orchestrator.js';
 import { prepareAIRequest } from './ai-request-preparer.js';
@@ -112,6 +113,9 @@ export class AIService {
       fileRepo: deps.fileRepo || new FileRepository(db),
       spaceRepo: deps.spaceRepo || new SpaceRepository(db),
       albumRepo: deps.albumRepo || new AlbumRepository(db),
+      orderStateTransitionService:
+        deps.orderStateTransitionService || new OrderStateTransitionService(db),
+      visualSearchService: deps.visualSearchService || null,
     };
   }
 
@@ -183,7 +187,7 @@ export class AIService {
           const service = new ProductCatalogService(this.db);
           return service.createProduct(ctx, body, options);
         },
-        repos: { productRepo: this.repos.productRepo, variantRepo: this.repos.variantRepo },
+        repos: { ...this.repos },
       },
     });
   }
@@ -434,9 +438,12 @@ export class AIService {
         };
       }
 
-      // 常规 AI 调用（复用请求准备阶段已按 RBAC 过滤的工具列表，保证 <capabilities> 与实际上下文工具 100% 一致）
+      // 常规 AI 调用（支持 vision + tools 模型在发图时继续调用工具；不支持该能力的模型优雅回退纯视觉描述）
+      const visionOnlyFallback = visionFirst && !ctx.visionToolsEnabled;
+      const isSafetyDegradedForTools =
+        Boolean(safetyCheck.disableTools) || safetyCheck.decision === 'degrade';
       const tools =
-        visionFirst || safetyCheck.disableTools
+        visionOnlyFallback || isSafetyDegradedForTools
           ? []
           : Array.isArray(ctx.availableTools)
             ? ctx.availableTools
@@ -445,16 +452,24 @@ export class AIService {
       const resolveToolActionScope = (action) => resolveActionScope(user, action);
       const maxToolRounds = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOL_ROUNDS, 3);
       const maxToolsPerRound = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOLS_PER_ROUND, 8);
+      const proposalState = { claimed: false, sessionId: null };
+      const runtimeEnvForTools = { ...(c?.env || {}), ...envWithSignal, DB: this.db };
       const toolRuntimeContext = {
         ...this.repos,
         db: this.db,
         c,
-        env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
+        env: runtimeEnvForTools,
         authzUser: user,
+        proposalState,
+        imageUrls: ctx.imageUrls || [],
         authzContext: {
           user,
           c,
-          env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
+          env: runtimeEnvForTools,
+          clientContext: ctx.clientContext || {},
+          proposalState,
+          imageUrls: ctx.imageUrls || [],
+          disableTools: isSafetyDegradedForTools,
           resolveActionScope: resolveToolActionScope,
           allowedToolNames,
         },
@@ -464,6 +479,7 @@ export class AIService {
       let totalRetries = 0;
       let toolRounds = 0;
       const executedToolNameSet = new Set();
+      let pendingProposal = null;
 
       try {
         response = await callAI(messages, tools, envWithSignal);
@@ -481,7 +497,7 @@ export class AIService {
           selectedModel: response?._meta?.model,
           switched: response?._meta?.switched,
           visionFirst,
-          toolsEnabled: !visionFirst && tools.length > 0,
+          toolsEnabled: !visionOnlyFallback && tools.length > 0,
           phase: 'initial',
         });
 
@@ -505,6 +521,17 @@ export class AIService {
           });
           for (const toolName of orchestrated?.executedToolNames || []) {
             executedToolNameSet.add(toolName);
+          }
+          if (!pendingProposal && Array.isArray(orchestrated?.results)) {
+            for (const item of orchestrated.results) {
+              if (item?.status === 'success' && item?.output?.__aiActionProposal) {
+                pendingProposal = {
+                  kind: item.output.kind,
+                  payload: item.output.payload || {},
+                };
+                break;
+              }
+            }
           }
           requestContext.addSpan(
             createAISpanRecord({
@@ -590,7 +617,16 @@ export class AIService {
           finalStatus: 'completed',
         },
       });
-      return { message: response?.choices?.[0]?.message || { role: 'assistant', content: '' } };
+      const finalMessage = response?.choices?.[0]?.message || { role: 'assistant', content: '' };
+      if (pendingProposal) {
+        return {
+          message: {
+            ...finalMessage,
+            action: { kind: pendingProposal.kind, payload: pendingProposal.payload },
+          },
+        };
+      }
+      return { message: finalMessage };
     } finally {
       requestContext?.dispose?.();
     }
@@ -695,24 +731,35 @@ export class AIService {
       }
 
       // 常规流式调用
+      const visionOnlyFallback = visionFirst && !ctx.visionToolsEnabled;
+      const isSafetyDegradedForTools =
+        Boolean(safetyCheck.disableTools) || safetyCheck.decision === 'degrade';
       const tools =
-        visionFirst || safetyCheck.disableTools
+        visionOnlyFallback || isSafetyDegradedForTools
           ? []
           : Array.isArray(ctx.availableTools)
             ? ctx.availableTools
             : await filterAIToolsForUser(AI_TOOLS, user);
       const allowedToolNames = new Set(tools.map((t) => t?.function?.name).filter(Boolean));
       const resolveToolActionScope = (action) => resolveActionScope(user, action);
+      const proposalState = { claimed: false, sessionId: null };
+      const runtimeEnvForTools = { ...(c?.env || {}), ...envWithSignal, DB: this.db };
       const executeTool = createStreamToolExecutor({
         ...this.repos,
         db: this.db,
         c,
-        env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
+        env: runtimeEnvForTools,
+        proposalState,
+        imageUrls: ctx.imageUrls || [],
         authzUser: user,
         authzContext: {
           user,
           c,
-          env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
+          env: runtimeEnvForTools,
+          clientContext: ctx.clientContext || {},
+          proposalState,
+          imageUrls: ctx.imageUrls || [],
+          disableTools: isSafetyDegradedForTools,
           resolveActionScope: resolveToolActionScope,
           allowedToolNames,
         },
@@ -741,7 +788,7 @@ export class AIService {
           selectedModel: streamResult.model,
           switched: streamResult.switched,
           visionFirst,
-          toolsEnabled: !visionFirst && tools.length > 0,
+          toolsEnabled: !visionOnlyFallback && tools.length > 0,
           phase: 'initial',
         });
 

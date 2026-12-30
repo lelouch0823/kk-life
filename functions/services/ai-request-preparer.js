@@ -7,7 +7,11 @@
 import { SYSTEM_PROMPT } from '../utils/ai-utils.js';
 import { AI_TOOLS } from '../ai/tools/registry.js';
 import { filterAIToolsForUser } from '../utils/ai-tool-executor.js';
-import { prepareConversationRequest } from '../ai/conversation-service.js';
+import {
+  prepareConversationRequest,
+  hasImageInLatestUserTurn,
+} from '../ai/conversation-service.js';
+import { inferModelSupportsVisionTools } from '../ai/model-policy.js';
 import { createAIRequestContext } from '../ai/request-context.js';
 import { createAITelemetryWriter } from '../ai/telemetry-writer.js';
 import { validateAIRequest } from '../ai/input-validator.js';
@@ -114,13 +118,23 @@ export async function prepareAIRequest({
     resolveAvailableTools(),
   ]);
   const allowedToolNames = availableTools.map((tool) => tool?.function?.name).filter(Boolean);
+  const primaryModel =
+    String(envWithSignal.AI_MODELS || '')
+      .split(/[,，\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)[0] || '';
+  const visionToolsEnabled =
+    hasImageInLatestUserTurn(Array.isArray(rawHistory) ? rawHistory : []) &&
+    inferModelSupportsVisionTools(primaryModel) &&
+    allowedToolNames.length > 0;
   const prepared = await prepareConversationRequest({
     history: rawHistory,
     runtimeEnv: envWithSignal,
     channel: routeType,
+    visionToolsEnabled,
     basePrompt: SYSTEM_PROMPT(todayDate, clientContext, { allowedActions, allowedToolNames }),
   });
-  const { visionFirst, latestUserText, messages, telemetry, history } = prepared;
+  const { visionFirst, latestUserText, messages, telemetry, history, imageUrls } = prepared;
   const safetyCheck = validateAIRequest({
     history: rawHistory,
     limits: {
@@ -148,6 +162,8 @@ export async function prepareAIRequest({
     telemetryWriter,
     envWithSignal,
     visionFirst,
+    visionToolsEnabled,
+    imageUrls: Array.isArray(imageUrls) ? imageUrls : [],
     latestUserText,
     messages,
     inputSummary: telemetry.inputSummary,

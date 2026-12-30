@@ -118,6 +118,7 @@
               :action="actionCard"
               @select="handleCandidateSelect"
               @confirm="confirmAction"
+              @cancel="cancelAction"
             />
           </div>
           <!-- Input Area -->
@@ -788,15 +789,26 @@ const handleClearConfirm = () => {
   showClearConfirm.value = false;
 };
 
+const pendingActionSessionId = ref(null);
+
 const confirmAction = async () => {
   if (isStreamingLoading.value || isAIStreaming.value) return;
+  pendingActionSessionId.value = actionCard.value?.sessionId || null;
   userInput.value = t('common.confirm');
+  await sendMessage();
+};
+
+const cancelAction = async () => {
+  if (isStreamingLoading.value || isAIStreaming.value) return;
+  pendingActionSessionId.value = actionCard.value?.sessionId || null;
+  userInput.value = t('common.cancel', '取消');
   await sendMessage();
 };
 
 const handleCandidateSelect = async ({ candidate } = {}) => {
   const value = String(candidate?.value || '').trim();
   if (!value || isStreamingLoading.value || isAIStreaming.value) return;
+  pendingActionSessionId.value = actionCard.value?.sessionId || null;
   userInput.value = value;
   await sendMessage();
 };
@@ -810,6 +822,8 @@ const sendMessage = async () => {
     return;
 
   const userQuery = userInput.value.trim();
+  const explicitActionSessionId = pendingActionSessionId.value;
+  pendingActionSessionId.value = null;
   const currentImage = attachedImage.value;
   const userParts = [];
   if (userQuery) {
@@ -848,7 +862,9 @@ const sendMessage = async () => {
   try {
     await startAIStream({
       messages: historyToSend,
-      context: context.value,
+      context: explicitActionSessionId
+        ? { ...context.value, actionSessionId: explicitActionSessionId }
+        : context.value,
     });
 
     if (currentSeq !== sendSeq) return;

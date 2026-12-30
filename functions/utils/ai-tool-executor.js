@@ -40,7 +40,16 @@ export async function filterAIToolsForUser(tools = [], user = null) {
 
 function isSafeDomainError(err) {
   const status = Number(err?.statusCode ?? err?.status ?? 0);
-  return status === 400 || status === 403 || status === 404 || status === 422;
+  return (
+    status === 400 ||
+    status === 403 ||
+    status === 404 ||
+    status === 409 ||
+    status === 413 ||
+    status === 422 ||
+    status === 429 ||
+    status === 503
+  );
 }
 
 /**
@@ -54,7 +63,7 @@ export async function executeAITool(name, args, repos) {
   const authzContext = repos?.authzContext || null;
   const authzUser = authzContext?.user || repos?.authzUser || null;
 
-  if (!authzUser) {
+  if (!authzUser || authzContext?.disableTools === true) {
     return { error: true, message: 'AI tool permission denied' };
   }
 
@@ -126,16 +135,24 @@ export async function executeAITool(name, args, repos) {
       db: repos?.db || authzContext?.db || null,
       c: authzContext?.c || repos?.c || null,
       env: authzContext?.env || repos?.env || null,
+      proposalState: authzContext?.proposalState || repos?.proposalState || null,
+      imageUrls: authzContext?.imageUrls || repos?.imageUrls || [],
     });
     return finalize(result);
   } catch (err) {
     if (isSafeDomainError(err)) {
+      const status = Number(err?.statusCode ?? err?.status);
       aiLogger.warn('[AI Tool]', {
         event: 'tool_domain_rejected',
         name,
-        status: Number(err?.statusCode ?? err?.status),
+        status,
       });
-      return finalize({ error: true, message: String(err?.message || '请求被拒绝').slice(0, 200) });
+      return finalize({
+        error: true,
+        message: String(err?.message || '请求被拒绝').slice(0, 200),
+        statusCode: status,
+        ...(err?.code ? { code: String(err.code).slice(0, 64) } : {}),
+      });
     }
     aiLogger.error('[AI Tool]', {
       event: 'tool_execution_error',

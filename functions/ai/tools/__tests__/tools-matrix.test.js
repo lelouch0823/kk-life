@@ -216,13 +216,11 @@ describe('M1 新增只读工具矩阵', () => {
 
   it('getStoreInventory: 越界 storeId 直接拒绝且不调用底层列表，variantIds 走可见性策略', async () => {
     const storeInventoryService = {
-      listStoreInventory: vi
-        .fn()
-        .mockResolvedValue({
-          store: { id: 'store-A' },
-          results: [{ variantId: 'v1', onHand: 3 }],
-          total: 1,
-        }),
+      listStoreInventory: vi.fn().mockResolvedValue({
+        store: { id: 'store-A' },
+        results: [{ variantId: 'v1', onHand: 3 }],
+        total: 1,
+      }),
       resolveVisibleStoreInventory: vi.fn().mockResolvedValue({
         v1: {
           visibilityMode: 'availability_only',

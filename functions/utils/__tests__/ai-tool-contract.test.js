@@ -120,6 +120,16 @@ const EXPECTED_TOOL_PERMISSIONS = {
   searchFiles: 'files:read',
   searchSpaces: 'spaces:read',
   listAlbums: 'files:read',
+  visualSearchProducts: 'products:read',
+  propose_create_customer: 'orders:manage',
+  propose_create_order: 'orders:manage',
+  propose_create_product: 'products:manage',
+  propose_create_purchase_order: 'products:manage',
+  propose_create_salesperson: 'users:write',
+  propose_add_customer_communication: 'orders:manage',
+  propose_transition_order_status: 'orders:manage',
+  propose_transition_purchase_order_status: 'products:manage',
+  propose_create_store_transfer: 'orders:manage',
 };
 
 function createRouteApp(user, db) {
@@ -182,7 +192,9 @@ describe('AI 工具清单一致性契约', () => {
     const allNames = AI_TOOLS.map((t) => t.function.name);
     const expectedNamesByRole = {
       admin: [...allNames].sort(),
-      manager: allNames.filter((n) => n !== 'searchAuditLogs').sort(),
+      manager: allNames
+        .filter((n) => n !== 'searchAuditLogs' && n !== 'propose_create_salesperson')
+        .sort(),
       buyer: [
         'searchProducts',
         'searchVariants',
@@ -207,6 +219,10 @@ describe('AI 工具清单一致性契约', () => {
         'searchSpaces',
         'listNotifications',
         'globalSearch',
+        'visualSearchProducts',
+        'propose_create_product',
+        'propose_create_purchase_order',
+        'propose_transition_purchase_order_status',
       ].sort(),
       store_manager: [
         'getOrderStats',
@@ -233,6 +249,13 @@ describe('AI 工具清单一致性契约', () => {
         'searchSpaces',
         'listNotifications',
         'globalSearch',
+        'visualSearchProducts',
+        'propose_create_customer',
+        'propose_create_order',
+        'propose_add_customer_communication',
+        'propose_transition_order_status',
+        'propose_create_store_transfer',
+        'propose_create_salesperson',
       ].sort(),
       viewer: [
         'getOrderStats',
@@ -254,6 +277,7 @@ describe('AI 工具清单一致性契约', () => {
         'listAlbums',
         'searchSpaces',
         'globalSearch',
+        'visualSearchProducts',
       ].sort(),
       auditor: ['searchAuditLogs'],
       user: [

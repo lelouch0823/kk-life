@@ -161,3 +161,48 @@ export function resetModelHealthStatsForTests() {
   MODEL_COOLDOWNS.clear();
   MODEL_HEALTH.clear();
 }
+
+const VISION_MODEL_PATTERNS = Object.freeze([
+  /\bvision\b/i,
+  /\bmultimodal\b/i,
+  /\b4o\b/i,
+  /\bomni\b/i,
+  /\bgemini\b/i,
+  /\bclaude[-_. ]?3(?:[-_. ]?\d+)?\b/i,
+  /\bclaude[-_. ]?(?:sonnet|opus|haiku)[-_. ]?4\b/i,
+  /\bqwen\d*(?:\.\d+)?[-_. ]?vl\b/i,
+  /\bglm[-_. ]?4v\b/i,
+  /\binternvl\b/i,
+  /\bminicpm[-_. ]?v\b/i,
+  /\bllava\b/i,
+  /\bpixtral\b/i,
+  /\bgpt[-_. ]?4(?:\.\d+)?[-_. ]?o\b/i,
+  /\bgpt[-_. ]?4\.1\b/i,
+  /\bgpt[-_. ]?5(?:\.\d+)?/i,
+]);
+
+/**
+ * 明确支持「多模态图像输入 + Function Calling 工具调用」协同的模型模式：
+ * 采取保守白名单策略；未命中的模型在发图场景回退到纯视觉描述（tools=[]），确保稳定性。
+ */
+const VISION_WITH_TOOLS_MODEL_PATTERNS = Object.freeze([
+  /\bgpt[-_. ]?4o\b/i,
+  /\bgpt[-_. ]?4\.1\b/i,
+  /\bgpt[-_. ]?5(?:\.\d+)?(?:[-_. ]?(?:pro|mini|nano))?\b/i,
+  /\bclaude[-_. ]?3(?:[-_. ]?\d+)?\b/i,
+  /\bclaude[-_. ]?(?:sonnet|opus|haiku)[-_. ]?4\b/i,
+  /\bgemini[-_. ]?(?:1\.5|2(?:\.\d+)?|3(?:\.\d+)?)/i,
+  /\bqwen\d*(?:\.\d+)?[-_. ]?vl[-_. ]?(?:max|plus|turbo)/i,
+]);
+
+export function inferModelSupportsVision(modelName = '') {
+  const normalized = String(modelName || '').trim();
+  if (!normalized) return false;
+  return VISION_MODEL_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export function inferModelSupportsVisionTools(modelName = '') {
+  const normalized = String(modelName || '').trim();
+  if (!normalized) return false;
+  return VISION_WITH_TOOLS_MODEL_PATTERNS.some((pattern) => pattern.test(normalized));
+}
