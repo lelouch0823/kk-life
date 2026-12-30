@@ -521,3 +521,43 @@ export async function resolveTransferVariantSlot(rawValue, { variantRepo } = {})
   }
   return '';
 }
+
+/**
+ * 将调拨单 ID 或调拨单号（TRF-...）解析为调拨单 ID（按门店作用域限定检索范围，防跨店枚举）
+ */
+export async function resolveStoreTransferReferenceSlot(
+  rawValue,
+  { storeInventoryService, scope = null } = {}
+) {
+  const query = String(rawValue || '').trim();
+  if (!query || !storeInventoryService) return rawValue;
+
+  if (typeof storeInventoryService.getTransferById === 'function') {
+    const direct = await storeInventoryService.getTransferById(query);
+    if (direct?.id) return direct.id;
+  }
+
+  if (typeof storeInventoryService.searchTransfersByNo === 'function') {
+    const matches = await storeInventoryService.searchTransfersByNo(query, {
+      scope,
+      limit: 5,
+    });
+    const items = Array.isArray(matches) ? matches.filter(Boolean) : [];
+    const exact = items.filter(
+      (item) => String(item.transferNo || '').toUpperCase() === query.toUpperCase()
+    );
+    if (exact.length === 1) return exact[0].id;
+    if (items.length === 1) return items[0].id;
+    if (items.length > 1) {
+      return buildCandidateResult(
+        items.slice(0, 5).map((item) => ({
+          value: item.id,
+          label: item.transferNo || item.id,
+          description: `${item.fromStoreName || item.fromStoreId || ''} → ${item.toStoreName || item.toStoreId || ''} · ${item.status || ''}`,
+        })),
+        query
+      );
+    }
+  }
+  return rawValue;
+}

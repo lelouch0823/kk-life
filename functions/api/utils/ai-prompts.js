@@ -63,6 +63,8 @@ const CAPABILITY_GROUPS = [
       { tool: 'getRecentPendingOrders', desc: '最近待处理订单' },
       { tool: 'searchOrders', desc: '按状态/关键字分页搜索订单' },
       { tool: 'getOrderDetail', desc: '单笔订单明细与操作时间线' },
+      { tool: 'getOrderPayments', desc: '订单收付款汇总与近期收退款流水（需 orders:manage）' },
+      { tool: 'getOrderLogistics', desc: '订单物流运单与轨迹节点' },
       { tool: 'getReceivablesSummary', desc: '应收账款汇总、账龄与 Top 欠款客户' },
     ],
   },
@@ -150,6 +152,10 @@ const CAPABILITY_GROUPS = [
       { tool: 'propose_transition_order_status', desc: '提案单笔订单状态流转（不支持作废终态）' },
       { tool: 'propose_transition_purchase_order_status', desc: '提案单张采购单状态流转' },
       { tool: 'propose_create_store_transfer', desc: '提案发起门店调拨单' },
+      {
+        tool: 'propose_transition_store_transfer',
+        desc: '提案门店调拨审批/发货/签收/取消流转（含库存影响说明）',
+      },
     ],
   },
 ];
@@ -222,6 +228,7 @@ const ACTION_ENTITY_LABELS = Object.freeze({
   order_transition: '订单状态流转',
   purchase_order_transition: '采购单状态流转',
   store_transfer: '门店调拨单',
+  store_transfer_transition: '门店调拨流转',
 });
 
 export const SYSTEM_PROMPT = (date, context = {}, options = {}) => {
@@ -240,7 +247,7 @@ export const SYSTEM_PROMPT = (date, context = {}, options = {}) => {
     : false;
   const writeBoundaryRule = hasProposalTools
     ? `4. **受控写提案铁律（两阶段确认）**:
-   - 当用户要求创建客户/订单/商品/采购单/销售员、添加客户沟通记录、流转订单或采购单状态、发起门店调拨，且上方 \`<capabilities>\` 列出了对应 \`propose_*\` 工具时：先用必要的只读工具查清真实 ID、当前状态与库存（严禁臆造 ID），再调用对应 \`propose_*\` 工具生成提案草稿。
+   - 当用户要求创建客户/订单/商品/采购单/销售员、添加客户沟通记录、流转订单或采购单状态、发起门店调拨或办理调拨审批/发货/签收/取消，且上方 \`<capabilities>\` 列出了对应 \`propose_*\` 工具时：先用必要的只读工具查清真实 ID、当前状态与库存（严禁臆造 ID），再调用对应 \`propose_*\` 工具生成提案草稿。
    - \`propose_*\` 工具只生成 \`action_preview\`（预览卡）或 \`slot_request\`（补充信息卡），**绝不直接写入业务数据**。生成后你必须简短告知用户“已生成预览/补充卡片，请您核对后点击确认按钮（或回复‘确认’）才会正式生效”。
    - 你**永远没有权限替用户确认或提交写操作**：用户未明确点击确认/回复“确认”前，严禁声称已完成创建、状态流转或库存变更。
    - 单轮最多只生成一个写提案草稿；若工具返回“本轮已生成提案”或“提案被拒绝”，按提示引导用户处理当前提案或修正参数，不要反复调用多个提案工具。

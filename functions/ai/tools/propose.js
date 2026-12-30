@@ -21,6 +21,7 @@ function pickAllowedSlots(schemaArgs, adapter) {
   const lookupHints = [
     'orderNo',
     'poNo',
+    'transferNo',
     'customerName',
     'fromStore',
     'toStore',
@@ -512,6 +513,35 @@ export const proposeTools = [
         variantId: RequiredText(120).optional(),
         quantity: z.union([z.number(), z.string()]).optional(),
         note: ShortString(300),
+      })
+      .passthrough(),
+  }),
+  makeProposalTool({
+    name: 'propose_transition_store_transfer',
+    actionType: 'transition_store_transfer',
+    permission: 'orders:manage',
+    extraPermissions: ['stores:read'],
+    description:
+      '生成“门店调拨单审批/发货/签收/取消流转”两阶段确认草稿（不落库）。transferId 支持调拨单UUID或调拨单号（TRF-...）；action 支持 approve（审批通过）、dispatch（确认发货并扣减调出仓现货）、receive（确认签收并增加调入仓现货）、cancel（取消调拨单，可附 cancelReason）。严格按调出仓/调入仓归属与调拨状态机校验，预览明示库存影响，须用户本人确认后才执行。',
+    parameters: {
+      type: 'object',
+      properties: {
+        transferId: { type: 'string', description: '调拨单UUID或调拨单号 TRF-...（必填）' },
+        transferNo: { type: 'string', description: '调拨单号 TRF-...（与 transferId 二选一）' },
+        action: {
+          type: 'string',
+          enum: ['approve', 'dispatch', 'receive', 'cancel'],
+          description: '流转动作：approve 审批通过 / dispatch 发货 / receive 签收 / cancel 取消',
+        },
+        cancelReason: { type: 'string', description: '取消原因（action 为 cancel 时可选填写）' },
+      },
+      required: ['action'],
+    },
+    argSchema: z
+      .object({
+        transferId: RequiredText(120).optional(),
+        action: RequiredText(40).optional(),
+        cancelReason: ShortString(300),
       })
       .passthrough(),
   }),

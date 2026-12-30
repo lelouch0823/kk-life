@@ -4,7 +4,7 @@
  * - 强制 resolveActionScope(user, requiredPermission) 动作级门店隔离与成本/敏感字段保护
  */
 import { BadRequestError, ConflictError, ForbiddenError } from '../lib/hono/errors.js';
-import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
+import { resolveActionScope, resolveDataScope } from '../lib/hono/_shared/data-scope.js';
 import {
   ORDER_RESERVATION_ACTIVE_STATUSES,
   ORDER_CANONICAL_STATUSES,
@@ -15,6 +15,12 @@ import { COMMUNICATION_TYPES, CreateCommunicationSchema } from '../lib/hono/sche
 import { PURCHASE_ORDER_TARGET_STATUSES } from '../lib/hono/schemas/purchase-order.js';
 import { CreateStoreTransferSchema } from '../lib/hono/schemas/store.js';
 import { buildVariantDisplayName } from '../lib/utils/variant-meta.js';
+import {
+  STORE_TRANSFER_TRANSITION_ACTIONS,
+  STORE_TRANSFER_TRANSITION_TARGET_STATUS,
+  getStoreTransferActionLabel,
+  mapStoreTransferActionSlot,
+} from './adapters/store-transfer-transition.js';
 import { z } from 'zod';
 
 export const PURCHASE_ORDER_VALID_TRANSITIONS = Object.freeze({
@@ -412,6 +418,210 @@ export async function validateStoreTransferSlots(slots = {}, deps = {}) {
       variantLabel,
       quantity: validated.quantity,
       ...(validated.note ? { note: validated.note } : {}),
+    },
+  };
+}
+
+const TRANSFER_STATUS_LABELS = Object.freeze({
+  requested: '待审批',
+  approved: '已审批',
+  in_transit: '运输中',
+  received: '已签收',
+  cancelled: '已取消',
+});
+
+const TRANSFER_ACTION_ALLOWED_FROM_STATUS = Object.freeze({
+  approve: ['requested'],
+  dispatch: ['requested', 'approved'],
+  receive: ['in_transit'],
+  cancel: ['requested', 'approved', 'in_transit'],
+});
+
+async function loadTransferByReference(storeInventoryService, ref, scope) {
+  if (typeof storeInventoryService.getTransferById === 'function') {
+    const byId = await storeInventoryService.getTransferById(ref);
+    if (byId) return byId;
+  } else if (typeof storeInventoryService._getTransferByIdRaw === 'function') {
+    const byRawId = await storeInventoryService._getTransferByIdRaw(ref);
+    if (byRawId) return byRawId;
+  }
+
+  if (typeof storeInventoryService.searchTransfersByNo === 'function') {
+    const matches = await storeInventoryService.searchTransfersByNo(ref, {
+      scope,
+      limit: 5,
+    });
+    const list = Array.isArray(matches) ? matches : [];
+    const exact = list.find(
+      (item) => String(item?.transferNo || '').toUpperCase() === ref.toUpperCase()
+    );
+    return exact || list[0] || null;
+  }
+  return null;
+}
+
+/**
+ * 门店调拨单状态流转（approve / dispatch / receive / cancel）领域守卫
+ * - OPA 双权限 orders:manage + stores:read（extraPermissions 由网关与 canAccessAction 强制）
+ * - 调出仓归属才可 approve/dispatch，调入仓归属才可 receive，cancel 遵循 HTTP store-transfers 路由同一规则
+ * - 直接 dry-run 调用 StoreInventoryService.prepareTransitionTransferBatch（纯构建 SQL 计划，绝不执行），100% 复用底层状态机与归属守卫
+ */
+export async function validateStoreTransferTransitionSlots(slots = {}, deps = {}) {
+  const { storeInventoryService, user } = deps;
+  if (!storeInventoryService) {
+    throw preWriteError(new BadRequestError('门店调拨数据服务不可用'));
+  }
+
+  const orderScope = resolveActionScope(user, 'orders:manage');
+  if (orderScope.mode === 'none') {
+    throw preWriteError(new ForbiddenError('当前账号没有门店调拨管理权限'));
+  }
+  const scope = resolveDataScope(user);
+  if (!scope || scope.mode === 'none') {
+    throw preWriteError(new ForbiddenError('当前账号没有门店调拨操作范围'));
+  }
+
+  const ref = String(slots.transferId || slots.transferNo || '').trim();
+  if (!ref) {
+    throw preWriteError(new BadRequestError('请提供调拨单 ID 或调拨单号（TRF-...）'));
+  }
+
+  const existing = await loadTransferByReference(storeInventoryService, ref, scope);
+  if (!existing) {
+    throw preWriteError(new BadRequestError(`调拨单「${ref.slice(0, 60)}」不存在`));
+  }
+
+  if (
+    scope.mode === 'stores' &&
+    !scope.storeIds?.includes(existing.fromStoreId) &&
+    !scope.storeIds?.includes(existing.toStoreId)
+  ) {
+    throw preWriteError(new ForbiddenError('无权操作与所辖门店无关的调拨单'));
+  }
+
+  const mappedAction = mapStoreTransferActionSlot(slots.action);
+  if (!STORE_TRANSFER_TRANSITION_ACTIONS.includes(mappedAction)) {
+    throw preWriteError(
+      new BadRequestError(
+        `不支持的调拨操作: ${String(slots.action || '').slice(0, 40)}（仅支持审批通过 approve、发货 dispatch、签收 receive、取消 cancel）`
+      )
+    );
+  }
+  const validated = assertZodPreWrite(
+    z.object({
+      transferId: z.string().trim().min(1),
+      action: z.enum(STORE_TRANSFER_TRANSITION_ACTIONS),
+      cancelReason: z.string().trim().max(300).nullable().optional(),
+    }),
+    {
+      transferId: String(existing.id),
+      action: mappedAction,
+      ...(slots.cancelReason !== undefined && slots.cancelReason !== null
+        ? { cancelReason: String(slots.cancelReason).trim() || null }
+        : {}),
+    },
+    'transition_store_transfer'
+  );
+  if (!validated.action) {
+    throw preWriteError(
+      new BadRequestError(
+        `不支持的调拨操作: ${String(slots.action || '').slice(0, 40)}（仅支持审批通过 approve、发货 dispatch、签收 receive、取消 cancel）`
+      )
+    );
+  }
+
+  // 前置状态机校验：底层 prepareTransitionTransferBatch 对 dispatch/receive/cancel 依赖执行期 SQL WHERE 条件兜底，
+  // 此处显式预检确保提案阶段（proposeDraft domainValidators）直接拒绝非法迁移，不生成注定失败的预览卡。
+  const allowedFromStatuses = TRANSFER_ACTION_ALLOWED_FROM_STATUS[validated.action] || [];
+  if (!allowedFromStatuses.includes(existing.status)) {
+    throw preWriteError(
+      new ConflictError(
+        `调拨单当前状态为「${TRANSFER_STATUS_LABELS[existing.status] || existing.status}」，不支持「${getStoreTransferActionLabel(validated.action)}」操作`
+      )
+    );
+  }
+
+  const actor = user || {};
+  if (typeof storeInventoryService.prepareTransitionTransferBatch === 'function') {
+    try {
+      await storeInventoryService.prepareTransitionTransferBatch(existing.id, validated.action, {
+        actor,
+        scope,
+        cancelReason: validated.cancelReason ?? null,
+      });
+    } catch (err) {
+      throw preWriteError(err);
+    }
+  } else {
+    // 纯内存兜底（仅在依赖未提供 dry-run 方法时使用，绝不放宽状态机或门店归属规则）
+    const allowedFrom = TRANSFER_ACTION_ALLOWED_FROM_STATUS[validated.action] || [];
+    if (!allowedFrom.includes(existing.status)) {
+      throw preWriteError(new ConflictError(`调拨单当前状态 ${existing.status} 不支持该流转操作`));
+    }
+    const inScope = (storeId) =>
+      scope.mode === 'global' ||
+      (Array.isArray(scope.storeIds) && scope.storeIds.includes(storeId));
+    if (
+      (validated.action === 'approve' || validated.action === 'dispatch') &&
+      !inScope(existing.fromStoreId)
+    ) {
+      throw preWriteError(new ForbiddenError('仅调出门店或总部有权执行该调拨操作'));
+    }
+    if (validated.action === 'receive' && !inScope(existing.toStoreId)) {
+      throw preWriteError(new ForbiddenError('仅调入门店或总部有权确认签收'));
+    }
+    if (validated.action === 'cancel') {
+      if (existing.status === 'in_transit' && !inScope(existing.fromStoreId)) {
+        throw preWriteError(new ForbiddenError('在途调拨单仅允许调出门店或总部取消'));
+      }
+      if (!inScope(existing.fromStoreId) && !inScope(existing.toStoreId)) {
+        throw preWriteError(new ForbiddenError('无权取消与所辖门店无关的调拨单'));
+      }
+    }
+  }
+
+  const targetStatus = STORE_TRANSFER_TRANSITION_TARGET_STATUS[validated.action];
+  const qty = Number(existing.quantity || 0);
+  const inventoryImpactByAction = {
+    approve: '审批通过后进入已审批状态，暂不立即变更门店现货库存',
+    dispatch: `确认发货后扣减调出仓现货 ${qty} 件（现货不足将无法提交）`,
+    receive: `确认签收后增加调入仓现货 ${qty} 件`,
+    cancel:
+      existing.status === 'in_transit'
+        ? `取消在途调拨单并回补调出仓现货 ${qty} 件`
+        : '取消调拨单（尚未发货，不变更门店现货库存）',
+  };
+  const actionLabel = getStoreTransferActionLabel(validated.action);
+  const fromStoreLabel = existing.fromStoreName || existing.fromStoreId || '';
+  const toStoreLabel = existing.toStoreName || existing.toStoreId || '';
+  const skuOrVariant = existing.variantSku || existing.variantLabel || existing.variantId || '';
+
+  return {
+    payload: {
+      transferId: String(existing.id),
+      action: validated.action,
+      cancelReason: validated.cancelReason ?? null,
+    },
+    summary: {
+      transferNo: existing.transferNo || existing.id,
+      routeLabel: `${fromStoreLabel} → ${toStoreLabel}`,
+      fromStoreId: existing.fromStoreId,
+      fromStoreName: fromStoreLabel,
+      toStoreId: existing.toStoreId,
+      toStoreName: toStoreLabel,
+      variantSku: existing.variantSku || '',
+      variantLabel:
+        [existing.productName, skuOrVariant].filter(Boolean).join(' · ') || skuOrVariant,
+      quantity: qty,
+      action: validated.action,
+      actionLabel,
+      currentStatus: existing.status,
+      currentStatusLabel: TRANSFER_STATUS_LABELS[existing.status] || existing.status,
+      targetStatus,
+      targetStatusLabel: TRANSFER_STATUS_LABELS[targetStatus] || targetStatus,
+      statusFlow: `${TRANSFER_STATUS_LABELS[existing.status] || existing.status} → ${TRANSFER_STATUS_LABELS[targetStatus] || targetStatus}`,
+      inventoryImpact: inventoryImpactByAction[validated.action],
+      ...(validated.cancelReason ? { cancelReason: validated.cancelReason } : {}),
     },
   };
 }

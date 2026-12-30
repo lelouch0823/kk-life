@@ -11,13 +11,15 @@ import {
   PURCHASE_ORDER_TARGET_STATUSES,
 } from '../lib/hono/schemas/purchase-order.js';
 import { CreateStoreTransferSchema } from '../lib/hono/schemas/store.js';
+import { mapStoreTransferActionSlot } from './adapters/store-transfer-transition.js';
 import { COMMUNICATION_TYPES } from '../lib/hono/schemas/customer.js';
-import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
+import { resolveActionScope, resolveDataScope } from '../lib/hono/_shared/data-scope.js';
 import {
   validateCustomerCommunicationSlots,
   validateOrderTransitionSlots,
   validatePurchaseOrderTransitionSlots,
   validateStoreTransferSlots,
+  validateStoreTransferTransitionSlots,
   preWriteError,
 } from './action-domain-guards.js';
 
@@ -496,26 +498,28 @@ export function createActionSubmitters(deps = {}) {
         throw new Error('Order state transition dependency is unavailable');
       }
       const user = meta.user || null;
-      const guard = await validateOrderTransitionSlots(slots, {
-        orderRepo: deps.orderRepo,
-        user,
-      });
-      const { payload } = guard;
-      assertZodValid(
+      const fingerprintPayload = assertZodValid(
         z.object({
-          orderId: z.string().min(1),
-          targetStatus: z.string().min(1),
-          note: z.string().max(500).optional(),
+          orderId: z.string().trim().min(1),
+          targetStatus: z.string().trim().min(1),
+          note: z.string().max(500).nullable().optional(),
         }),
         {
-          orderId: payload.orderId,
-          targetStatus: payload.targetStatus,
-          note: payload.note || undefined,
+          orderId: String(slots.orderId || '').trim(),
+          targetStatus: String(slots.targetStatus || '').trim(),
+          note: slots.note || undefined,
         },
         'transition_order_status'
       );
 
-      return runIdempotent('transition_order_status', payload, meta, async () => {
+      // 领域状态守卫放在 runIdempotent 的 executor 内部：已 committed 的幂等重放直接返回首次结果，
+      // 不因业务状态已推进而被前置状态机误拒。
+      return runIdempotent('transition_order_status', fingerprintPayload, meta, async () => {
+        const guard = await validateOrderTransitionSlots(slots, {
+          orderRepo: deps.orderRepo,
+          user,
+        });
+        const { payload } = guard;
         const result = await deps.orderStateTransitionService.transitionOrderStatus({
           order: guard.order,
           targetStatus: guard.targetStatus,
@@ -552,54 +556,62 @@ export function createActionSubmitters(deps = {}) {
       if (!deps.purchaseOrderService?.updateStatus || !deps.purchaseOrderRepo) {
         throw new Error('Purchase order status update dependency is unavailable');
       }
-      const guard = await validatePurchaseOrderTransitionSlots(slots, {
-        purchaseOrderRepo: deps.purchaseOrderRepo,
-      });
-      const { payload } = guard;
-      assertZodValid(
+      const fingerprintPayload = assertZodValid(
         z.object({
-          purchaseOrderId: z.string().min(1),
+          purchaseOrderId: z.string().trim().min(1),
           targetStatus: z.enum(PURCHASE_ORDER_TARGET_STATUSES),
         }),
-        { purchaseOrderId: payload.purchaseOrderId, targetStatus: payload.targetStatus },
+        {
+          purchaseOrderId: String(slots.purchaseOrderId || '').trim(),
+          targetStatus: String(slots.targetStatus || '').trim(),
+        },
         'transition_purchase_order_status'
       );
 
-      return runIdempotent('transition_purchase_order_status', payload, meta, async () => {
-        let result;
-        try {
-          result = await deps.purchaseOrderService.updateStatus(
-            payload.purchaseOrderId,
-            payload.targetStatus,
-            { commandId: meta?.sessionId || undefined }
-          );
-        } catch (err) {
-          const status = Number(err?.statusCode ?? err?.status ?? 0);
-          const msg = String(err?.message || '');
-          if (status === 409 || /状态已变化|concurrently|modified concurrently/i.test(msg)) {
-            throw preWriteError(new ConflictError(msg || '采购单并发冲突，请刷新后重试'));
+      return runIdempotent(
+        'transition_purchase_order_status',
+        fingerprintPayload,
+        meta,
+        async () => {
+          const guard = await validatePurchaseOrderTransitionSlots(slots, {
+            purchaseOrderRepo: deps.purchaseOrderRepo,
+          });
+          const { payload } = guard;
+          let result;
+          try {
+            result = await deps.purchaseOrderService.updateStatus(
+              payload.purchaseOrderId,
+              payload.targetStatus,
+              { commandId: meta?.sessionId || undefined }
+            );
+          } catch (err) {
+            const status = Number(err?.statusCode ?? err?.status ?? 0);
+            const msg = String(err?.message || '');
+            if (status === 409 || /状态已变化|concurrently|modified concurrently/i.test(msg)) {
+              throw preWriteError(new ConflictError(msg || '采购单并发冲突，请刷新后重试'));
+            }
+            if (status === 400) {
+              throw preWriteError(err);
+            }
+            throw err;
           }
-          if (status === 400) {
-            throw preWriteError(err);
-          }
-          throw err;
+          const poLabel = guard.summary.poNo || payload.purchaseOrderId;
+          return {
+            id: payload.purchaseOrderId,
+            auditTargetId: payload.purchaseOrderId,
+            label: poLabel,
+            message:
+              Number(result?.cascadedOrders) > 0
+                ? `采购单 ${poLabel} 状态已更新为 ${payload.targetStatus}，并同步更新了 ${result.cascadedOrders} 个预订单采购状态`
+                : `采购单 ${poLabel} 状态已更新为 ${payload.targetStatus}`,
+            purchaseOrderStatusUpdated: {
+              purchaseOrderId: payload.purchaseOrderId,
+              targetStatus: payload.targetStatus,
+              result,
+            },
+          };
         }
-        const poLabel = guard.summary.poNo || payload.purchaseOrderId;
-        return {
-          id: payload.purchaseOrderId,
-          auditTargetId: payload.purchaseOrderId,
-          label: poLabel,
-          message:
-            Number(result?.cascadedOrders) > 0
-              ? `采购单 ${poLabel} 状态已更新为 ${payload.targetStatus}，并同步更新了 ${result.cascadedOrders} 个预订单采购状态`
-              : `采购单 ${poLabel} 状态已更新为 ${payload.targetStatus}`,
-          purchaseOrderStatusUpdated: {
-            purchaseOrderId: payload.purchaseOrderId,
-            targetStatus: payload.targetStatus,
-            result,
-          },
-        };
-      });
+      );
     },
 
     async create_store_transfer(slots = {}, meta = {}) {
@@ -642,6 +654,81 @@ export function createActionSubmitters(deps = {}) {
           label: created.transferNo || created.id,
           message: `已发起调拨单 ${created.transferNo || created.id}（${guard.summary.fromStoreName} → ${guard.summary.toStoreName}，数量 ${guard.summary.quantity}）`,
           storeTransferCreated: { transfer: created },
+        };
+      });
+    },
+
+    async transition_store_transfer(slots = {}, meta = {}) {
+      if (!deps.storeInventoryService?.transitionTransfer) {
+        throw new Error('Store inventory transition dependency is unavailable');
+      }
+      const user = meta.user || null;
+      const mappedAction = mapStoreTransferActionSlot(slots.action);
+      const fingerprintPayload = assertZodValid(
+        z.object({
+          transferId: z.string().trim().min(1).max(120),
+          action: z.enum(['approve', 'dispatch', 'receive', 'cancel']),
+          cancelReason: z.string().trim().max(300).nullable().optional(),
+        }),
+        {
+          transferId: String(slots.transferId || '').trim(),
+          action: mappedAction,
+          cancelReason: slots.cancelReason ? String(slots.cancelReason).trim() : null,
+        },
+        'transition_store_transfer'
+      );
+
+      return runIdempotent('transition_store_transfer', fingerprintPayload, meta, async () => {
+        const guard = await validateStoreTransferTransitionSlots(slots, {
+          storeInventoryService: deps.storeInventoryService,
+          storeRepo: deps.storeRepo || null,
+          variantRepo: deps.variantRepo || null,
+          user,
+        });
+        const { payload, summary } = guard;
+        const orderScope = resolveActionScope(user, 'orders:manage');
+        const resolvedScope = resolveDataScope(user);
+        const scope = resolvedScope && resolvedScope.mode !== 'none' ? resolvedScope : orderScope;
+        let updated;
+        try {
+          updated = await deps.storeInventoryService.transitionTransfer(
+            payload.transferId,
+            payload.action,
+            {
+              actor: {
+                id: user?.id || meta.userId || null,
+                name: user?.name || user?.id || 'AI',
+              },
+              scope,
+              cancelReason: payload.cancelReason,
+            }
+          );
+        } catch (err) {
+          const status = Number(err?.statusCode ?? err?.status ?? 0);
+          if (
+            status === 400 ||
+            status === 403 ||
+            status === 404 ||
+            status === 409 ||
+            status === 422
+          ) {
+            throw preWriteError(err);
+          }
+          throw err;
+        }
+        const transferNo = updated?.transferNo || summary.transferNo || payload.transferId;
+        return {
+          id: payload.transferId,
+          auditTargetId: payload.transferId,
+          label: transferNo,
+          message: `调拨单 ${transferNo} 已${summary.actionLabel}`,
+          storeTransferTransitioned: {
+            transferId: payload.transferId,
+            transferNo,
+            action: payload.action,
+            fromStatus: summary.currentStatus,
+            toStatus: updated?.status || summary.targetStatus,
+          },
         };
       });
     },

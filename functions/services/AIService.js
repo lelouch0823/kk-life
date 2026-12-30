@@ -18,6 +18,7 @@ import { PurchaseOrderService } from './PurchaseOrderService.js';
 import { InventoryDashboardRepository } from '../repositories/InventoryDashboardRepository.js';
 import { StocktakeService } from './StocktakeService.js';
 import { PaymentRepository } from '../repositories/PaymentRepository.js';
+import { LogisticsService } from './LogisticsService.js';
 import { StoreRepository } from '../repositories/StoreRepository.js';
 import { StoreInventoryService } from './StoreInventoryService.js';
 import { CategoryRepository } from '../repositories/CategoryRepository.js';
@@ -103,6 +104,7 @@ export class AIService {
       inventoryDashboardRepo: deps.inventoryDashboardRepo || new InventoryDashboardRepository(db),
       stocktakeService: deps.stocktakeService || new StocktakeService(db),
       paymentRepo: deps.paymentRepo || new PaymentRepository(db),
+      logisticsService: deps.logisticsService || new LogisticsService(db),
       storeRepo: deps.storeRepo || new StoreRepository(db),
       storeInventoryService: deps.storeInventoryService || new StoreInventoryService(db),
       categoryRepo: deps.categoryRepo || new CategoryRepository(db),

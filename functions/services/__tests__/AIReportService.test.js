@@ -57,6 +57,50 @@ function createBaseRepos() {
         byType: [{ type: 'image/png', count: 140 }],
       })),
     },
+    inventoryDashboardRepo: {
+      getSummary: vi.fn(async () => ({
+        totalSkus: 120,
+        lowStockCount: 8,
+        zeroStockCount: 3,
+        totalInventoryValue: 45000,
+      })),
+      getLowStockItems: vi.fn(async () => [
+        { productName: '风衣', sku: 'SKU-L1', available: 2, alertThreshold: 10 },
+      ]),
+      getZeroStockItems: vi.fn(async () => [{ productName: '针织衫', sku: 'SKU-Z1', onHand: 0 }]),
+    },
+    goodsOverviewRepo: {
+      getSummary: vi.fn(async () => ({
+        totalProducts: 30,
+        totalDemand: 500,
+        shortageCount: 6,
+        byStatus: {},
+      })),
+    },
+    purchaseOrderRepo: {
+      getStats: vi.fn(async () => ({
+        total: 20,
+        draft_count: 2,
+        ordered_count: 5,
+        shipping_count: 4,
+        arrived_count: 6,
+        completed_count: 3,
+        cancelled_count: 0,
+      })),
+    },
+    paymentRepo: {
+      getReceivablesSummary: vi.fn(async () => ({
+        orderCount: 10,
+        totalAmount: 10000,
+        totalPaid: 6000,
+        totalOutstanding: 4000,
+        overpaidAmount: 0,
+        aging: [{ label: '0-30', orderCount: 8, outstanding: 3000 }],
+      })),
+      getTopDebtors: vi.fn(async () => [
+        { customerName: '客户甲', customerCompany: '甲公司', orderCount: 3, outstanding: 2000 },
+      ]),
+    },
   };
 }
 

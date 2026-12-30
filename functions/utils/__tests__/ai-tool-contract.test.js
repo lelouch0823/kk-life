@@ -90,6 +90,8 @@ const EXPECTED_TOOL_PERMISSIONS = {
   getRecentPendingOrders: 'orders:read',
   searchOrders: 'orders:read',
   getOrderDetail: 'orders:read',
+  getOrderPayments: 'orders:manage',
+  getOrderLogistics: 'orders:read',
   getCustomerOrders: 'orders:manage',
   searchCustomers: 'orders:manage',
   getCustomerDetail: 'orders:manage',
@@ -130,6 +132,7 @@ const EXPECTED_TOOL_PERMISSIONS = {
   propose_transition_order_status: 'orders:manage',
   propose_transition_purchase_order_status: 'products:manage',
   propose_create_store_transfer: 'orders:manage',
+  propose_transition_store_transfer: 'orders:manage',
 };
 
 function createRouteApp(user, db) {
@@ -256,6 +259,9 @@ describe('AI 工具清单一致性契约', () => {
         'propose_transition_order_status',
         'propose_create_store_transfer',
         'propose_create_salesperson',
+        'getOrderPayments',
+        'getOrderLogistics',
+        'propose_transition_store_transfer',
       ].sort(),
       viewer: [
         'getOrderStats',

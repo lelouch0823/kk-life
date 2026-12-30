@@ -132,6 +132,7 @@ function buildSubmittedActionPayload(session, adapter, created = {}) {
     statusTransitioned: created.statusTransitioned || null,
     purchaseOrderStatusUpdated: created.purchaseOrderStatusUpdated || null,
     storeTransferCreated: created.storeTransferCreated || null,
+    storeTransferTransitioned: created.storeTransferTransitioned || null,
     targetModule: adapter.targetModule,
     successMessage: created.message || '已完成操作，请前往对应模块查看。',
   };

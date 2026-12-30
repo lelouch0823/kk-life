@@ -687,6 +687,52 @@ export class StoreInventoryService {
     };
   }
 
+  /**
+   * 按主键 ID 查询单张调拨单（公开只读接口，供 AI 提案预检与槽位解析使用）
+   */
+  async getTransferById(id) {
+    const normalized = String(id || '').trim();
+    if (!normalized) return null;
+    return this._getTransferByIdRaw(normalized);
+  }
+
+  /**
+   * 按调拨单号关键字检索调拨单（参数化 SQL，按 scope 限制管辖门店，最多返回 limit 条）
+   */
+  async searchTransfersByNo(keyword, { scope = null, limit = 10 } = {}) {
+    const trimmed = String(keyword || '').trim();
+    if (!trimmed) return [];
+    const safeLimit = Math.min(Math.max(Math.trunc(Number(limit) || 10), 1), 20);
+    const escaped = trimmed.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+    const likePattern = `%${escaped}%`;
+    const params = [likePattern, trimmed];
+    let scopeWhere = '';
+    if (scope?.mode === 'stores') {
+      const storeIds = Array.isArray(scope.storeIds) ? scope.storeIds : [];
+      if (storeIds.length === 0) return [];
+      scopeWhere =
+        ' AND (t.from_store_id IN (SELECT value FROM json_each(?)) OR t.to_store_id IN (SELECT value FROM json_each(?)))';
+      params.push(JSON.stringify(storeIds), JSON.stringify(storeIds));
+    } else if (!scope || scope.mode === 'none') {
+      return [];
+    }
+    params.push(safeLimit);
+
+    const { results = [] } = await this.db
+      .prepare(
+        `SELECT t.id
+         FROM store_inventory_transfers t
+         WHERE (t.transfer_no LIKE ? ESCAPE '\\' OR t.id = ?)${scopeWhere}
+         ORDER BY t.updated_at DESC, t.id DESC
+         LIMIT ?`
+      )
+      .bind(...params)
+      .all();
+
+    const items = await Promise.all(results.map((row) => this._getTransferByIdRaw(row.id)));
+    return items.filter(Boolean);
+  }
+
   async _getTransferByIdRaw(id) {
     const row = await this.db
       .prepare(

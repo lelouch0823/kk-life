@@ -18,13 +18,16 @@ import {
   mapOrderTargetStatusSlot,
   mapPurchaseOrderTargetStatusSlot,
   mapCommunicationTypeSlot,
+  resolveStoreTransferReferenceSlot,
 } from './slot-resolvers.js';
 import {
   validateCustomerCommunicationSlots,
   validateOrderTransitionSlots,
   validatePurchaseOrderTransitionSlots,
   validateStoreTransferSlots,
+  validateStoreTransferTransitionSlots,
 } from './action-domain-guards.js';
+import { mapStoreTransferActionSlot } from './adapters/store-transfer-transition.js';
 import { CustomerRepository } from '../repositories/CustomerRepository.js';
 import { ProductRepository } from '../repositories/ProductRepository.js';
 import { ProductVariantRepository } from '../repositories/ProductVariantRepository.js';
@@ -405,6 +408,7 @@ export function createActionOrchestrator({
       order_transition: validateOrderTransitionSlots,
       purchase_order_transition: validatePurchaseOrderTransitionSlots,
       store_transfer: validateStoreTransferSlots,
+      store_transfer_transition: validateStoreTransferTransitionSlots,
     },
     previewDeps: domainPreviewDeps,
     slotResolvers: {
@@ -460,6 +464,14 @@ export function createActionOrchestrator({
           const num = Number(rawValue);
           return Number.isFinite(num) ? Math.trunc(num) : rawValue;
         },
+      },
+      store_transfer_transition: {
+        transferId: async (rawValue, slots) =>
+          resolveStoreTransferReferenceSlot(rawValue || slots?.transferNo, {
+            storeInventoryService,
+            scope: dataScope?.mode !== 'none' ? dataScope : ordersActionScope,
+          }),
+        action: async (rawValue) => mapStoreTransferActionSlot(rawValue),
       },
     },
     extractActionSlots,
@@ -742,7 +754,10 @@ export function createAIActionService(deps = {}) {
             ];
             if (envForEffects.DB) await bumpCacheGeneration(envForEffects, scopes).catch(() => {});
             if (envForEffects.DB) scheduleOutboxNudge(cForEffects, envForEffects, workerId);
-          } else if (entityType === 'store_transfer') {
+          } else if (
+            entityType === 'store_transfer' ||
+            entityType === 'store_transfer_transition'
+          ) {
             const scopes = [
               CACHE_SCOPES.SALES_PRODUCTS,
               CACHE_SCOPES.MANAGE_STORES,
@@ -799,6 +814,13 @@ export function createAIActionService(deps = {}) {
             targetType: 'store_transfer',
             summary:
               actionResult.payload?.successMessage || `Created store transfer ${auditTargetId}`,
+          },
+          store_transfer_transition: {
+            action: 'ai.action.store_transfer.transition',
+            targetType: 'store_transfer',
+            summary:
+              actionResult.payload?.successMessage ||
+              `Transitioned store transfer ${auditTargetId}`,
           },
         };
         const auditSpec = specializedAuditByEntity[entityType] || defaultCreateAudit;
