@@ -1,0 +1,269 @@
+/**
+ * tools/defect-triage/github-bridge.mjs
+ *
+ * 无状态 GitHub 环境（GitHub Actions runner）与本地 HITL 引擎之间的状态/PR 桥接。
+ * 通过 GitHub REST API（固定 https://api.github.com 域名 + HTTPS + 硬超时）：
+ * - 将根因卡 JSON 写入 Issue 评论 HTML 注释标记（供跨 workflow 运行恢复且校验哈希）；
+ * - 从 Issue 评论恢复最新根因卡；
+ * - 从 Issue timeline `labeled` 事件提取 `hitl:approved-fix` 的真实打标 actor 与时间（不可自报伪造）；
+ * - 创建待 Review PR（POST /pulls）。
+ *
+ * 铁律：本文件任何函数都不调用 PR 合并端点（绝不拼接 `/merge` 路径），永不自动合并。
+ */
+
+import { hashObjectSha256 } from './state-store.mjs';
+
+const GITHUB_API_ORIGIN = 'https://api.github.com';
+const CARD_COMMENT_MARKER = 'defect-triage-root-cause-card';
+
+function isStructurallyValidCard(card) {
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return false;
+  if (typeof card.ticketId !== 'string' || !card.ticketId.trim()) return false;
+  const hash = card.rootCauseHash;
+  if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/i.test(hash)) return false;
+  const payload = { ...card };
+  delete payload.rootCauseHash;
+  return hashObjectSha256(payload).toLowerCase() === hash.toLowerCase();
+}
+
+function assertRepoOwnerName(repoFullName) {
+  const s = String(repoFullName || '').trim();
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s)) {
+    throw new Error('Invalid GitHub owner/repo format');
+  }
+  const [owner, name] = s.split('/');
+  if (['.', '..'].includes(owner) || ['.', '..'].includes(name)) {
+    throw new Error('Invalid GitHub owner/repo format');
+  }
+  return s;
+}
+
+export async function githubApiRequest({
+  method = 'GET',
+  pathAndQuery,
+  token,
+  body = undefined,
+  timeoutMs = 15000,
+  fetchImpl = fetch,
+} = {}) {
+  const p = String(pathAndQuery || '');
+  const httpMethod = String(method || 'GET').toUpperCase();
+  // 严格白名单：
+  // 1. 只允许 GET / POST 方法（本工具不需要 PUT/PATCH/DELETE）；
+  // 2. 路径仅允许 ASCII 安全字符（禁止 '%' 杜绝 %6d%65%72%67%65 / %2f / %2e%2e 编码绕过）；
+  // 3. 仅允许 /repos/{owner}/{repo}/... 前缀，且路径段绝不包含 merge 或 merges（分支合并 API）。
+  const pathOnly = p.split('?')[0];
+  let decoded = p;
+  try {
+    decoded = decodeURIComponent(p);
+  } catch {
+    throw new Error('Blocked GitHub API path by policy');
+  }
+  if (
+    !['GET', 'POST'].includes(httpMethod) ||
+    !p.startsWith('/repos/') ||
+    !/^[A-Za-z0-9/_?.=&-]+$/.test(p) ||
+    p.includes('..') ||
+    /(?:^|\/)(?:merge|merges)(?:\/|$)/i.test(pathOnly) ||
+    /(?:^|\/)(?:merge|merges)(?:\/|$)/i.test(decoded.split('?')[0])
+  ) {
+    throw new Error('Blocked GitHub API path by policy');
+  }
+  const url = `${GITHUB_API_ORIGIN}${p}`;
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+    'User-Agent': 'kk-defect-triage-hitl',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+  const res = await fetchImpl(url, {
+    method: httpMethod,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res || res.status < 200 || res.status >= 300) {
+    try {
+      await res?.body?.cancel?.();
+    } catch {
+      // ignore
+    }
+    const err = new Error(`GitHub API HTTP ${res?.status || 0}`);
+    err.statusCode = res?.status || 0;
+    throw err;
+  }
+  const text = await res.text();
+  return text ? JSON.parse(text) : {};
+}
+
+export function encodeCardComment(card) {
+  const b64 = Buffer.from(JSON.stringify(card), 'utf8').toString('base64');
+  return [
+    `<!-- ${CARD_COMMENT_MARKER}:${b64} -->`,
+    '**AI 缺陷分诊根因卡（HITL 卡点一待确认）**',
+    '',
+    `- 定位候选文件：${(card.candidateFiles || []).map((f) => `\`${f}\``).join(', ') || '待人工补充'}`,
+    `- 风险等级：${card.riskLevel || 'medium'}`,
+    `- 复现假设：${card.reproductionHypothesis || ''}`,
+    `- 卡片哈希：\`${card.rootCauseHash}\``,
+    '',
+    '> 请研发人工核对根因卡；确认无误后，在本 Issue 添加标签 `hitl:approved-fix` 才会进入沙箱修复。系统只会创建 PR，绝不自动合并。',
+  ].join('\n');
+}
+
+export function decodeCardFromCommentBody(body) {
+  const text = String(body || '');
+  const re = new RegExp(`<!--\\s*${CARD_COMMENT_MARKER}:([A-Za-z0-9+/=]+)\\s*-->`, 'g');
+  let lastMatch = null;
+  let m;
+  while ((m = re.exec(text)) !== null) lastMatch = m[1];
+  if (!lastMatch) return null;
+  try {
+    return JSON.parse(Buffer.from(lastMatch, 'base64').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function assertIssueNumber(issueNumber) {
+  const n = Number(issueNumber);
+  if (!Number.isSafeInteger(n) || n <= 0) {
+    throw new Error('Invalid GitHub issue number');
+  }
+  return n;
+}
+
+export async function postRootCauseCardComment({
+  repoFullName,
+  issueNumber,
+  card,
+  token,
+  fetchImpl = fetch,
+}) {
+  const repo = assertRepoOwnerName(repoFullName);
+  return githubApiRequest({
+    method: 'POST',
+    pathAndQuery: `/repos/${repo}/issues/${assertIssueNumber(issueNumber)}/comments`,
+    token,
+    body: { body: encodeCardComment(card) },
+    fetchImpl,
+  });
+}
+
+export async function fetchLatestRootCauseCardFromIssue({
+  repoFullName,
+  issueNumber,
+  token,
+  fetchImpl = fetch,
+}) {
+  const repo = assertRepoOwnerName(repoFullName);
+  const comments = await githubApiRequest({
+    method: 'GET',
+    pathAndQuery: `/repos/${repo}/issues/${assertIssueNumber(issueNumber)}/comments?per_page=100`,
+    token,
+    fetchImpl,
+  });
+  const list = Array.isArray(comments) ? comments : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const card = decodeCardFromCommentBody(list[i]?.body);
+    if (isStructurallyValidCard(card)) return card;
+  }
+  return null;
+}
+
+/**
+ * 从 GitHub Issue timeline 真实审计记录提取最后一次 `hitl:approved-fix` 打标事件的 actor 与时间。
+ * 绝不采用 workflow 触发者自报的 actor，防止绕过卡点一。
+ */
+export function extractApprovalLabelAuditFromTimeline(timelineEvents = []) {
+  const events = Array.isArray(timelineEvents) ? timelineEvents : [];
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const e = events[i];
+    if (e?.event === 'labeled' && e?.label?.name === 'hitl:approved-fix') {
+      return {
+        labelActor: String(e?.actor?.login || ''),
+        labelAppliedAt: String(e?.created_at || ''),
+      };
+    }
+    if (e?.event === 'unlabeled' && e?.label?.name === 'hitl:approved-fix') {
+      // 标签若后来被移除，则最近一次状态是撤销，不允许沿用旧打标凭证
+      return null;
+    }
+  }
+  return null;
+}
+
+export async function fetchIssueLabelsAndApprovalAudit({
+  repoFullName,
+  issueNumber,
+  token,
+  fetchImpl = fetch,
+}) {
+  const repo = assertRepoOwnerName(repoFullName);
+  const issueNum = assertIssueNumber(issueNumber);
+  const issue = await githubApiRequest({
+    method: 'GET',
+    pathAndQuery: `/repos/${repo}/issues/${issueNum}`,
+    token,
+    fetchImpl,
+  });
+  const labels = Array.isArray(issue?.labels)
+    ? issue.labels.map((l) => (typeof l === 'string' ? l : String(l?.name || ''))).filter(Boolean)
+    : [];
+  if (!labels.includes('hitl:approved-fix')) {
+    return { labels, labelActor: null, labelAppliedAt: null };
+  }
+
+  const timeline = await githubApiRequest({
+    method: 'GET',
+    pathAndQuery: `/repos/${repo}/issues/${issueNum}/timeline?per_page=100`,
+    token,
+    fetchImpl,
+  });
+  const audit = extractApprovalLabelAuditFromTimeline(timeline);
+  return {
+    labels,
+    labelActor: audit?.labelActor || null,
+    labelAppliedAt: audit?.labelAppliedAt || null,
+  };
+}
+
+/**
+ * 通过 GitHub REST API 创建 Pull Request（仅 POST /pulls，绝不 merge）。
+ */
+export async function createGithubPullRequestViaApi({
+  repoFullName,
+  baseBranch = 'main',
+  branchName,
+  title,
+  body = '',
+  token,
+  fetchImpl = fetch,
+}) {
+  const repo = assertRepoOwnerName(repoFullName);
+  if (!token) throw new Error('GitHub token is required to create PR');
+  const cleanBranch = String(branchName || '');
+  if (!/^fix\/ai-defect-[a-zA-Z0-9-]{1,100}$/.test(cleanBranch)) {
+    throw new Error('Unsafe PR head branch name');
+  }
+  const created = await githubApiRequest({
+    method: 'POST',
+    pathAndQuery: `/repos/${repo}/pulls`,
+    token,
+    body: {
+      title: String(title || 'fix: AI defect fix').slice(0, 256),
+      body: String(body || ''),
+      head: cleanBranch,
+      base: String(baseBranch),
+      draft: false,
+    },
+    fetchImpl,
+  });
+  return {
+    prNumber: created?.number || null,
+    prUrl: created?.html_url || created?.url || null,
+  };
+}

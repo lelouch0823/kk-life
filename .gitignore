@@ -17,6 +17,8 @@ wrangler.*.toml
 
 # Build outputs
 dist/
+# Local AI defect triage runtime state and reports (never commit)
+.defect-triage/
 build/
 out/
 .output/

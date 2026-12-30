@@ -350,6 +350,8 @@ export default [
             "scripts/**/*.js",
             "scripts/**/*.mjs",
             "scripts/**/*.cjs",
+            "tools/**/*.js",
+            "tools/**/*.mjs",
             "test/**/*.js"
         ],
         languageOptions: {

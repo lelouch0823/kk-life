@@ -1,0 +1,334 @@
+/**
+ * tools/defect-triage/webhook.mjs
+ *
+ * 缺陷分诊 Webhook 归集服务（HMAC-SHA256 验签 + 请求体限长 + 幂等去重）。
+ * 仅依赖 Node 内置模块与 ./state-store.mjs / ./adapters.mjs。
+ */
+
+import crypto from 'node:crypto';
+import http from 'node:http';
+import path from 'node:path';
+import { StateStore } from './state-store.mjs';
+import { adaptWebhookPayload } from './adapters.mjs';
+
+const SIGNATURE_HEADERS = [
+  'x-hub-signature-256',
+  'x-defect-signature',
+  'x-signature-256',
+  'x-lark-signature',
+];
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+export function computeHmacSha256(rawBody, secret) {
+  return crypto.createHmac('sha256', String(secret)).update(rawBody).digest('hex');
+}
+
+export function verifyWebhookSignature({ rawBody, headers = {}, secret }) {
+  if (!secret) return false;
+  const bodyBuf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody ?? ''), 'utf8');
+  const expectedBuf = crypto.createHmac('sha256', secret).update(bodyBuf).digest();
+  const lowerHeaders = {};
+  for (const [key, value] of Object.entries(headers || {})) {
+    lowerHeaders[String(key).toLowerCase()] = value;
+  }
+  for (const headerName of SIGNATURE_HEADERS) {
+    const rawValue = lowerHeaders[headerName];
+    const values = Array.isArray(rawValue) ? rawValue : [rawValue];
+    for (const entry of values) {
+      if (typeof entry !== 'string') continue;
+      const trimmed = entry.trim();
+      const hex = trimmed.startsWith('sha256=') ? trimmed.slice('sha256='.length) : trimmed;
+      if (!/^[a-fA-F0-9]{64}$/.test(hex)) continue;
+      const providedBuf = Buffer.from(hex, 'hex');
+      if (providedBuf.length !== 32) continue;
+      if (crypto.timingSafeEqual(expectedBuf, providedBuf)) return true;
+    }
+  }
+  return false;
+}
+
+async function withTimeout(fn, timeoutMs) {
+  const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 30000;
+  let timer = null;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(fn),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`handler timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function createDedupGuard(stateStore) {
+  const fallbackEntries = new Map();
+  const ttlMs = 24 * 60 * 60 * 1000;
+  return function isDuplicate(key) {
+    try {
+      return Boolean(stateStore.isDuplicate(key));
+    } catch {
+      // 兜底：底层持久化去重不可用时，用进程内有界 Map 保证同进程幂等
+      const now = Date.now();
+      for (const [k, ts] of fallbackEntries) {
+        if (now - ts > ttlMs || fallbackEntries.size > 5000) fallbackEntries.delete(k);
+      }
+      if (fallbackEntries.has(key)) return true;
+      fallbackEntries.set(key, now);
+      return false;
+    }
+  };
+}
+
+function safeJsonValue(value) {
+  if (value === undefined) return null;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return String(value);
+  }
+}
+
+function formatSafeLogMessage(err, secret) {
+  let msg = String(err?.message || err || 'unknown error');
+  if (secret) msg = msg.split(String(secret)).join('[redacted]');
+  return msg.slice(0, 300);
+}
+
+export function createDefectWebhookServer(options = {}) {
+  const secret = options.secret;
+  if (!secret) {
+    throw new Error('DEFECT_TRIAGE_WEBHOOK_SECRET is required (fail-closed)');
+  }
+
+  const host = options.host || '127.0.0.1';
+  const port = options.port ?? 8789;
+  void host;
+  void port;
+  const maxBodyBytes = Number(options.maxBodyBytes) > 0 ? Number(options.maxBodyBytes) : 256 * 1024;
+  const webhookPath = options.path || '/webhook/defect';
+  const onTicket = typeof options.onTicket === 'function' ? options.onTicket : null;
+  const onLabelEvent = typeof options.onLabelEvent === 'function' ? options.onLabelEvent : null;
+  const logger = options.logger || console;
+  const handlerTimeoutMs = Number(options.handlerTimeoutMs) > 0 ? Number(options.handlerTimeoutMs) : 30000;
+
+  const stateStore =
+    options.stateStore ||
+    new StateStore({
+      stateDir: options.stateDir || path.join(process.cwd(), '.defect-triage'),
+    });
+
+  const isDuplicate = createDedupGuard(stateStore);
+
+  const server = http.createServer(async (req, res) => {
+    let finished = false;
+    const sendJson = (statusCode, obj, extraHeaders = {}) => {
+      if (finished || res.writableEnded) return;
+      finished = true;
+      const body = obj === undefined ? '' : JSON.stringify(obj);
+      const headers = {
+        'content-type': 'application/json; charset=utf-8',
+        ...extraHeaders,
+      };
+      if (obj !== undefined) headers['content-length'] = Buffer.byteLength(body);
+      res.writeHead(statusCode, headers);
+      if (obj === undefined) res.end();
+      else res.end(body);
+    };
+
+    req.on('error', (err) => {
+      logger?.error?.(`[defect-triage-webhook] request error: ${formatSafeLogMessage(err, secret)}`);
+    });
+    res.on('error', (err) => {
+      logger?.error?.(`[defect-triage-webhook] response error: ${formatSafeLogMessage(err, secret)}`);
+    });
+
+    try {
+      const pathname = new URL(req.url || '/', 'http://localhost').pathname;
+      if (req.method === 'OPTIONS') {
+        finished = true;
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (pathname !== webhookPath) {
+        req.resume();
+        sendJson(404, { ok: false, error: 'not_found' });
+        return;
+      }
+      if (req.method !== 'POST') {
+        req.resume();
+        sendJson(405, { ok: false, error: 'method_not_allowed' }, { Allow: 'POST' });
+        return;
+      }
+
+      const contentLength = Number(req.headers['content-length']);
+      if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+        req.resume();
+        sendJson(413, { ok: false, error: 'payload_too_large' });
+        return;
+      }
+
+      const chunks = [];
+      let receivedBytes = 0;
+      let abortedByLimit = false;
+
+      const rawBuf = await new Promise((resolve) => {
+        req.on('data', (chunk) => {
+          if (finished || abortedByLimit) return;
+          receivedBytes += chunk.length;
+          if (receivedBytes > maxBodyBytes) {
+            abortedByLimit = true;
+            req.resume();
+            sendJson(413, { ok: false, error: 'payload_too_large' });
+            resolve(null);
+            return;
+          }
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        req.on('end', () => {
+          if (finished || abortedByLimit) {
+            resolve(null);
+            return;
+          }
+          resolve(Buffer.concat(chunks));
+        });
+        req.on('close', () => {
+          resolve(null);
+        });
+      });
+
+      if (finished || rawBuf === null) return;
+
+      if (!verifyWebhookSignature({ rawBody: rawBuf, headers: req.headers, secret })) {
+        sendJson(401, { ok: false, error: 'invalid_signature' });
+        return;
+      }
+
+      let payload;
+      try {
+        payload = JSON.parse(rawBuf.toString('utf8'));
+      } catch {
+        sendJson(400, { ok: false, error: 'invalid_json' });
+        return;
+      }
+
+      const deliveryId = req.headers['x-github-delivery'] || req.headers['x-request-id'] || null;
+      const event = adaptWebhookPayload({ headers: req.headers, payload, deliveryId });
+
+      if (event.kind === 'challenge') {
+        sendJson(200, { challenge: event.challenge });
+        return;
+      }
+      if (event.kind === 'ignored') {
+        sendJson(200, { ok: true, ignored: true, reasonCode: event.reasonCode });
+        return;
+      }
+      if (event.kind === 'invalid') {
+        sendJson(400, { ok: false, error: event.reasonCode });
+        return;
+      }
+
+      if (event.kind === 'label_event') {
+        const idemKey = `label:${event.ticket.ticketId}:${event.label}:${deliveryId || sha256Hex(rawBuf)}`;
+        if (isDuplicate(idemKey)) {
+          sendJson(200, { ok: true, duplicate: true });
+          return;
+        }
+        if (onLabelEvent) {
+          try {
+            const result = await withTimeout(
+              () => onLabelEvent(event, { stateStore }),
+              handlerTimeoutMs,
+            );
+            sendJson(200, {
+              ok: true,
+              kind: 'label_event',
+              duplicate: false,
+              isApprovalLabel: event.isApprovalLabel,
+              label: event.label,
+              result: safeJsonValue(result),
+            });
+          } catch (err) {
+            logger?.error?.(
+              `[defect-triage-webhook] onLabelEvent failed: ${formatSafeLogMessage(err, secret)}`
+            );
+            sendJson(500, { ok: false, error: 'handler_failed' });
+          }
+          return;
+        }
+        const nextStatus = event.isApprovalLabel ? 'gate1_label_received' : 'label_received';
+        if (!stateStore.getTicket(event.ticket.ticketId)) {
+          stateStore.saveTicket({ ...event.ticket, status: nextStatus });
+        }
+        stateStore.updateTicketStatus(event.ticket.ticketId, nextStatus, {
+          lastLabelEvent: {
+            label: event.label,
+            actor: event.actor,
+            labelAppliedAt: event.labelAppliedAt,
+          },
+        });
+        sendJson(202, {
+          ok: true,
+          queued: false,
+          kind: 'label_event',
+          isApprovalLabel: event.isApprovalLabel,
+          label: event.label,
+        });
+        return;
+      }
+
+      if (event.kind === 'ticket') {
+        const { ticket } = event;
+        const idemKey = `ticket:${ticket.ticketId}:${deliveryId || sha256Hex(rawBuf)}`;
+        if (isDuplicate(idemKey)) {
+          sendJson(200, { ok: true, duplicate: true, ticketId: ticket.ticketId });
+          return;
+        }
+        stateStore.saveTicket({ ...ticket, status: 'received' });
+        if (onTicket) {
+          try {
+            const result = await withTimeout(
+              () => onTicket(ticket, { stateStore }),
+              handlerTimeoutMs,
+            );
+            sendJson(200, {
+              ok: true,
+              ticketId: ticket.ticketId,
+              duplicate: false,
+              result: safeJsonValue(result),
+            });
+          } catch (err) {
+            logger?.error?.(
+              `[defect-triage-webhook] onTicket failed: ${formatSafeLogMessage(err, secret)}`
+            );
+            sendJson(500, { ok: false, error: 'handler_failed' });
+          }
+          return;
+        }
+        sendJson(202, { ok: true, received: true, ticketId: ticket.ticketId });
+        return;
+      }
+
+      sendJson(200, { ok: true, ignored: true, reasonCode: 'UNKNOWN_EVENT_KIND' });
+    } catch (err) {
+      logger?.error?.(
+        `[defect-triage-webhook] unhandled error: ${formatSafeLogMessage(err, secret)}`
+      );
+      sendJson(500, { ok: false, error: 'internal_error' });
+    }
+  });
+
+  server.on('clientError', (err, socket) => {
+    logger?.error?.(`[defect-triage-webhook] clientError: ${formatSafeLogMessage(err, secret)}`);
+    if (socket && !socket.destroyed && !socket.writableEnded) {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    }
+  });
+
+  return server;
+}

@@ -1,0 +1,270 @@
+name: AI Defect Triage HITL (Dual-Gate)
+
+# 设计原则（双卡点 HITL）：
+# 1. 新 Issue 仅触发三路分诊（咨询直回 / 新需求入池 / 疑似 Bug 产出根因卡并写入 Issue 评论），绝不自动修代码；
+# 2. 卡点一（Root Cause Gate）：必须有人类在 Issue 上添加 `hitl:approved-fix` 标签；
+#    workflow 从 GitHub timeline API 读取真实打标 actor 与打标时间（非 bot），并传入 CLI 做第二次 Gate 1 哈希/时间/非 bot 校验；
+# 3. 隔离沙箱 `git worktree` 先红后绿 TDD + 高危目录写保护 + 全量门禁（pnpm lint / pnpm qa:all）+ 超重试熔断自动清理；
+# 4. 卡点二（PR Merge Gate）：修复全绿后仅推送 `fix/ai-defect-*` 分支并创建待 Review PR，绝不执行任何自动合并。
+
+on:
+  issues:
+    types: [opened, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: 已完成根因卡分诊并打好 hitl:approved-fix 标签的 Issue 编号
+        required: true
+        type: string
+      allow_remote_pr:
+        description: 是否允许推送分支并创建 PR（不勾选则仅生成 patch 报告工件供本地下载审阅）
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  OPA_VERSION: v1.23.2
+  OPA_SHA256: 287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b
+
+jobs:
+  triage:
+    name: Gate-0 Three-Way Triage (Read-only Repo)
+    if: ${{ github.event_name == 'issues' && (github.event.action == 'opened' || github.event.action == 'reopened') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: defect-triage-job-triage-${{ github.event.issue.number }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository (read-only index scan)
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run three-way triage via local engine
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body || '' }}
+          ISSUE_LABELS_JSON: ${{ toJson(github.event.issue.labels.*.name) }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEFECT_TRIAGE_AI_API_KEY: ${{ secrets.DEFECT_TRIAGE_AI_API_KEY || secrets.AI_API_KEY }}
+          DEFECT_TRIAGE_AI_URL: ${{ vars.DEFECT_TRIAGE_AI_URL || vars.AI_API_URL }}
+          DEFECT_TRIAGE_AI_MODEL: ${{ vars.DEFECT_TRIAGE_AI_MODEL || vars.AI_MODEL }}
+        run: |
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          const labels = JSON.parse(process.env.ISSUE_LABELS_JSON || '[]');
+          const ticket = {
+            ticketId: `gh-${process.env.GITHUB_REPOSITORY.replace(/[^A-Za-z0-9_-]/g, '-')}-${process.env.ISSUE_NUMBER}`,
+            number: Number(process.env.ISSUE_NUMBER),
+            title: process.env.ISSUE_TITLE || '',
+            body: process.env.ISSUE_BODY || '',
+            labels,
+            source: 'github',
+            createdAt: Date.now(),
+          };
+          fs.mkdirSync('.defect-triage/tmp', { recursive: true });
+          fs.writeFileSync('.defect-triage/tmp/ticket.json', JSON.stringify(ticket, null, 2));
+          EOF
+          node tools/defect-triage/cli.mjs triage --ticket-json .defect-triage/tmp/ticket.json --repo-root "$GITHUB_WORKSPACE" --state-dir .defect-triage > .defect-triage/tmp/triage-result.json
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import { postRootCauseCardComment, githubApiRequest } from './tools/defect-triage/github-bridge.mjs';
+          import { StateStore } from './tools/defect-triage/state-store.mjs';
+
+          const result = JSON.parse(fs.readFileSync('.defect-triage/tmp/triage-result.json', 'utf8'));
+          const store = new StateStore({ stateDir: '.defect-triage' });
+          const repoFullName = process.env.GITHUB_REPOSITORY;
+          const issueNumber = Number(process.env.ISSUE_NUMBER);
+          const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+
+          if (result.lane === 'suspected_bug') {
+            const card = store.getCard(result.ticketId) || result.rootCauseCard;
+            await postRootCauseCardComment({ repoFullName, issueNumber, card, token });
+          } else if (result.lane === 'usage_inquiry') {
+            const body = `### AI 三路分诊：操作咨询解答\n\n${result.reply || ''}\n\n> 本回复引用文档均已由代码核验在仓库内真实存在。`;
+            await githubApiRequest({
+              method: 'POST',
+              pathAndQuery: `/repos/${repoFullName}/issues/${issueNumber}/comments`,
+              token,
+              body: { body },
+            });
+          } else if (result.lane === 'feature_request') {
+            const spec = result.featureSpec || {};
+            const body = `### AI 三路分诊：已归档新需求池\n\n- **标题**：${spec.title || ''}\n- **标签**：enhancement\n- **说明**：已写入需求池（如需进入缺陷修复流程请人工复核后另建缺陷单并确认根因卡）。`;
+            await githubApiRequest({
+              method: 'POST',
+              pathAndQuery: `/repos/${repoFullName}/issues/${issueNumber}/comments`,
+              token,
+              body: { body },
+            });
+            await githubApiRequest({
+              method: 'POST',
+              pathAndQuery: `/repos/${repoFullName}/issues/${issueNumber}/labels`,
+              token,
+              body: { labels: ['enhancement'] },
+            });
+          }
+          EOF
+      - name: Upload triage state for traceability
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: defect-triage-state-${{ github.event.issue.number || github.run_id }}
+          path: .defect-triage/
+          retention-days: 14
+
+  approved_fix:
+    name: Gate-1 Approved Sandbox TDD & PR (Never Auto-Merge)
+    if: ${{ (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'hitl:approved-fix') || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    concurrency:
+      group: defect-triage-job-fix-${{ github.event.issue.number || github.event.inputs.issue_number }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout repository (full history for worktree base)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install pinned OPA with SHA256 verification
+        run: |
+          curl -fsSL -o /tmp/opa_linux_amd64_static "https://openpolicyagent.org/downloads/${OPA_VERSION}/opa_linux_amd64_static"
+          echo "${OPA_SHA256}  /tmp/opa_linux_amd64_static" | sha256sum -c -
+          sudo install -m 0755 /tmp/opa_linux_amd64_static /usr/local/bin/opa
+          rm -f /tmp/opa_linux_amd64_static
+
+      - name: Recover root cause card & timeline Gate-1 audit evidence
+        id: ctx
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.inputs.issue_number }}
+        run: |
+          node tools/defect-triage/cli.mjs github-context --repo "$GITHUB_REPOSITORY" --issue-number "$ISSUE_NUMBER" --repo-root "$GITHUB_WORKSPACE" --state-dir .defect-triage > /tmp/gh-context.json
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          const ctx = JSON.parse(fs.readFileSync('/tmp/gh-context.json', 'utf8'));
+          if (!ctx.hasCard || !ctx.ticketId) {
+            console.error('Gate 1 blocked: no root cause card found in Issue comments.');
+            process.exit(1);
+          }
+          if (!ctx.hasApprovalLabel || !ctx.labelActor || !ctx.labelAppliedAt) {
+            console.error('Gate 1 blocked: hitl:approved-fix label or timeline actor audit missing.');
+            process.exit(1);
+          }
+          const oneLine = (v) => String(v || '').replace(/[\r\n]+/g, '');
+          const lines = [
+            `ticket_id=${oneLine(ctx.ticketId)}`,
+            `label_actor=${oneLine(ctx.labelActor)}`,
+            `label_applied_at=${oneLine(ctx.labelAppliedAt)}`,
+          ];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join('\n') + '\n');
+          EOF
+
+      - name: Execute isolated git worktree TDD sandbox with dual gates
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.inputs.issue_number }}
+          DEFECT_TRIAGE_AI_API_KEY: ${{ secrets.DEFECT_TRIAGE_AI_API_KEY || secrets.AI_API_KEY }}
+          DEFECT_TRIAGE_AI_URL: ${{ vars.DEFECT_TRIAGE_AI_URL || vars.AI_API_URL }}
+          DEFECT_TRIAGE_AI_MODEL: ${{ vars.DEFECT_TRIAGE_AI_MODEL || vars.AI_MODEL }}
+          TICKET_ID: ${{ steps.ctx.outputs.ticket_id }}
+          LABEL_ACTOR: ${{ steps.ctx.outputs.label_actor }}
+          LABEL_APPLIED_AT: ${{ steps.ctx.outputs.label_applied_at }}
+          REMOTE_PR_FLAG: ${{ (github.event_name == 'issues' || inputs.allow_remote_pr == true) && 'true' || 'false' }}
+          DEFECT_TRIAGE_ENABLE_REMOTE_PR: ${{ (github.event_name == 'issues' || inputs.allow_remote_pr == true) && '1' || '0' }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "$REMOTE_PR_FLAG" = "true" ]; then
+            EXTRA_ARGS="--allow-remote-pr"
+          fi
+          set +e
+          node tools/defect-triage/cli.mjs fix \
+            --ticket-id "$TICKET_ID" \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --state-dir .defect-triage \
+            --labels "hitl:approved-fix" \
+            --label-actor "$LABEL_ACTOR" \
+            --label-applied-at "$LABEL_APPLIED_AT" \
+            --base-ref "HEAD" \
+            --base-branch main \
+            --max-retries 3 \
+            $EXTRA_ARGS > .defect-triage/fix-result.json
+          EXIT_CODE=$?
+          set -e
+          cat .defect-triage/fix-result.json
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import { githubApiRequest } from './tools/defect-triage/github-bridge.mjs';
+          const result = JSON.parse(fs.readFileSync('.defect-triage/fix-result.json', 'utf8'));
+          const repoFullName = process.env.GITHUB_REPOSITORY;
+          const issueNumber = Number(process.env.ISSUE_NUMBER);
+          const token = process.env.GITHUB_TOKEN;
+          let summary = '';
+          if (result.outcome === 'pr_created') {
+            summary = `✅ AI 沙箱修复已全绿（先红后绿 TDD + 全量门禁通过），已创建待 Review PR：${result.prUrl}\n\n> **Gate 2**：请研发人工审核并决定是否合并，系统不会自动合并。`;
+          } else if (result.outcome === 'fused') {
+            summary = `⚠️ AI 沙箱修复超重试熔断（${result.reasonCode}），隔离 worktree 已自动清理并通知人工接管，未创建 PR。`;
+          } else if (result.outcome === 'blocked_gate1') {
+            summary = `🛑 Gate 1 拦截：${result.reasonCode}（未通过人工根因审批校验，未执行任何修改）。`;
+          } else {
+            summary = `ℹ️ 沙箱运行结果：\`${result.outcome || result.status}\`（详见 Actions 日志与报告工件）。`;
+          }
+          if (issueNumber && token) {
+            await githubApiRequest({
+              method: 'POST',
+              pathAndQuery: `/repos/${repoFullName}/issues/${issueNumber}/comments`,
+              token,
+              body: { body: summary },
+            }).catch(() => {});
+          }
+          EOF
+          exit $EXIT_CODE
+
+      - name: Upload sandbox reports, patches and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: defect-triage-fix-reports-${{ github.event.issue.number || github.event.inputs.issue_number || github.run_id }}
+          path: |
+            .defect-triage/reports/
+            .defect-triage/fix-result.json
+          if-no-files-found: ignore
+          retention-days: 30
