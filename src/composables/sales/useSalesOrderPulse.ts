@@ -6,6 +6,7 @@
  */
 import { ref, type Ref } from 'vue';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
+import { registerSessionCleanup } from '@/utils/session-cleanup';
 
 export interface SalesOrderStatusBreakdown {
   pending: number;
@@ -32,13 +33,23 @@ export interface SalesOrderPulseData {
   latestActionableOrder: SalesLatestActionableOrder | null;
 }
 
+export interface SalesOrderPulseRefreshResult {
+  ok: boolean;
+  data?: SalesOrderPulseData;
+  cached?: boolean;
+  stale?: boolean;
+  error?: string;
+}
+
 const DEFAULT_MAX_AGE_MS = 15_000;
 
 const pulseData: Ref<SalesOrderPulseData | null> = ref(null);
 const pulseLoading = ref(false);
 const pulseError = ref('');
 const pulseUpdatedAt = ref(0);
-let inflightRefresh: Promise<unknown> | null = null;
+let inflightRefresh: Promise<SalesOrderPulseRefreshResult> | null = null;
+// 会话重置代际号：登出/切换账号时递增，使登出前发出的在途 stats 响应绝不回写到新会话内存
+let pulseResetEpoch = 0;
 
 function toNonNegativeInt(value: unknown, fallback = 0): number {
   const n = Number(value);
@@ -89,6 +100,7 @@ export function normalizeSalesOrderPulse(raw: unknown): SalesOrderPulseData | nu
 }
 
 export function resetSalesOrderPulseState(): void {
+  pulseResetEpoch += 1;
   pulseData.value = null;
   pulseLoading.value = false;
   pulseError.value = '';
@@ -96,13 +108,15 @@ export function resetSalesOrderPulseState(): void {
   inflightRefresh = null;
 }
 
+registerSessionCleanup(resetSalesOrderPulseState);
+
 export function useSalesOrderPulse() {
   const salesApi = useSalesOrderApi();
 
   const refresh = async ({
     force = false,
     maxAgeMs = DEFAULT_MAX_AGE_MS,
-  }: { force?: boolean; maxAgeMs?: number } = {}) => {
+  }: { force?: boolean; maxAgeMs?: number } = {}): Promise<SalesOrderPulseRefreshResult> => {
     if (
       !force &&
       pulseData.value &&
@@ -115,10 +129,14 @@ export function useSalesOrderPulse() {
       return inflightRefresh;
     }
 
+    const currentEpoch = pulseResetEpoch;
     pulseLoading.value = true;
-    inflightRefresh = (async () => {
+    const promise = (async () => {
       try {
         const res = await salesApi.stats();
+        if (currentEpoch !== pulseResetEpoch) {
+          return { ok: false, stale: true, error: 'stale_session' };
+        }
         if (res?.ok && res.data && typeof res.data === 'object') {
           const normalized = normalizeSalesOrderPulse(res.data);
           if (normalized) {
@@ -131,15 +149,21 @@ export function useSalesOrderPulse() {
         pulseError.value = res?.error || 'load_failed';
         return { ok: false, error: pulseError.value };
       } catch (err) {
+        if (currentEpoch !== pulseResetEpoch) {
+          return { ok: false, stale: true, error: 'stale_session' };
+        }
         pulseError.value = (err as Error)?.message || 'network_error';
         return { ok: false, error: pulseError.value };
       } finally {
-        pulseLoading.value = false;
-        inflightRefresh = null;
+        if (inflightRefresh === promise) {
+          pulseLoading.value = false;
+          inflightRefresh = null;
+        }
       }
     })();
 
-    return inflightRefresh;
+    inflightRefresh = promise;
+    return promise;
   };
 
   const invalidate = () => {

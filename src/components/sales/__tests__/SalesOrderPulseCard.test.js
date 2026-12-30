@@ -205,3 +205,17 @@ describe('SalesOrderPulseCard', () => {
     expect(wrapper.find('[data-testid="sales-order-pulse-card"]').exists()).toBe(true);
   });
 });
+
+describe('Phase2 复审回归 M3：SalesOrderPulseCard 无裸 after:content-none 属性', () => {
+  it('所有按钮不渲染 after:content-none DOM 属性，且热区抑制类位于 class 中', async () => {
+    const wrapper = mountCard();
+    await flushPromises();
+    const buttons = wrapper.findAll('button');
+    expect(buttons.length).toBeGreaterThanOrEqual(5);
+    for (const btn of buttons) {
+      expect(btn.attributes('after:content-none')).toBeUndefined();
+    }
+    const pendingBtn = wrapper.find('[data-testid="sales-order-pulse-pending"]');
+    expect(pendingBtn.classes()).toContain('after:content-none');
+  });
+});

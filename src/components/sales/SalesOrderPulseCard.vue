@@ -23,11 +23,10 @@
     <AppButton
       variant="ghost"
       block
-      after:content-none
       data-testid="sales-order-pulse-collapsed-bar"
       :aria-expanded="false"
       :aria-label="t('sales.orders.pulse.expand')"
-      class="!h-full !min-h-0 !justify-between !rounded-none !border-0 !bg-transparent !p-0 text-xs font-normal text-(--text-secondary) hover:!bg-transparent"
+      class="after:content-none !h-full !min-h-0 !justify-between !rounded-none !border-0 !bg-transparent !p-0 text-xs font-normal text-(--text-secondary) hover:!bg-transparent"
       @click="toggleCollapsed"
     >
       <span class="flex min-w-0 flex-1 items-center justify-between gap-2 text-left">
@@ -67,9 +66,8 @@
     <AppButton
       variant="ghost"
       block
-      after:content-none
       data-testid="sales-order-pulse-empty-cta"
-      class="!h-auto !min-h-0 !justify-between !rounded-none !border-0 !bg-transparent !p-0 text-left font-normal hover:!bg-transparent"
+      class="after:content-none !h-auto !min-h-0 !justify-between !rounded-none !border-0 !bg-transparent !p-0 text-left font-normal hover:!bg-transparent"
       @click="emit('browse')"
     >
       <span class="flex w-full items-center justify-between gap-2 text-left">
@@ -109,9 +107,8 @@
         <AppButton
           variant="ghost"
           size="xs"
-          after:content-none
           data-testid="sales-order-pulse-view-all"
-          class="!h-8 !rounded-full !px-2 text-xs font-medium text-(--text-secondary) hover:!bg-(--bg-muted) hover:!text-(--text-main)"
+          class="after:content-none !h-8 !rounded-full !px-2 text-xs font-medium text-(--text-secondary) hover:!bg-(--bg-muted) hover:!text-(--text-main)"
           @click="goToOrdersList()"
         >
           {{ t('sales.orders.pulse.viewAll') }} →
@@ -121,11 +118,10 @@
           icon-only
           shape="circle"
           :tooltip-disabled="true"
-          after:content-none
           data-testid="sales-order-pulse-collapse"
           :aria-label="t('sales.orders.pulse.collapse')"
           :aria-expanded="true"
-          class="!size-8 !p-0 !text-(--text-secondary) hover:!bg-(--bg-muted) hover:!text-(--text-main)"
+          class="after:content-none !size-8 !p-0 !text-(--text-secondary) hover:!bg-(--bg-muted) hover:!text-(--text-main)"
           @click="toggleCollapsed"
         >
           <template #icon-left>
@@ -140,9 +136,8 @@
       <AppButton
         variant="ghost"
         block
-        after:content-none
         data-testid="sales-order-pulse-pending"
-        class="!h-auto !min-h-0 !block !rounded-xl !bg-(--bg-muted) !p-2 text-left font-normal hover:!bg-(--bg-hover)"
+        class="after:content-none !h-auto !min-h-0 !block !rounded-xl !bg-(--bg-muted) !p-2 text-left font-normal hover:!bg-(--bg-hover)"
         @click="goToOrdersList('pending')"
       >
         <span class="flex w-full flex-col items-start gap-1 text-left">
@@ -166,9 +161,8 @@
       <AppButton
         variant="ghost"
         block
-        after:content-none
         data-testid="sales-order-pulse-in-progress"
-        class="!h-auto !min-h-0 !block !rounded-xl !bg-(--bg-muted) !p-2 text-left font-normal hover:!bg-(--bg-hover)"
+        class="after:content-none !h-auto !min-h-0 !block !rounded-xl !bg-(--bg-muted) !p-2 text-left font-normal hover:!bg-(--bg-hover)"
         @click="goToOrdersList('in_progress')"
       >
         <span class="flex w-full flex-col items-start gap-1 text-left">
@@ -188,9 +182,8 @@
       <AppButton
         variant="ghost"
         block
-        after:content-none
         data-testid="sales-order-pulse-arrived"
-        class="!h-auto !min-h-0 !block !rounded-xl !p-2 text-left font-normal"
+        class="after:content-none !h-auto !min-h-0 !block !rounded-xl !p-2 text-left font-normal"
         :class="
           breakdown.arrived > 0
             ? '!bg-(--color-success-bg)'
@@ -219,9 +212,8 @@
       <AppButton
         variant="ghost"
         block
-        after:content-none
         data-testid="sales-order-pulse-completed"
-        class="!h-auto !min-h-0 !block !rounded-xl !bg-(--bg-muted) !p-2 text-left font-normal hover:!bg-(--bg-hover)"
+        class="after:content-none !h-auto !min-h-0 !block !rounded-xl !bg-(--bg-muted) !p-2 text-left font-normal hover:!bg-(--bg-hover)"
         @click="goToOrdersList('completed')"
       >
         <span class="flex w-full flex-col items-start gap-1 text-left">
@@ -242,9 +234,8 @@
       v-if="latestActionable"
       variant="ghost"
       block
-      after:content-none
       data-testid="sales-order-pulse-actionable"
-      class="!mt-2 !h-8 !min-h-0 !justify-between !rounded-lg !bg-(--sales-gold-soft) !px-2.5 text-xs font-normal hover:!opacity-90"
+      class="after:content-none !mt-2 !h-8 !min-h-0 !justify-between !rounded-lg !bg-(--sales-gold-soft) !px-2.5 text-xs font-normal hover:!opacity-90"
       @click="goToOrderDetail(latestActionable.id)"
     >
       <span class="flex min-w-0 flex-1 items-center gap-1.5 text-left">

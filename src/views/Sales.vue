@@ -278,7 +278,10 @@ import { useTheme } from '@/composables/useTheme';
 import { useModalStack } from '@/composables/useModalStack';
 import { usePushNotification } from '@/composables/usePushNotification';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
-import { useSalesOrderPulse } from '@/composables/sales/useSalesOrderPulse';
+import {
+  useSalesOrderPulse,
+  resetSalesOrderPulseState,
+} from '@/composables/sales/useSalesOrderPulse';
 
 const SalesAIChatDrawer = defineAsyncComponent(
   () => import('@/components/sales/SalesAIChatDrawer.vue')
@@ -731,6 +734,18 @@ watch(
   { immediate: true }
 );
 
+// 跨账号直接切换（含切换后登出）时立即重置订单脉冲缓存；flush: 'sync' 保证先于任何预热请求执行。
+// 首次 null -> id 不触发，避免误杀 checkAuth 紧随其后的首屏预热请求。
+watch(
+  () => salesperson.value?.id || null,
+  (nextId, prevId) => {
+    if (prevId && prevId !== nextId) {
+      resetSalesOrderPulseState();
+    }
+  },
+  { flush: 'sync' }
+);
+
 // Notifications Logic（全面接入 Wave 1A useModalStack popover 分层）
 const showNotifications = ref(false);
 const notificationRef = ref(null);
@@ -850,6 +865,7 @@ const resetToLoggedOutState = () => {
   setBagScope(null);
   setFavoritesScope(null);
   setCatalogCacheScope(null);
+  resetSalesOrderPulseState();
   salesOrderStateMachine.resetCreateIdempotencyKey?.();
   showNotifications.value = false;
   isAuthenticated.value = false;

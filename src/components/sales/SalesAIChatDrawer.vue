@@ -255,8 +255,8 @@
                 shape="circle"
                 :tooltip-disabled="true"
                 class="!size-11 !shrink-0 !p-0"
-                :disabled="!canSend"
-                :aria-label="t('sales.ai.send')"
+                :disabled="!isBusy && !canSend"
+                :aria-label="isBusy ? t('sales.ai.stop') : t('sales.ai.send')"
                 data-testid="sales-ai-send-btn"
                 @click="handleSendOrStop"
               >
@@ -554,6 +554,8 @@ const handleSendOrStop = () => {
       clearTimeout(awaitingDelayTimer);
       awaitingDelayTimer = null;
     }
+    // 停止后落定已收到的助手正文；若仍为空草稿则由 finalizeAssistantDraft 自动移除
+    finalizeAssistantDraft(fullContent.value || '');
     return;
   }
   void sendMessage();

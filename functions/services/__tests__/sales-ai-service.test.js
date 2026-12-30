@@ -291,3 +291,84 @@ describe('SalesAIService /stream 与 /chat 安全闭环', () => {
     expect(sysContent).not.toContain('<visual_assist_mode>');
   });
 });
+
+describe('Phase2 复审回归 L1：SalesAIService 异常与中止遥测补写', () => {
+  it('handleChat 上游异常时抛出原始错误并向 ai_request_traces 写入 final_status=failed 记录', async () => {
+    const upstreamError = Object.assign(new Error('upstream LLM 503'), {
+      status: 503,
+      code: 'UPSTREAM_ERROR',
+    });
+    const callAI = vi.fn().mockRejectedValue(upstreamError);
+    const service = new SalesAIService(db, { callAI });
+
+    await expect(
+      service.handleChat({
+        body: { messages: [{ role: 'user', content: '查我的订单' }] },
+        runtimeEnv: RUNTIME_ENV,
+        salesperson: SALESPERSON_A,
+        c: fakeC(),
+      })
+    ).rejects.toBe(upstreamError);
+
+    const row = await db
+      .prepare('SELECT route_type, user_id, final_status FROM ai_request_traces LIMIT 5')
+      .all();
+    const traces = row.results || [];
+    expect(traces.length).toBeGreaterThanOrEqual(1);
+    expect(traces[0].route_type).toBe('sales_chat');
+    expect(traces[0].user_id).toBe(SALESPERSON_A.id);
+    expect(traces[0].final_status).toBe('failed');
+  });
+
+  it('handleStream 客户端中止/AbortError 时写入 final_status=aborted 与 cancellation_reason', async () => {
+    const controller = new AbortController();
+    controller.abort('client_disconnect');
+    const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const callAIStream = vi.fn().mockRejectedValue(abortErr);
+    const writerCalls = [];
+    const service = new SalesAIService(db, {
+      callAIStream,
+      createTelemetryWriter: () => ({
+        writeAll: async (payload) => {
+          writerCalls.push(payload);
+        },
+      }),
+    });
+
+    await expect(
+      service.handleStream({
+        body: { messages: [{ role: 'user', content: '找大衣' }] },
+        runtimeEnv: RUNTIME_ENV,
+        salesperson: SALESPERSON_A,
+        c: fakeC(),
+        signal: controller.signal,
+        emit: async () => {},
+      })
+    ).rejects.toBe(abortErr);
+
+    expect(writerCalls).toHaveLength(1);
+    expect(writerCalls[0].trace.finalStatus).toBe('aborted');
+    expect(writerCalls[0].trace.cancellationReason).toBeTruthy();
+    expect(writerCalls[0].trace.routeType).toBe('sales_stream');
+    expect(writerCalls[0].spans.some((s) => s.spanType === 'request_aborted')).toBe(true);
+  });
+
+  it('遥测补写自身抛错时不掩盖原始业务异常', async () => {
+    const original = new Error('original failure');
+    const callAI = vi.fn().mockRejectedValue(original);
+    const service = new SalesAIService(db, {
+      callAI,
+      createTelemetryWriter: () => ({
+        writeAll: vi.fn().mockRejectedValue(new Error('telemetry storage down')),
+      }),
+    });
+    await expect(
+      service.handleChat({
+        body: { messages: [{ role: 'user', content: 'hi' }] },
+        runtimeEnv: RUNTIME_ENV,
+        salesperson: SALESPERSON_A,
+        c: fakeC(),
+      })
+    ).rejects.toBe(original);
+  });
+});

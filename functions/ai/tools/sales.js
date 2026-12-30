@@ -12,7 +12,7 @@ import { buildVariantDisplayName } from '../../lib/utils/variant-meta.js';
 import { parseJsonObject } from '../../api/utils/json.js';
 import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../../api/utils/like.js';
 import { getChinaDayStart } from '../../api/utils/date.js';
-import { normalizeOrderStatusFilter } from '../../api/utils/constants.js';
+import { normalizeOrderStatusFilterToken } from '../../api/utils/constants.js';
 import {
   buildActiveSellableProductClause,
   isProductInNonSellableCategory,
@@ -340,8 +340,8 @@ export const SALES_TOOL_DEFINITIONS = [
           description: '可选 https 图片或 data:image base64；留空自动用本轮图片',
         },
         limit: { type: 'number', description: '返回数量，默认 5，最大 20' },
-        brand: ShortText(80),
-        category: ShortText(80),
+        brand: { type: 'string', description: '可选品牌筛选' },
+        category: { type: 'string', description: '可选分类筛选' },
       },
     },
     argSchema: z
@@ -434,7 +434,7 @@ export const SALES_TOOL_DEFINITIONS = [
         status: {
           type: 'string',
           description:
-            '可选状态：pending(待审核)、confirmed(已确认)、production(生产中)、shipping(运输中)、arrived(已到货)、fulfilled(已完成)、rejected(已驳回)',
+            '可选状态或分组：pending(待审核)、in_progress(跟进中，含已确认/生产中/运输中)、arrived(已到货)、completed(已完成)、rejected(已驳回)，以及单状态 confirmed / production / shipping / fulfilled',
         },
         search: { type: 'string', description: '可选订单号/品名/款号关键字' },
         page: { type: 'number', description: '页码，默认 1' },
@@ -459,12 +459,12 @@ export const SALES_TOOL_DEFINITIONS = [
 
       let normalizedStatus = null;
       if (args.status) {
-        normalizedStatus = normalizeOrderStatusFilter(args.status);
+        normalizedStatus = normalizeOrderStatusFilterToken(args.status);
         if (!normalizedStatus) {
           return {
             error: true,
             message:
-              '不支持的订单状态筛选，请使用 pending / confirmed / production / shipping / arrived / fulfilled / rejected 之一。',
+              '不支持的订单状态筛选，请使用 pending / in_progress / confirmed / production / shipping / arrived / completed / fulfilled / rejected 之一。',
           };
         }
       }

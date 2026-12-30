@@ -13,7 +13,7 @@ import {
 import { CreateStoreTransferSchema } from '../lib/hono/schemas/store.js';
 import { mapStoreTransferActionSlot } from './adapters/store-transfer-transition.js';
 import { COMMUNICATION_TYPES } from '../lib/hono/schemas/customer.js';
-import { resolveActionScope, resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import {
   validateCustomerCommunicationSlots,
   validateOrderTransitionSlots,
@@ -687,8 +687,6 @@ export function createActionSubmitters(deps = {}) {
         });
         const { payload, summary } = guard;
         const orderScope = resolveActionScope(user, 'orders:manage');
-        const resolvedScope = resolveDataScope(user);
-        const scope = resolvedScope && resolvedScope.mode !== 'none' ? resolvedScope : orderScope;
         let updated;
         try {
           updated = await deps.storeInventoryService.transitionTransfer(
@@ -699,7 +697,7 @@ export function createActionSubmitters(deps = {}) {
                 id: user?.id || meta.userId || null,
                 name: user?.name || user?.id || 'AI',
               },
-              scope,
+              scope: orderScope,
               cancelReason: payload.cancelReason,
             }
           );

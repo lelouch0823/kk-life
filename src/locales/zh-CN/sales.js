@@ -238,6 +238,7 @@ export default {
       '你好，我是你的随身找款与订单助手。可以拍照发图找同款、查尺码现货，也可以问我“本月报了多少单”。',
     placeholder: '输入问题，或点相机发图找款…',
     send: '发送',
+    stop: '停止生成',
     uploadImage: '上传或拍照找款',
     removeImage: '移除图片',
     imageReady: '图片已就绪，输入要求后发送',

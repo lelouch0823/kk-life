@@ -20,7 +20,11 @@ import { inferModelSupportsVisionTools } from '../ai/model-policy.js';
 import { parseBooleanFlag, parseNumberValue } from '../ai/config-schema.js';
 import { createAIRequestContext } from '../ai/request-context.js';
 import { createAITelemetryWriter } from '../ai/telemetry-writer.js';
-import { createAITraceRecord, createAIUsageDailyRecord } from '../ai/telemetry.js';
+import {
+  createAITraceRecord,
+  createAISpanRecord,
+  createAIUsageDailyRecord,
+} from '../ai/telemetry.js';
 import { estimateTokensFromBody } from '../ai/token-estimator.js';
 import {
   runToolOrchestration,
@@ -267,6 +271,63 @@ export class SalesAIService {
     );
   }
 
+  async #logFailureTelemetry({
+    c,
+    err,
+    requestContext,
+    salesperson,
+    routeType,
+    quotaDecision,
+    safetyCheck = null,
+    history = [],
+    writer,
+    selectedModel = null,
+    retryCount = 0,
+    toolRounds = 0,
+  }) {
+    try {
+      const aborted =
+        Boolean(requestContext?.signal?.aborted) ||
+        err?.name === 'AbortError' ||
+        err?.code === 'AI_REQUEST_ABORTED';
+      const finalStatus = aborted ? 'aborted' : 'failed';
+      const cancellationReason = requestContext?.getAbortReason?.() || (aborted ? 'aborted' : null);
+
+      requestContext?.addSpan?.(
+        createAISpanRecord({
+          requestId: requestContext.requestId,
+          spanType: aborted ? 'request_aborted' : 'request_error',
+          status: finalStatus,
+          detail: {
+            code: err?.code || null,
+            status: err?.status || err?.statusCode || null,
+            reason: cancellationReason,
+          },
+        })
+      );
+
+      await this.#writeTelemetry({
+        c,
+        writer,
+        requestContext,
+        salesperson,
+        routeType,
+        quotaDecision,
+        safetyCheck,
+        history,
+        extra: {
+          selectedModel,
+          retryCount,
+          toolRounds,
+          cancellationReason,
+          finalStatus,
+        },
+      });
+    } catch {
+      // 遥测补写自身异常绝不掩盖原始业务异常或中止信号
+    }
+  }
+
   async handleStream({
     body,
     runtimeEnv,
@@ -297,8 +358,10 @@ export class SalesAIService {
       includeTokenUsage: parseBooleanFlag(runtimeEnv?.AI_TELEMETRY_INCLUDE_TOKEN_USAGE, true),
     });
 
+    let turn = null;
+    let lastStreamResult = null;
     try {
-      const turn = await this.#prepareTurn({
+      turn = await this.#prepareTurn({
         body,
         envWithSignal,
         requestContext,
@@ -342,6 +405,7 @@ export class SalesAIService {
       const streamResult = await this.callAIStream(messages, tools, envWithSignal, {
         requestContext,
       });
+      lastStreamResult = streamResult;
       if (streamResult?.switched) {
         await emit({
           type: 'model_switch',
@@ -387,9 +451,26 @@ export class SalesAIService {
       await emit({ type: 'done', data: {} });
       return {};
     } catch (err) {
+      const aborted =
+        Boolean(requestContext?.signal?.aborted) ||
+        err?.name === 'AbortError' ||
+        err?.code === 'AI_REQUEST_ABORTED';
       aiLogger.warn('[SalesAI Stream]', {
-        event: 'sales_stream_failed',
+        event: aborted ? 'sales_stream_aborted' : 'sales_stream_failed',
         error: err?.message || String(err),
+      });
+      await this.#logFailureTelemetry({
+        c,
+        err,
+        requestContext,
+        salesperson,
+        routeType,
+        quotaDecision,
+        safetyCheck: turn?.safetyCheck || null,
+        history: turn?.history || body?.messages || [],
+        writer: telemetryWriter,
+        selectedModel: lastStreamResult?.model || null,
+        retryCount: Number(lastStreamResult?.retryCount || 0),
       });
       throw err;
     } finally {
@@ -426,8 +507,12 @@ export class SalesAIService {
       includeTokenUsage: parseBooleanFlag(runtimeEnv?.AI_TELEMETRY_INCLUDE_TOKEN_USAGE, true),
     });
 
+    let turn = null;
+    let lastResponse = null;
+    let retryCountAcc = 0;
+    let toolRoundsAcc = 0;
     try {
-      const turn = await this.#prepareTurn({
+      turn = await this.#prepareTurn({
         body,
         envWithSignal,
         requestContext,
@@ -472,7 +557,9 @@ export class SalesAIService {
       let toolRounds = 0;
       let totalRetries = 0;
       let response = await this.callAI(messages, tools, envWithSignal, { requestContext });
+      lastResponse = response;
       totalRetries += Number(response?._meta?.retryCount || 0);
+      retryCountAcc = totalRetries;
       const selectedModelInitial = response?._meta?.model || null;
 
       while (
@@ -528,7 +615,10 @@ export class SalesAIService {
 
         const nextTools = toolRounds < maxToolRounds ? tools : [];
         response = await this.callAI(messages, nextTools, envWithSignal, { requestContext });
+        lastResponse = response;
         totalRetries += Number(response?._meta?.retryCount || 0);
+        retryCountAcc = totalRetries;
+        toolRoundsAcc = toolRounds;
       }
 
       const finalContent = String(response?.choices?.[0]?.message?.content || '');
@@ -556,6 +646,22 @@ export class SalesAIService {
           content: finalContent,
         },
       };
+    } catch (err) {
+      await this.#logFailureTelemetry({
+        c,
+        err,
+        requestContext,
+        salesperson,
+        routeType,
+        quotaDecision,
+        safetyCheck: turn?.safetyCheck || null,
+        history: turn?.history || body?.messages || [],
+        writer: telemetryWriter,
+        selectedModel: lastResponse?._meta?.model || null,
+        retryCount: retryCountAcc,
+        toolRounds: toolRoundsAcc,
+      });
+      throw err;
     } finally {
       requestContext?.dispose?.();
     }

@@ -423,3 +423,111 @@ describe('S2 商品零售视图与跨店库存可见性策略（真实 SQLite）
     expect(searchByImage).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Phase2 复审回归：SALES_TOOLS OpenAI JSON Schema 契约与订单分组筛选（H1 / M2）', () => {
+  const VALID_JSON_SCHEMA_TYPES = new Set([
+    'string',
+    'number',
+    'integer',
+    'boolean',
+    'array',
+    'object',
+  ]);
+
+  it('H1: SALES_TOOLS 序列化后每个 parameters.properties 均为合法 JSON Schema（绝不含 Zod def/_def/innerType）', () => {
+    const serializedTools = JSON.parse(JSON.stringify(SALES_TOOLS));
+    expect(serializedTools).toHaveLength(6);
+    const rawSerialized = JSON.stringify(serializedTools);
+    expect(rawSerialized).not.toContain('"def"');
+    expect(rawSerialized).not.toContain('"_def"');
+    expect(rawSerialized).not.toContain('"innerType"');
+
+    for (const tool of serializedTools) {
+      expect(tool.type).toBe('function');
+      expect(typeof tool.function.name).toBe('string');
+      const params = tool.function.parameters;
+      expect(params?.type).toBe('object');
+      expect(params.properties && typeof params.properties === 'object').toBe(true);
+      for (const [propName, propSchema] of Object.entries(params.properties)) {
+        expect(propSchema, `${tool.function.name}.${propName}`).toBeTruthy();
+        expect(Array.isArray(propSchema)).toBe(false);
+        expect(
+          Object.prototype.hasOwnProperty.call(propSchema, 'type'),
+          `${tool.function.name}.${propName} missing JSON Schema type`
+        ).toBe(true);
+        expect(
+          VALID_JSON_SCHEMA_TYPES.has(propSchema.type),
+          `${tool.function.name}.${propName} invalid type: ${String(propSchema.type)}`
+        ).toBe(true);
+      }
+    }
+
+    const visual = serializedTools.find((t) => t.function.name === 'salesVisualSearchProducts');
+    expect(visual.function.parameters.properties.brand).toEqual({
+      type: 'string',
+      description: '可选品牌筛选',
+    });
+    expect(visual.function.parameters.properties.category).toEqual({
+      type: 'string',
+      description: '可选分类筛选',
+    });
+  });
+
+  it('M2: salesSearchMyOrders 支持 in_progress / completed 分组筛选（SQL 展开多状态），非法状态给出分组提示', async () => {
+    const db = createRealSqliteD1();
+    openDbs.push(db);
+    const ts = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO salespersons (id, name, access_token, password_hash, created_at, updated_at)
+         VALUES ('sp-self-1', '小林', 'at-self-1', 'hash-1', ?, ?)`
+      )
+      .bind(ts, ts)
+      .run();
+    const statuses = [
+      ['ord-c', 'ORD-C', 'confirmed'],
+      ['ord-p', 'ORD-P', 'production'],
+      ['ord-s', 'ORD-S', 'shipping'],
+      ['ord-f', 'ORD-F', 'fulfilled'],
+      ['ord-a', 'ORD-A', 'arrived'],
+    ];
+    for (const [id, orderNo, status] of statuses) {
+      await db
+        .prepare(
+          `INSERT INTO orders (id, order_no, salesperson_id, original_data, current_data, status, summary_name, quantity, archived_at, created_at, updated_at)
+           VALUES (?, ?, 'sp-self-1', '{}', '{}', ?, '羊绒大衣', 1, NULL, ?, ?)`
+        )
+        .bind(id, orderNo, status, ts, ts)
+        .run();
+    }
+    const orderRepo = new OrderRepository(db);
+    const ctx = { salesperson: SALESPERSON, db, repos: { orderRepo } };
+
+    const inProgress = await executeSalesAITool(
+      'salesSearchMyOrders',
+      { status: 'in_progress' },
+      ctx
+    );
+    expect(inProgress.error).toBeUndefined();
+    expect(inProgress.total).toBe(3);
+    expect(inProgress.items.map((i) => i.id).sort()).toEqual(['ord-c', 'ord-p', 'ord-s']);
+
+    const completed = await executeSalesAITool('salesSearchMyOrders', { status: 'completed' }, ctx);
+    expect(completed.error).toBeUndefined();
+    expect(completed.items.map((i) => i.id)).toEqual(['ord-f']);
+
+    const invalid = await executeSalesAITool(
+      'salesSearchMyOrders',
+      { status: 'not_a_status' },
+      ctx
+    );
+    expect(invalid.error).toBe(true);
+    expect(invalid.message).toContain('in_progress');
+    expect(invalid.message).toContain('completed');
+
+    // OpenAI 参数描述同步告知模型分组枚举
+    const def = SALES_TOOL_DEFINITIONS.find((d) => d.name === 'salesSearchMyOrders');
+    expect(def.parameters.properties.status.description).toContain('in_progress');
+    expect(def.parameters.properties.status.description).toContain('completed');
+  });
+});

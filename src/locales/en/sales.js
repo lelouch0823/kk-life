@@ -243,6 +243,7 @@ export default {
       'Hi! I am your on-the-go stylist and order helper. Send a photo to find similar styles, check size stock, or ask how many orders you placed this month.',
     placeholder: 'Ask a question or tap the camera to find styles…',
     send: 'Send',
+    stop: 'Stop generating',
     uploadImage: 'Upload or take a photo',
     removeImage: 'Remove image',
     imageReady: 'Image ready — add a note and send',

@@ -231,4 +231,84 @@ describe('SalesAIChatDrawer', () => {
       content: [{ type: 'text', text: 'sales.ai.suggestions.findBlackCashmere' }],
     });
   });
+
+  it('H3: 流式生成中「停止生成」按钮不处于 disabled，点击后中止流并恢复发送态', async () => {
+    const encoder = new TextEncoder();
+    let controllerRef = null;
+    let fetchSignal = null;
+    // 挂起流：只推送一条增量内容，保持连接不关闭，直到外部 cancel/abort
+    const hangingResponse = new Response(
+      new ReadableStream({
+        start(controller) {
+          controllerRef = controller;
+          controller.enqueue(
+            encoder.encode('event: text_delta\ndata: {"content":"已为你找到"}\n\n')
+          );
+        },
+      }),
+      { status: 200 }
+    );
+    mocks.requestAuth.mockImplementationOnce(async (_url, init) => {
+      fetchSignal = init?.signal || null;
+      return hangingResponse;
+    });
+
+    const wrapper = mountDrawer();
+    const sendBtn = () => wrapper.find('[data-testid="sales-ai-send-btn"]');
+
+    // 空闲且无输入时：发送按钮禁用
+    expect(sendBtn().attributes('disabled')).toBeDefined();
+
+    await wrapper.find('textarea').setValue('找黑色大衣');
+    expect(sendBtn().attributes('disabled')).toBeUndefined();
+    expect(sendBtn().attributes('aria-label')).toBe('sales.ai.send');
+
+    // 点击发送，进入流式生成状态
+    await sendBtn().trigger('click');
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await flushPromises();
+
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+    expect(fetchSignal).toBeTruthy();
+
+    // 关键断言：流式生成中按钮绝不 disabled，aria-label 切换为停止生成
+    expect(sendBtn().attributes('disabled')).toBeUndefined();
+    expect(sendBtn().attributes('aria-label')).toBe('sales.ai.stop');
+
+    // 点击停止生成
+    await sendBtn().trigger('click');
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await flushPromises();
+
+    expect(fetchSignal.aborted).toBe(true);
+    expect(controllerRef).toBeTruthy();
+
+    // 恢复发送态：按钮回到发送图标语义，不残留悬挂 loading 草稿（思考提示消失）
+    expect(sendBtn().attributes('aria-label')).toBe('sales.ai.send');
+    expect(wrapper.text()).not.toContain('sales.ai.toolRunning');
+
+    await wrapper.find('textarea').setValue('');
+    expect(sendBtn().attributes('disabled')).toBeDefined();
+
+    // 中止后第二次发送可完整走通流式闭环并收到助手回复
+    mocks.requestAuth.mockResolvedValueOnce(
+      sseResponse([
+        { type: 'text_delta', data: { content: '第二轮完整回答已送达' } },
+        { type: 'done', data: {} },
+      ])
+    );
+    await wrapper.find('textarea').setValue('继续查找');
+    expect(sendBtn().attributes('disabled')).toBeUndefined();
+    await sendBtn().trigger('click');
+    await flushPromises();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await flushPromises();
+
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).toContain('第二轮完整回答已送达');
+
+    wrapper.unmount();
+  });
 });

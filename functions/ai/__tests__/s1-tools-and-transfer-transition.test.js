@@ -578,3 +578,72 @@ describe('S1 §2.3 门店调拨审批流四态提案与提交（真实 SQLite �
     expect(auditRow.target_id).toBe(transfer.id);
   });
 });
+
+describe('Phase2 复审回归 M1：调拨流转统一使用动作级 resolveActionScope(user, orders:manage)', () => {
+  it('领域守卫与提交器传给 prepareTransitionTransferBatch / transitionTransfer 的 scope 均严格等于 orderScope', async () => {
+    const { resolveActionScope } = await import('../../lib/hono/_shared/data-scope.js');
+    const { validateStoreTransferTransitionSlots } = await import('../action-domain-guards.js');
+    const { createActionSubmitters } = await import('../action-submitters.js');
+
+    const user = {
+      id: 'sm-m1-user',
+      name: '店长A',
+      role: 'store_manager',
+      assignments: [{ role: 'store_manager', scope_type: 'store', scope_id: 'store-A' }],
+    };
+    const expectedOrderScope = resolveActionScope(user, 'orders:manage');
+    expect(expectedOrderScope.mode).toBe('stores');
+
+    const prepareTransitionTransferBatch = vi.fn().mockResolvedValue({ statements: [] });
+    const transitionTransfer = vi.fn().mockResolvedValue({
+      id: 'trf-m1',
+      transferNo: 'TRF-M1',
+      fromStoreId: 'store-A',
+      toStoreId: 'store-B',
+      status: 'approved',
+      quantity: 2,
+    });
+    const storeInventoryService = {
+      getTransferById: vi.fn().mockResolvedValue({
+        id: 'trf-m1',
+        transferNo: 'TRF-M1',
+        fromStoreId: 'store-A',
+        toStoreId: 'store-B',
+        status: 'requested',
+        quantity: 2,
+        variantId: 'v-1',
+      }),
+      prepareTransitionTransferBatch,
+      transitionTransfer,
+    };
+
+    const guard = await validateStoreTransferTransitionSlots(
+      { transferId: 'trf-m1', action: 'approve' },
+      { storeInventoryService, user }
+    );
+    expect(guard.payload.action).toBe('approve');
+    expect(prepareTransitionTransferBatch).toHaveBeenCalledTimes(1);
+    expect(prepareTransitionTransferBatch.mock.calls[0][2].scope).toEqual(expectedOrderScope);
+
+    // 提交器验证：通过 runIdempotent 真实 command_idempotency 表执行一次提交
+    const db = makeDb();
+    const submitters = createActionSubmitters({
+      db,
+      storeInventoryService,
+      storeRepo: null,
+      variantRepo: null,
+    });
+    const res = await submitters.transition_store_transfer(
+      { transferId: 'trf-m1', action: 'approve' },
+      {
+        idempotencyKey: 'test-m1-scope-key',
+        userId: user.id,
+        user,
+        db,
+      }
+    );
+    expect(res.id).toBe('trf-m1');
+    expect(transitionTransfer).toHaveBeenCalledTimes(1);
+    expect(transitionTransfer.mock.calls[0][2].scope).toEqual(expectedOrderScope);
+  });
+});

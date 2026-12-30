@@ -4,7 +4,7 @@
  * - 强制 resolveActionScope(user, requiredPermission) 动作级门店隔离与成本/敏感字段保护
  */
 import { BadRequestError, ConflictError, ForbiddenError } from '../lib/hono/errors.js';
-import { resolveActionScope, resolveDataScope } from '../lib/hono/_shared/data-scope.js';
+import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import {
   ORDER_RESERVATION_ACTIVE_STATUSES,
   ORDER_CANONICAL_STATUSES,
@@ -473,13 +473,10 @@ export async function validateStoreTransferTransitionSlots(slots = {}, deps = {}
   }
 
   const orderScope = resolveActionScope(user, 'orders:manage');
-  if (orderScope.mode === 'none') {
+  if (!orderScope || orderScope.mode === 'none') {
     throw preWriteError(new ForbiddenError('当前账号没有门店调拨管理权限'));
   }
-  const scope = resolveDataScope(user);
-  if (!scope || scope.mode === 'none') {
-    throw preWriteError(new ForbiddenError('当前账号没有门店调拨操作范围'));
-  }
+  const scope = orderScope;
 
   const ref = String(slots.transferId || slots.transferNo || '').trim();
   if (!ref) {
