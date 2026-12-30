@@ -26,6 +26,14 @@
             :line-command-state="lineCommandState"
             @line-command="$emit('line-command', $event)"
           />
+
+          <OrderPreorderTriagePanel
+            v-if="mode === 'admin' && order?.id"
+            :order-id="order.id"
+            :order-updated-at="order.updatedAt || null"
+            :can-manage="canManage"
+            @refresh-order="$emit('refresh')"
+          />
         </div>
 
         <!-- 右侧：信息区域 (PC端占 4列) -->
@@ -268,6 +276,7 @@ import OrderLogisticsCard from './OrderLogisticsCard.vue';
 import OrderPrintView from './OrderPrintView.vue';
 import { usePdfExport } from '@/composables/usePdfExport';
 import OrderLinesCard from './OrderLinesCard.vue';
+import OrderPreorderTriagePanel from './OrderPreorderTriagePanel.vue';
 const OrderEditModal = defineAsyncComponent(() => import('../OrderEditModal.vue'));
 import Modal from '@/components/ui/Modal.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';

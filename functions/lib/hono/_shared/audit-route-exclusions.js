@@ -82,6 +82,14 @@ export const ignoredAuditRoutes = [
       'non-mutating visual image search query using POST to carry multipart image payload; rate-limited and quota-guarded',
   }),
   defineAuditRouteExclusion({
+    file: 'functions/lib/hono/routes/sales/orders.js',
+    method: 'POST',
+    path: '/precheck',
+    classification: 'non_mutating_post',
+    reason:
+      'non-mutating deterministic preorder rule precheck preview before order submission; no database writes',
+  }),
+  defineAuditRouteExclusion({
     file: 'functions/lib/hono/routes/sales/ai.js',
     method: 'POST',
     path: '/chat',

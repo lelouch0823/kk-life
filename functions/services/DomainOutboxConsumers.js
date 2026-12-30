@@ -5,8 +5,8 @@
  * - Stage 1（事实数据/派生写入）：`audit`、`notification`、`visualIndex` — 先把派生行写入 D1；
  * - Stage 2（读模型与边缘缓存失效）：`cache` — 严格在 Stage 1 写入完成后刷新投影并递增 KV 代际，
  *   彻底根治“先失效通知缓存、再写通知、写后因去重跳过失效”的 Cache-Aside 反转竞态；
- * - Stage 3（外部网络 I/O）：`webhook`、`emailNotify`、`channelNotify` — 独立配置更长租约与小微批，
- *   避免 10s 外部超时拖垮队尾任务。
+ * - Stage 3（外部网络 I/O 与异步视觉推理）：`webhook`、`emailNotify`、`preorderVisualTriage`、`channelNotify` —
+ *   独立配置更长租约与小微批，避免外部超时或视觉推理拖垮队尾任务。
  *
  * `channelNotify` 当前未在 `DomainEventCatalog` 中接入任何事件，显式标记 `enabled: false`
  * 以消除每轮 Poller 无意义的空表查询，待渠道配置上线后改为 `enabled: true` 即可自动生效。
@@ -18,6 +18,7 @@ import { webhookOutboxEvent } from './consumers/webhook-consumer.js';
 import { channelNotifyOutboxEvent } from './consumers/channel-notify-consumer.js';
 import { emailNotifyOutboxEvent } from './consumers/email-consumer.js';
 import { markVisualIndexDirty } from './consumers/visual-index-consumer.js';
+import { preorderVisualTriageOutboxEvent } from './consumers/preorder-visual-triage-consumer.js';
 
 export const DOMAIN_OUTBOX_CONSUMER_REGISTRY = Object.freeze({
   audit: Object.freeze({
@@ -73,6 +74,15 @@ export const DOMAIN_OUTBOX_CONSUMER_REGISTRY = Object.freeze({
     replayable: true,
     leaseMs: 60_000,
     claimBatchSize: 10,
+  }),
+  preorderVisualTriage: Object.freeze({
+    name: 'preorderVisualTriage',
+    handler: preorderVisualTriageOutboxEvent,
+    stage: 3,
+    enabled: true,
+    replayable: true,
+    leaseMs: 60_000,
+    claimBatchSize: 5,
   }),
   channelNotify: Object.freeze({
     name: 'channelNotify',

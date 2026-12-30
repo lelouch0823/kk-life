@@ -77,6 +77,8 @@
           :t="t"
         />
 
+        <ProcurementAdviceCard v-if="detail" :items="adviceItems" />
+
         <div class="grid gap-5 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
           <div class="space-y-5">
             <PurchaseOrderDetailProgress
@@ -174,11 +176,13 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import OverlayScaffold from '@/design-system/composed/OverlayScaffold.vue';
 import ActionBar from '@/design-system/composed/ActionBar.vue';
 import StatePanel from '@/design-system/composed/StatePanel.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import ProcurementAdviceCard from '@/components/purchase-order/ProcurementAdviceCard.vue';
 import PurchaseOrderDetailSummary from '@/components/purchase-order/PurchaseOrderDetailSummary.vue';
 import PurchaseOrderDetailProgress from '@/components/purchase-order/PurchaseOrderDetailProgress.vue';
 import PurchaseOrderDetailCost from '@/components/purchase-order/PurchaseOrderDetailCost.vue';
@@ -275,6 +279,17 @@ const emit = defineEmits([
   'open-shortage-modal',
   'open-reversal-modal',
 ]);
+
+const adviceItems = computed(() =>
+  (Array.isArray(props.detail?.items) ? props.detail.items : [])
+    .map((item) => ({
+      productId: item.product_id || item.productId || null,
+      variantId: item.variant_id || item.variantId || null,
+      name: item.snapshot_name || item.product_name || item.name || '',
+      sku: item.snapshot_sku || item.sku || item.product_sku || '',
+    }))
+    .filter((item) => item.productId || item.variantId)
+);
 
 const handleCloseClick = () => {
   if (props.statusUpdating) return;

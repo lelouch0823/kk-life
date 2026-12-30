@@ -5,11 +5,13 @@ import {
   AddCommentSchema,
   UpdateSalesOrderSchema,
 } from '../../schemas/sales.js';
+import { PreorderPrecheckRequestSchema } from '../../schemas/preorder-triage.js';
 import { MSG } from '../../../../_shared/utils.js';
 import { normalizeOrderStatusFilterToken } from '../../../../api/utils/constants.js';
 import { OrderRepository } from '../../../../repositories/OrderRepository.js';
+import { PreorderRuleCheckService } from '../../../../services/PreorderRuleCheckService.js';
 import { parsePagination, requireEntity } from '../../_shared/route-helpers.js';
-import { NotFoundError } from '../../errors.js';
+import { NotFoundError, ForbiddenError } from '../../errors.js';
 import { withCache } from '../../middleware/cache.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
@@ -119,6 +121,81 @@ app.get('/', withCache(20), async (c) => {
       totalPages: result.totalPages,
     },
   });
+});
+
+/**
+ * POST /precheck - 销售提报阶段一确定性规则实时预检（非变更性只读预览，软预警不阻断）
+ * 严格销售安全边界：绝不返回成本价、采购底价或供应商字段。
+ */
+app.post('/precheck', zValidator('json', PreorderPrecheckRequestSchema), async (c) => {
+  const salesperson = c.get('salesperson');
+  const dataScope = c.get('dataScope') || null;
+  const data = c.req.valid('json');
+
+  const hasAuthoritativeStoreScope = Array.isArray(salesperson.salesStoreIds);
+  const allowedStoreIds = hasAuthoritativeStoreScope
+    ? [...new Set(salesperson.salesStoreIds.map((id) => String(id || '').trim()).filter(Boolean))]
+    : salesperson.storeId
+      ? [String(salesperson.storeId).trim()]
+      : [];
+  const isGlobalSalesWriter = Boolean(
+    salesperson.isGlobalSales || dataScope?.isGlobalWrite
+  );
+  const requestedStoreId = data.storeId ? String(data.storeId).trim() : '';
+  const fallbackStoreId =
+    hasAuthoritativeStoreScope && !isGlobalSalesWriter
+      ? salesperson.storeId && allowedStoreIds.includes(salesperson.storeId)
+        ? salesperson.storeId
+        : allowedStoreIds[0] || null
+      : salesperson.storeId || allowedStoreIds[0] || null;
+  const effectiveStoreId = requestedStoreId || fallbackStoreId;
+
+  if (
+    effectiveStoreId &&
+    !isGlobalSalesWriter &&
+    !allowedStoreIds.includes(effectiveStoreId)
+  ) {
+    throw new ForbiddenError('无权代表未授权门店查询预审信息');
+  }
+
+  const viewerStoreIds =
+    Array.isArray(salesperson.salesStoreIds) && salesperson.salesStoreIds.length > 0
+      ? salesperson.salesStoreIds
+      : salesperson.storeId
+        ? [salesperson.storeId]
+        : [];
+
+  const inputLines =
+    Array.isArray(data.lines) && data.lines.length > 0
+      ? data.lines.map((line, idx) => ({
+          key: line.key || line.lineId || `line-${idx + 1}`,
+          lineId: line.lineId || null,
+          productId: line.productId || null,
+          variantId: line.variantId || null,
+          quantity: line.quantity || 1,
+          deadline: line.deadline || data.deadline || '',
+        }))
+      : [
+          {
+            key: 'single',
+            lineId: null,
+            productId: data.productId || null,
+            variantId: data.variantId || null,
+            quantity: data.quantity || 1,
+            deadline: data.deadline || '',
+          },
+        ];
+
+  const service = new PreorderRuleCheckService(c.env.DB);
+  const result = await service.evaluateLines({
+    lines: inputLines,
+    storeId: effectiveStoreId,
+    deadline: data.deadline || '',
+    scope: dataScope,
+    viewerStoreIds,
+  });
+
+  return c.json({ success: true, data: result });
 });
 
 /**

@@ -41,6 +41,11 @@
         </AppCard>
       </div>
 
+      <ProcurementAdviceCard
+        v-if="!suggestionsLoading && suggestions.length > 0"
+        :items="adviceItems"
+      />
+
       <div v-if="suggestionsLoading" class="flex items-center justify-center py-12">
         <AppIcon name="spinner" class="text-primary size-8 animate-spin" />
       </div>
@@ -160,6 +165,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import Modal from '@/components/ui/Modal.vue';
+import ProcurementAdviceCard from '@/components/purchase-order/ProcurementAdviceCard.vue';
 import StatusBadge from '@/components/ui/StatusBadge.vue';
 import { formatAmount } from '@/utils/formatters';
 
@@ -196,4 +202,15 @@ const selectionModel = computed({
   get: () => props.selectedSuggestions,
   set: (value) => emit('update:selected-suggestions', value),
 });
+
+const adviceItems = computed(() =>
+  (Array.isArray(props.suggestions) ? props.suggestions : [])
+    .map((s) => ({
+      productId: s.product_id || s.productId || null,
+      variantId: s.variant_id || s.variantId || null,
+      name: s.product_name || s.name || '',
+      sku: s.sku || '',
+    }))
+    .filter((item) => item.productId || item.variantId)
+);
 </script>

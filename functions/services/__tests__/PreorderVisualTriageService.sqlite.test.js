@@ -1,0 +1,856 @@
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRealSqliteD1 } from '../../../test/helpers/real-sqlite-d1.js';
+import { PreorderVisualTriageService } from '../PreorderVisualTriageService.js';
+import { SalesOrderApplicationService } from '../SalesOrderApplicationService.js';
+import { OrderCommandService } from '../OrderCommandService.js';
+import {
+  DOMAIN_OUTBOX_CONSUMER_REGISTRY,
+  DOMAIN_OUTBOX_CONSUMERS,
+} from '../DomainOutboxConsumers.js';
+import { DOMAIN_EVENT_CATALOG } from '../DomainEventCatalog.js';
+import { AppError } from '../../lib/hono/errors.js';
+import { isPreviousWriteAssertionError } from '../../lib/db/errors.js';
+
+const NOW = Date.UTC(2026, 11, 20, 2, 0, 0);
+let db;
+let seq = 0;
+const uid = (p) => `${p}-${++seq}`;
+
+const JPEG_BYTES = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
+function createR2Stub(fileContents = {}) {
+  const get = vi.fn(async (key) => {
+    const entry = fileContents[key];
+    if (!entry) return null;
+    const bytes = entry.bytes || JPEG_BYTES;
+    return {
+      size: entry.size !== undefined ? entry.size : bytes.byteLength,
+      body: { cancel: vi.fn(async () => {}) },
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    };
+  });
+  return { get };
+}
+
+async function seedStore(id, name, shareToPeers = 1) {
+  await db
+    .prepare(
+      `INSERT INTO stores (id, code, name, is_active, has_local_inventory, share_inventory_to_peers, created_at, updated_at)
+       VALUES (?, ?, ?, 1, 1, ?, ?, ?)`
+    )
+    .bind(id, id.toUpperCase(), `${name}-${id}`, shareToPeers, NOW, NOW)
+    .run();
+}
+
+async function seedSalesperson(id, storeId) {
+  await db
+    .prepare(
+      `INSERT INTO salespersons (id, name, password_hash, access_token, store, store_id, is_active, created_at, updated_at)
+       VALUES (?, ?, 'hash', ?, '门店', ?, 1, ?, ?)`
+    )
+    .bind(id, `销售-${id}`, `token-${id}`, storeId, NOW, NOW)
+    .run();
+}
+
+async function seedFile(id, storageKey = `files/${id}.jpg`, contentHash = null) {
+  await db
+    .prepare(
+      `INSERT INTO files (id, name, size, mime_type, storage_key, content_hash, created_at, updated_at, is_deleted)
+       VALUES (?, ?, 1024, 'image/jpeg', ?, ?, ?, ?, 0)`
+    )
+    .bind(id, `${id}.jpg`, storageKey, contentHash, NOW, NOW)
+    .run();
+}
+
+async function seedProductWithVariant({
+  productId,
+  variantId,
+  sku,
+  price = 1000,
+  moq = 5,
+  orderStep = 5,
+  packSize = 5,
+}) {
+  await db
+    .prepare('INSERT INTO products (id, name, brand, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(productId, `商品-${productId}`, 'BrandX', '[]', NOW, NOW)
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO product_variants (id, product_id, sku, price, cost_price, moq, order_step, pack_size, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+    )
+    .bind(variantId, productId, sku, price, 300, moq, orderStep, packSize, NOW, NOW)
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO product_projection (product_id, active_variant_count, updated_at)
+       VALUES (?, 1, ?)
+       ON CONFLICT(product_id) DO UPDATE SET active_variant_count = 1, updated_at = excluded.updated_at`
+    )
+    .bind(productId, NOW)
+    .run();
+}
+
+beforeAll(async () => {
+  db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
+});
+
+afterAll(() => {
+  try {
+    db.close?.();
+  } catch {
+    // ignore
+  }
+});
+
+beforeEach(() => {
+  seq += 1000;
+});
+
+async function seedOrder({ orderId, orderNo, spId, storeId, status = 'pending', lines = [], mainImageId = null }) {
+  const nowMs = NOW;
+  await db
+    .prepare(
+      `INSERT INTO orders (
+         id, order_no, salesperson_id, original_data, current_data, status, main_image_id,
+         quantity, deadline_date, store_id, summary_name, created_at, updated_at
+       ) VALUES (?, ?, ?, '{}', '{}', ?, ?, 1, '2027-01-20', ?, '测试订单', ?, ?)`
+    )
+    .bind(orderId, orderNo, spId, status, mainImageId, storeId, nowMs, nowMs)
+    .run();
+
+  const lineIds = [];
+  for (const line of lines) {
+    const lineId = line.id || uid('ol');
+    lineIds.push(lineId);
+    await db
+      .prepare(
+        `INSERT INTO order_lines (
+           id, order_id, product_id, variant_id, snapshot_name, snapshot_sku, snapshot_specs,
+           snapshot_image, ordered_qty, procured_qty, received_qty, reserved_qty, shipped_qty,
+           cancelled_qty, display_status, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, ?, ?, ?)`
+      )
+      .bind(
+        lineId,
+        orderId,
+        line.productId || null,
+        line.variantId || null,
+        line.name || '订单行',
+        line.sku || null,
+        JSON.stringify(line.specs || {}),
+        line.imageFileId || mainImageId || null,
+        line.quantity || 2,
+        line.displayStatus || 'unprocured',
+        nowMs,
+        nowMs
+      )
+      .run();
+  }
+  return lineIds;
+}
+
+async function createPendingTriageRow({ resultId = uid('tri'), orderId, orderLineId, imageFileId }) {
+  await db
+    .prepare(
+      `INSERT INTO preorder_visual_triage_results (
+         id, order_id, order_line_id, image_file_id, status, run_seq, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, 'pending', 1, ?, ?)`
+    )
+    .bind(resultId, orderId, orderLineId, imageFileId, NOW, NOW)
+    .run();
+  return resultId;
+}
+
+describe('PreorderVisualTriage registry & order-create same-batch Outbox wiring', () => {
+  it('registers preorderVisualTriage consumer and event catalog definition', () => {
+    expect(DOMAIN_EVENT_CATALOG.preorder_visual_triage_requested.consumers).toEqual([
+      'preorderVisualTriage',
+    ]);
+    expect(DOMAIN_OUTBOX_CONSUMER_REGISTRY.preorderVisualTriage.stage).toBe(3);
+    expect(DOMAIN_OUTBOX_CONSUMER_REGISTRY.preorderVisualTriage.enabled).toBe(true);
+    expect(DOMAIN_OUTBOX_CONSUMER_REGISTRY.preorderVisualTriage.replayable).toBe(true);
+    expect(typeof DOMAIN_OUTBOX_CONSUMERS.preorderVisualTriage).toBe('function');
+  });
+
+  it('SalesOrderApplicationService.prepareCreateBatch writes triage placeholder + outbox + job in the same batch for unbound image lines only', async () => {
+    const sfx = uid('sc');
+    const stId = `st-${sfx}`;
+    const spId = `sp-${sfx}`;
+    const fileId = `file-${sfx}`;
+    await seedStore(stId, '门店S');
+    await seedSalesperson(spId, stId);
+    await seedFile(fileId);
+
+    const svc = new SalesOrderApplicationService(db);
+    const unboundLine = {
+      name: '客户实拍无标外套',
+      brand: '',
+      category: '',
+      series: '',
+      sku: '',
+      size: 'M',
+      color: '黑色',
+      material: '',
+      remark: '',
+      deadline: '2027-01-20',
+      quantity: 3,
+      productId: null,
+      variantId: null,
+      unitPrice: 800,
+    };
+    const prepared = {
+      resolvedOrderStoreId: stId,
+      isSingleLine: true,
+      primaryLine: unboundLine,
+      linesWithImages: [{ ...unboundLine, mainImageId: null }],
+      headerData: {
+        name: unboundLine.name,
+        size: 'M',
+        color: '黑色',
+        material: '',
+        remark: '',
+        deadline: '2027-01-20',
+        brand: '',
+        category: '',
+        series: '',
+        sku: '',
+      },
+      resolvedHeaderImageId: fileId,
+      fileIds: [fileId],
+      totalQuantity: 3,
+      effectiveVariantId: null,
+      lineCount: 1,
+    };
+
+    const batch = await svc.prepareCreateBatch({
+      salesperson: { id: spId, name: '销售S' },
+      data: { fileIds: [fileId], storeId: stId, deadline: '2027-01-20' },
+      prepared,
+      commandId: uid('cmd'),
+      extraStatementSlots: 0,
+    });
+    expect(batch.statements.length).toBeLessThanOrEqual(100);
+    await db.batch(batch.statements);
+
+    const rows = await db
+      .prepare('SELECT * FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(batch.orderId)
+      .all();
+    expect(rows.results.length).toBe(1);
+    expect(rows.results[0].status).toBe('pending');
+    expect(rows.results[0].image_file_id).toBe(fileId);
+    expect(rows.results[0].order_line_id).toBeTruthy();
+
+    const outbox = await db
+      .prepare("SELECT * FROM domain_outbox WHERE event_type = 'preorder_visual_triage_requested' AND aggregate_id = ?")
+      .bind(batch.orderId)
+      .all();
+    expect(outbox.results.length).toBe(1);
+    const jobs = await db
+      .prepare("SELECT * FROM outbox_consumer_jobs WHERE consumer_name = 'preorderVisualTriage'")
+      .bind()
+      .all();
+    expect(jobs.results.some((j) => outbox.results.some((o) => o.id === j.event_id))).toBe(true);
+  });
+
+  it('OrderCommandService.prepareManagedOrderCreateBatch writes visual triage event for admin unbound preorder with images', async () => {
+    const sfx = uid('ac');
+    const stId = `st-${sfx}`;
+    const spId = `sp-${sfx}`;
+    const fileId = `file-${sfx}`;
+    await seedStore(stId, '管理端门店');
+    await seedSalesperson(spId, stId);
+    await seedFile(fileId);
+
+    const cmdSvc = new OrderCommandService(db);
+    const validated = {
+      hydratedLines: [
+        {
+          name: '管理端代客无标款',
+          brand: '',
+          category: '',
+          series: '',
+          sku: '',
+          size: '',
+          color: '',
+          material: '',
+          remark: '',
+          deadline: '',
+          quantity: 2,
+          productId: null,
+          variantId: null,
+          unitPrice: 600,
+        },
+      ],
+      primaryLine: { productId: null, variantId: null },
+      primaryBinding: null,
+      boundSnapshot: {
+        name: '管理端代客无标款',
+        brand: '',
+        category: '',
+        series: '',
+        sku: '',
+        size: '',
+        color: '',
+        material: '',
+      },
+      totalQuantity: 2,
+      nextStatus: 'pending',
+      resolvedMainImageId: fileId,
+    };
+    const batch = await cmdSvc.prepareManagedOrderCreateBatch(
+      { salespersonId: spId, storeId: stId, fileIds: [fileId], remark: '' },
+      { id: 'admin-1', name: 'Admin' },
+      { validated, extraStatementSlots: 0 }
+    );
+    await db.batch(batch.statements);
+
+    const { results } = await db
+      .prepare('SELECT * FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(batch.orderId)
+      .all();
+    expect(results.length).toBe(1);
+    expect(results[0].status).toBe('pending');
+  });
+});
+
+describe('PreorderVisualTriageService async consumer confidence tiers & 4 purchase clues', () => {
+  it('high confidence (>=0.85) aggregates last/min purchase price, supplier, inventory and cross-store merge clues, never auto-binding', async () => {
+    const sfx = uid('hi');
+    const st1 = `st1-${sfx}`;
+    const st2 = `st2-${sfx}`;
+    await seedStore(st1, '一店');
+    await seedStore(st2, '二店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, st1);
+    const fileId = `file-${sfx}`;
+    await seedFile(fileId, `files/${fileId}.jpg`);
+
+    // 候选商品与变体
+    const p2 = `p-cand-${sfx}`;
+    const v2 = `v-cand-${sfx}`;
+    await seedProductWithVariant({ productId: p2, variantId: v2, sku: `SKU-${v2}` });
+    await db
+      .prepare(
+        `INSERT INTO variant_upstream_codes (
+           id, product_id, variant_id, system_code, system_code_norm, supplier_code, supplier_name,
+           purchase_price, currency, is_primary, sort_order, status, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 'active', ?, ?)`
+      )
+      .bind(
+        uid('vuc'),
+        p2,
+        v2,
+        `CODE-${sfx}`,
+        `CODE-${sfx}`,
+        'SUP-001',
+        '原供应商甲厂',
+        320,
+        'EUR',
+        NOW,
+        NOW
+      )
+      .run();
+
+    // 两次已完成历史采购：较早单价 350，最近单价 380
+    for (const [ts, cost, poTag] of [
+      [NOW - 86400000 * 10, 350, 'old'],
+      [NOW - 86400000 * 2, 380, 'new'],
+    ]) {
+      const poId = `po-${poTag}-${sfx}`;
+      await db
+        .prepare(
+          `INSERT INTO purchase_orders (id, po_no, status, currency, created_at, updated_at, completed_at)
+           VALUES (?, ?, 'completed', 'EUR', ?, ?, ?)`
+        )
+        .bind(poId, `PO-${poTag}-${sfx}`, ts, ts, ts)
+        .run();
+      await db
+        .prepare(
+          `INSERT INTO purchase_order_items (id, po_id, product_id, variant_id, quantity, unit_cost, received_qty, created_at)
+           VALUES (?, ?, ?, ?, 10, ?, 10, ?)`
+        )
+        .bind(uid('poi'), poId, p2, v2, cost, ts)
+        .run();
+    }
+
+    // 全局库存与门店现货
+    await db
+      .prepare('INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 10, 2, 8, ?)')
+      .bind(v2, NOW)
+      .run();
+    await setPeerStock(st1, v2, 3);
+    await setPeerStock(st2, v2, 4);
+
+    // 二店已有同变体待采预订单（其他门店合单线索）
+    const otherOrderId = `o-other-${sfx}`;
+    await seedOrder({
+      orderId: otherOrderId,
+      orderNo: `PO-OTHER-${sfx}`,
+      spId,
+      storeId: st2,
+      status: 'confirmed',
+      lines: [{ variantId: v2, productId: p2, quantity: 6, name: '同款已绑单' }],
+    });
+    await db
+      .prepare("UPDATE order_lines SET procured_qty = 0, display_status = 'unprocured' WHERE order_id = ?")
+      .bind(otherOrderId)
+      .run();
+
+    // 本单：无标订单行 L1
+    const orderId = `o-self-${sfx}`;
+    const [lineId] = await seedOrder({
+      orderId,
+      orderNo: `ORD-${sfx}`,
+      spId,
+      storeId: st1,
+      status: 'pending',
+      mainImageId: fileId,
+      lines: [{ name: '客户实拍外套', quantity: 3, imageFileId: fileId, specs: { color: '黑' } }],
+    });
+    await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+
+    const searchSpy = vi.fn(async () => ({
+      matches: [
+        {
+          productRow: { id: p2, name: `商品-${p2}`, brand: 'BrandX', images: '[]' },
+          visualMatch: { similarity: 0.91, tier: 'high', matchedFileId: fileId },
+        },
+      ],
+      meta: { cacheHit: true },
+    }));
+    const r2 = createR2Stub({ [`files/${fileId}.jpg`]: { bytes: JPEG_BYTES } });
+    const env = { DB: db, R2_BUCKET: r2 };
+
+    const svc = new PreorderVisualTriageService(db);
+    const res = await svc.processOutboxEvent({
+      env,
+      event: { id: 'evt-hi', payload_json: JSON.stringify({ order_id: orderId }) },
+      visualSearchService: { searchByImage: searchSpy },
+    });
+
+    expect(res.updated).toBe(1);
+    expect(searchSpy).toHaveBeenCalledTimes(1);
+
+    const [dto] = await svc.listByOrderId(orderId);
+    expect(dto.status).toBe('ready');
+    expect(dto.confidenceTier).toBe('high');
+    expect(dto.recommendedAction).toBe('link_history');
+    expect(dto.topScore).toBeCloseTo(0.91, 5);
+    expect(dto.candidates).toHaveLength(1);
+    const c0 = dto.candidates[0];
+    expect(c0.productId).toBe(p2);
+    expect(c0.variantId).toBe(v2);
+    expect(c0.clues.purchase.lastPurchasePrice).toBe(380);
+    expect(c0.clues.purchase.minPurchasePrice).toBe(350);
+    expect(c0.clues.purchase.supplierName).toBe('原供应商甲厂');
+    expect(c0.clues.purchase.supplierCode).toBe('SUP-001');
+    expect(c0.clues.inventory.globalAvailable).toBe(8);
+    expect(c0.clues.inventory.peerStoreStock).toBe(4); // 仅二店 4，排除本店 3
+    expect(c0.clues.merge.orderCount).toBe(1);
+    expect(c0.clues.merge.totalUnmetQty).toBe(6);
+    expect(c0.clues.merge.sampleOrders[0].orderId).toBe(otherOrderId);
+    expect(dto.clues.cacheHit).toBe(true);
+
+    // 绝不自动拍板：订单行依然未绑定 variant
+    const lineAfter = await db.prepare('SELECT variant_id, product_id FROM order_lines WHERE id = ?').bind(lineId).first();
+    expect(lineAfter.variant_id).toBeNull();
+    expect(lineAfter.product_id).toBeNull();
+  });
+
+  async function setPeerStock(storeId, variantId, onHand) {
+    await db
+      .prepare(
+        `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(store_id, variant_id) DO UPDATE SET on_hand = excluded.on_hand`
+      )
+      .bind(storeId, variantId, onHand, NOW)
+      .run();
+  }
+
+  it('medium (0.65..0.85) and low (<0.65) confidence tiers map to expected actions', async () => {
+    const sfx = uid('ml');
+    const stId = `st-${sfx}`;
+    await seedStore(stId, '门店ML');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, stId);
+    const pId = `p-${sfx}`;
+    const vId = `v-${sfx}`;
+    await seedProductWithVariant({ productId: pId, variantId: vId, sku: `SKU-${vId}` });
+
+    for (const [score, expectedTier, expectedAction] of [
+      [0.72, 'medium', 'compare_candidates'],
+      [0.5, 'low', 'new_sourcing'],
+      [0.3, 'low', 'new_sourcing'],
+    ]) {
+      const fileId = `file-${score}-${sfx}`;
+      await seedFile(fileId, `files/${fileId}.jpg`);
+      const orderId = `o-${score}-${sfx}`;
+      const [lineId] = await seedOrder({
+        orderId,
+        orderNo: `ORD-${score}-${sfx}`,
+        spId,
+        storeId: stId,
+        mainImageId: fileId,
+        lines: [{ name: '无标行', quantity: 1, imageFileId: fileId }],
+      });
+      await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+
+      const svc = new PreorderVisualTriageService(db);
+      await svc.processOutboxEvent({
+        env: { DB: db, R2_BUCKET: createR2Stub({ [`files/${fileId}.jpg`]: {} }) },
+        event: { id: `evt-${score}`, payload_json: JSON.stringify({ order_id: orderId }) },
+        visualSearchService: {
+          searchByImage: async () => ({
+            matches: [
+              {
+                productRow: { id: pId, name: `商品-${pId}`, images: '[]' },
+                visualMatch: { similarity: score, matchedFileId: fileId },
+              },
+            ],
+            meta: {},
+          }),
+        },
+      });
+
+      const [dto] = await svc.listByOrderId(orderId);
+      expect(dto.confidenceTier).toBe(expectedTier);
+      expect(dto.recommendedAction).toBe(expectedAction);
+      expect(dto.status).toBe('ready');
+    }
+  });
+
+  it('Fail-Closed degrades index-not-ready, quota-exceeded, missing R2 object, oversized file and invalid image into low/new_sourcing ready rows without throwing', async () => {
+    const sfx = uid('fc');
+    const stId = `st-${sfx}`;
+    await seedStore(stId, '降级门店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, stId);
+
+    const cases = [
+      {
+        tag: 'idx',
+        r2: 'ok',
+        searchErr: new AppError('商品视觉索引尚未构建完成', 503, 'VISUAL_SEARCH_INDEX_NOT_READY'),
+        expectedReason: 'VISUAL_SEARCH_INDEX_NOT_READY',
+      },
+      {
+        tag: 'quota',
+        r2: 'ok',
+        searchErr: new AppError('额度已用完', 429, 'VISUAL_SEARCH_QUOTA_EXCEEDED'),
+        expectedReason: 'VISUAL_SEARCH_QUOTA_EXCEEDED',
+      },
+      {
+        tag: 'invalid',
+        r2: 'ok',
+        searchErr: new AppError('仅支持 JPEG、PNG 或 WebP 格式图片', 400, 'INVALID_IMAGE'),
+        expectedReason: 'INVALID_IMAGE',
+      },
+      { tag: 'r2missing', r2: 'missing', searchErr: null, expectedReason: 'R2_OBJECT_MISSING' },
+      { tag: 'oversize', r2: 'oversize', searchErr: null, expectedReason: 'IMAGE_TOO_LARGE' },
+    ];
+
+    for (const c of cases) {
+      const fileId = `file-${c.tag}-${sfx}`;
+      await seedFile(fileId, `files/${fileId}.jpg`);
+      const orderId = `o-${c.tag}-${sfx}`;
+      const [lineId] = await seedOrder({
+        orderId,
+        orderNo: `ORD-${c.tag}-${sfx}`,
+        spId,
+        storeId: stId,
+        mainImageId: fileId,
+        lines: [{ name: '降级测试无标行', quantity: 1, imageFileId: fileId }],
+      });
+      await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+
+      let bodyCancelSpy = null;
+      let r2Stub;
+      if (c.r2 === 'missing') {
+        r2Stub = { get: vi.fn(async () => null) };
+      } else if (c.r2 === 'oversize') {
+        bodyCancelSpy = vi.fn(async () => {});
+        r2Stub = {
+          get: vi.fn(async () => ({
+            size: 99 * 1024 * 1024,
+            body: { cancel: bodyCancelSpy },
+            arrayBuffer: async () => JPEG_BYTES.buffer,
+          })),
+        };
+      } else {
+        r2Stub = createR2Stub({ [`files/${fileId}.jpg`]: {} });
+      }
+
+      const searchSpy = vi.fn(async () => {
+        if (c.searchErr) throw c.searchErr;
+        return { matches: [], meta: {} };
+      });
+      const svc = new PreorderVisualTriageService(db);
+      const res = await svc.processOutboxEvent({
+        env: { DB: db, R2_BUCKET: r2Stub },
+        event: { id: `evt-${c.tag}`, payload_json: JSON.stringify({ order_id: orderId }) },
+        visualSearchService: { searchByImage: searchSpy },
+      });
+      expect(res.updated).toBe(1);
+
+      const [dto] = await svc.listByOrderId(orderId);
+      expect(dto.status).toBe('ready');
+      expect(dto.confidenceTier).toBe('low');
+      expect(dto.recommendedAction).toBe('new_sourcing');
+      expect(dto.topScore).toBe(0);
+      expect(dto.errorMessage).toBe(c.expectedReason);
+      expect(dto.candidates).toEqual([]);
+      if (c.r2 === 'oversize') {
+        expect(bodyCancelSpy).toHaveBeenCalledTimes(1);
+        expect(searchSpy).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  it('skips writing stale consumer results when a manual rerun bumps run_seq during retrieval', async () => {
+    const sfx = uid('race');
+    const stId = `st-${sfx}`;
+    await seedStore(stId, '竞态门店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, stId);
+    const fileId = `file-${sfx}`;
+    await seedFile(fileId, `files/${fileId}.jpg`);
+    const orderId = `o-${sfx}`;
+    const [lineId] = await seedOrder({
+      orderId,
+      orderNo: `ORD-${sfx}`,
+      spId,
+      storeId: stId,
+      mainImageId: fileId,
+      lines: [{ name: '竞态无标行', quantity: 1, imageFileId: fileId }],
+    });
+    const resultId = await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+
+    const svc = new PreorderVisualTriageService(db);
+    // 在视觉检索期间，模拟采购员点击了「手动重跑」（run_seq 变为 2，状态仍为 pending）
+    const searchSpy = vi.fn(async () => {
+      const rerunBatch = await svc.prepareRerun({ resultId, actorId: 'u1', actorName: 'Admin' });
+      await db.batch(rerunBatch.statements);
+      return { matches: [], meta: {} };
+    });
+
+    const res = await svc.processOutboxEvent({
+      env: { DB: db, R2_BUCKET: createR2Stub({ [`files/${fileId}.jpg`]: {} }) },
+      event: { id: 'evt-old-run', payload_json: JSON.stringify({ order_id: orderId }) },
+      visualSearchService: { searchByImage: searchSpy },
+    });
+
+    expect(res.updated).toBe(0);
+    const row = await db.prepare('SELECT status, run_seq FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    expect(row.status).toBe('pending');
+    expect(row.run_seq).toBe(2);
+
+    // rerun 写入的新 Outbox 事件也已存在（建单外独立 1 条 manual_rerun 事件）
+    const outboxRows = await db
+      .prepare("SELECT payload_json FROM domain_outbox WHERE event_type = 'preorder_visual_triage_requested' AND aggregate_id = ?")
+      .bind(orderId)
+      .all();
+    expect(outboxRows.results.some((r) => JSON.parse(r.payload_json).trigger_source === 'manual_rerun')).toBe(true);
+  });
+});
+
+describe('PreorderVisualTriageService human link-back, sourcing & concurrency guards', () => {
+  async function setupReadyUnboundOrder({ status = 'confirmed', qty = 4 } = {}) {
+    const sfx = uid('lk');
+    const stId = `st-${sfx}`;
+    await seedStore(stId, '回写门店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, stId);
+    const fileId = `file-${sfx}`;
+    await seedFile(fileId, `files/${fileId}.jpg`);
+    const pId = `p-${sfx}`;
+    const vId = `v-${sfx}`;
+    await seedProductWithVariant({ productId: pId, variantId: vId, sku: `SKU-${sfx}` });
+    await db
+      .prepare('INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 20, 1, 19, ?)')
+      .bind(vId, NOW)
+      .run();
+
+    const orderId = `o-${sfx}`;
+    const [lineId] = await seedOrder({
+      orderId,
+      orderNo: `ORD-${sfx}`,
+      spId,
+      storeId: stId,
+      status,
+      mainImageId: fileId,
+      lines: [{ name: '客户原描述保留名', quantity: qty, imageFileId: fileId }],
+    });
+    const resultId = await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'ready', confidence_tier = 'high' WHERE id = ?")
+      .bind(resultId)
+      .run();
+    return { orderId, lineId, resultId, productId: pId, variantId: vId };
+  }
+
+  it('prepareConfirmLink atomically binds line & order header and recalculates reservations via DemandService', async () => {
+    const { orderId, lineId, resultId, productId, variantId } = await setupReadyUnboundOrder({
+      status: 'confirmed',
+      qty: 4,
+    });
+    const svc = new PreorderVisualTriageService(db);
+    const prepared = await svc.prepareConfirmLink({
+      resultId,
+      productId,
+      variantId,
+      note: '与采购单历史款一致',
+      actorId: 'admin-link',
+      actorName: '主理人',
+      commandId: uid('cmd'),
+    });
+    expect(prepared.statements.length).toBeLessThanOrEqual(98);
+    await db.batch(prepared.statements);
+
+    const line = await db.prepare('SELECT * FROM order_lines WHERE id = ?').bind(lineId).first();
+    expect(line.variant_id).toBe(variantId);
+    expect(line.product_id).toBe(productId);
+    expect(line.snapshot_name).toBe('客户原描述保留名');
+    const variantRow = await db.prepare('SELECT sku FROM product_variants WHERE id = ?').bind(variantId).first();
+    expect(line.snapshot_sku).toBe(variantRow.sku);
+    // 原无标行 unit_price 为空时回填变体售价（1000）
+    expect(Number(line.unit_price)).toBe(1000);
+
+    const order = await db.prepare('SELECT product_id, variant_id FROM orders WHERE id = ?').bind(orderId).first();
+    expect(order.product_id).toBe(productId);
+    expect(order.variant_id).toBe(variantId);
+
+    // 需求预留：原无标行无预留，回写后 confirmed 状态净增 4 件预留
+    const inv = await db.prepare('SELECT on_hand, reserved, available FROM inventory_balances WHERE variant_id = ?').bind(variantId).first();
+    expect(inv.on_hand).toBe(20);
+    expect(inv.reserved).toBe(5); // 1 + 4
+    expect(inv.available).toBe(15);
+    const lineRes = await db.prepare('SELECT held_qty FROM order_line_reservations WHERE order_line_id = ?').bind(lineId).first();
+    expect(lineRes.held_qty).toBe(4);
+    const ledgerCount = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM inventory_ledger WHERE variant_id = ? AND reference_id = ?")
+      .bind(variantId, orderId)
+      .first();
+    expect(ledgerCount.cnt).toBe(1);
+
+    const row = await db.prepare('SELECT status, reviewed_by, review_note, resolved_variant_id FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    expect(row.status).toBe('linked');
+    expect(row.reviewed_by).toBe('admin-link');
+    expect(row.resolved_variant_id).toBe(variantId);
+
+    const tl = await db.prepare('SELECT action_type, field_name FROM order_timeline WHERE order_id = ? AND action_type = ?').bind(orderId, 'field_updated').all();
+    expect(tl.results.length).toBe(1);
+
+    // 提交后投影刷新函数在真实库上可正常执行
+    await svc.demandService.refreshProjectionsByVariantIds(prepared.affectedVariantIds);
+
+    // 二次以相同变体重复提交幂等成功；以不同状态（已 linked）不同变体提交 409 冲突
+    const again = await svc.prepareConfirmLink({ resultId, variantId });
+    expect(again.responseBody.data.alreadyLinked).toBe(true);
+    await expect(
+      svc.prepareConfirmLink({ resultId, variantId: 'other-variant' })
+    ).rejects.toThrow(/不可关联|已关联|状态/);
+  });
+
+  it('prepareConfirmLink preserves existing manual unit_price and prepareRerun resolves valid image_file_id without FK drift', async () => {
+    const first = await setupReadyUnboundOrder({ status: 'pending', qty: 2 });
+    await db.prepare('UPDATE order_lines SET unit_price = ? WHERE id = ?').bind(888, first.lineId).run();
+    const svc = new PreorderVisualTriageService(db);
+    const prepared = await svc.prepareConfirmLink({
+      resultId: first.resultId,
+      variantId: first.variantId,
+    });
+    await db.batch(prepared.statements);
+    const keptLine = await db.prepare('SELECT unit_price FROM order_lines WHERE id = ?').bind(first.lineId).first();
+    expect(Number(keptLine.unit_price)).toBe(888);
+
+    const second = await setupReadyUnboundOrder({ status: 'pending', qty: 2 });
+    const altFileId = `file-alt-${second.resultId}`;
+    await seedFile(altFileId, `files/${altFileId}.jpg`);
+    const beforeRerun = await db
+      .prepare('SELECT image_file_id FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(second.resultId)
+      .first();
+    // 行图为外链 URL、头图为另一文件时，重跑应优先沿用结果行原有效 image_file_id（不被外链覆盖）
+    await db.prepare('UPDATE order_lines SET snapshot_image = ? WHERE id = ?').bind('https://example.com/ext.jpg', second.lineId).run();
+    await db.prepare('UPDATE orders SET main_image_id = ? WHERE id = ?').bind(altFileId, second.orderId).run();
+    const rerun = await svc.prepareRerun({ resultId: second.resultId });
+    await db.batch(rerun.statements);
+    const rowAfter = await db
+      .prepare('SELECT image_file_id, status, run_seq FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(second.resultId)
+      .first();
+    expect(rowAfter.image_file_id).toBe(beforeRerun.image_file_id);
+    expect(rowAfter.status).toBe('pending');
+    expect(rowAfter.run_seq).toBe(2);
+  });
+
+  it('rolls back entire batch via changes()=1 assertion when order line was concurrently bound', async () => {
+    const { lineId, resultId, productId, variantId } = await setupReadyUnboundOrder({
+      status: 'pending',
+      qty: 3,
+    });
+    const svc = new PreorderVisualTriageService(db);
+    const prepared = await svc.prepareConfirmLink({ resultId, productId, variantId });
+
+    // 并发他人已将订单行绑定到其它变体（构造另一个变体绑定使 CAS WHERE variant_id IS NULL 命中 0 行）
+    const otherP = `p-other-race`;
+    const otherV = `v-other-race`;
+    await seedProductWithVariant({ productId: otherP, variantId: otherV, sku: `SKU-${otherV}` });
+    await db.prepare('UPDATE order_lines SET variant_id = ?, product_id = ? WHERE id = ?').bind(otherV, otherP, lineId).run();
+    // 此时结果行仍是 ready，第一条 UPDATE 会成功，第二条 order_lines 更新 0 行触发断言整批回滚
+
+    await expect(db.batch(prepared.statements)).rejects.toSatisfy((err) =>
+      isPreviousWriteAssertionError(err)
+    );
+
+    const lineAfter = await db.prepare('SELECT variant_id FROM order_lines WHERE id = ?').bind(lineId).first();
+    expect(lineAfter.variant_id).toBe(otherV); // 回滚保持并发方写入
+    const rowAfter = await db.prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    expect(rowAfter.status).toBe('ready'); // 第一条 UPDATE 随整批回滚
+  });
+
+  it('confirmSourcing and rerun enforce status guards and write expected side effects', async () => {
+    const { orderId, lineId, resultId, productId, variantId } = await setupReadyUnboundOrder({
+      status: 'pending',
+      qty: 2,
+    });
+    const svc = new PreorderVisualTriageService(db);
+
+    const sourcing = await svc.prepareConfirmSourcing({
+      resultId,
+      note: '无匹配历史款，转新款寻源',
+      actorId: 'buyer-1',
+      actorName: '买手甲',
+    });
+    await db.batch(sourcing.statements);
+
+    const row1 = await db.prepare('SELECT status, review_note FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    expect(row1.status).toBe('sourcing_confirmed');
+    expect(row1.review_note).toBe('无匹配历史款，转新款寻源');
+    const lineAfterSourcing = await db.prepare('SELECT variant_id FROM order_lines WHERE id = ?').bind(lineId).first();
+    expect(lineAfterSourcing.variant_id).toBeNull();
+
+    // sourcing_confirmed 状态不可直接关联历史款
+    await expect(
+      svc.prepareConfirmLink({ resultId, productId, variantId })
+    ).rejects.toThrow(/不可关联/);
+
+    // 手动重跑：run_seq 递增、回到 pending，并落新 Outbox 事件与审计时间轴
+    const rerun = await svc.prepareRerun({ resultId, actorId: 'buyer-1', actorName: '买手甲' });
+    await db.batch(rerun.statements);
+    const row2 = await db.prepare('SELECT status, run_seq, error_message FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    expect(row2.status).toBe('pending');
+    expect(row2.error_message).toBeNull();
+    const jobs = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM outbox_consumer_jobs WHERE consumer_name = 'preorderVisualTriage'")
+      .first();
+    expect(jobs.cnt).toBeGreaterThanOrEqual(1);
+    expect(row2.run_seq).toBe(2);
+    expect(orderId).toBeTruthy();
+  });
+});

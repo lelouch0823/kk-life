@@ -77,6 +77,10 @@ export const DOMAIN_EVENT_CATALOG = {
     consumers: ['cache'],
     projectionScopes: DASHBOARD_ONLY_PROJECTIONS,
   },
+  preorder_visual_triage_requested: {
+    version: 1,
+    consumers: ['preorderVisualTriage'],
+  },
   order_delivery_confirmed: {
     version: 1,
     consumers: ['cache', 'notification', 'emailNotify'],

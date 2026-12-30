@@ -128,6 +128,7 @@ export const API = {
   SALES_ORDER_DETAIL: (id: string | number) => `/api/sales/orders/${id}`,
   SALES_ORDER_COMMENT: (id: string | number) => `/api/sales/orders/${id}/comment`,
   SALES_ORDER_READ: (id: string | number) => `/api/sales/orders/${id}/read`,
+  SALES_ORDER_PRECHECK: '/api/sales/orders/precheck',
   SALES_UPLOAD: '/api/sales/upload',
   SALES_STATS: '/api/sales/stats',
   SALES_AI_STREAM: '/api/sales/ai/stream',
@@ -166,6 +167,16 @@ export const API = {
   MANAGE_DASHBOARD_STATS: '/api/manage/orders/stats',
   MANAGE_DASHBOARD_OVERVIEW: '/api/manage/dashboard/overview',
   MANAGE_ORDER_BATCH: `${API_PREFIX}/orders/batch`,
+  MANAGE_ORDER_PRECHECK: (id: string | number) => `/api/manage/orders/${id}/precheck`,
+  MANAGE_PREORDER_TRIAGE: '/api/manage/preorder-triage',
+  MANAGE_PREORDER_TRIAGE_CONFIRM: (resultId: string | number) =>
+    `/api/manage/preorder-triage/${resultId}/confirm`,
+  MANAGE_PREORDER_TRIAGE_SOURCING: (resultId: string | number) =>
+    `/api/manage/preorder-triage/${resultId}/confirm-sourcing`,
+  MANAGE_PREORDER_TRIAGE_RERUN: (resultId: string | number) =>
+    `/api/manage/preorder-triage/${resultId}/rerun`,
+  MANAGE_PROCUREMENT_ADVICE: '/api/manage/procurement-advice',
+  MANAGE_PROCUREMENT_INTEL_SOURCES: '/api/manage/procurement-advice/sources',
 
   // 订单付款记录 API
   MANAGE_ORDER_PAYMENTS: (id: string | number) => `/api/manage/orders/${id}/payments`,

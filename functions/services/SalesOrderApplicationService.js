@@ -36,6 +36,7 @@ import {
   prepareCreateStatements,
 } from '../repositories/order/mutations.js';
 import { assertSalesScopedFileIds } from '../repositories/order/mutation-helpers.js';
+import { buildBoundedPreorderVisualTriageBundle } from './preorder-triage/preorder-triage-events.js';
 
 const SAFE_IN_CHUNK_SIZE = 80;
 
@@ -664,11 +665,28 @@ export class SalesOrderApplicationService {
       (event) => DOMAIN_EVENT_CATALOG?.[event.event_type]?.consumers || []
     );
 
-    const statements = [
+    const baseStatements = [
       ...createPrepared.statements,
       ...demandStatements,
       ...outboxStatements,
     ];
+    // 阶段二：无标（未绑定 variantId）且含实拍图的预订单，在建单同一原子批次内落待审结果与视觉归并 Outbox 事件。
+    // 预算内裁剪附加语句数，绝不因异步预审附加写挤爆 D1 单批 100 条上限。
+    const triageBundle = buildBoundedPreorderVisualTriageBundle(this.db, {
+      orderId,
+      orderNo,
+      storeId: prepared.resolvedOrderStoreId,
+      normalizedLines: createPrepared.normalizedLines,
+      mainImageId: prepared.resolvedHeaderImageId,
+      fileIds: prepared.fileIds,
+      timestamp,
+      commandId,
+      correlationId,
+      triggerSource: 'sales_create',
+      maxStatementBudget: Math.max(0, 100 - (baseStatements.length + extraStatementSlots)),
+      uuidFn: this.uuid,
+    });
+    const statements = [...baseStatements, ...triageBundle.statements];
     assertSingleBatchAtomicity(statements.length + extraStatementSlots, '销售订单创建');
 
     return {

@@ -36,6 +36,7 @@ import { OrderTimelineRepository } from '../repositories/OrderTimelineRepository
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { DOMAIN_EVENT_CATALOG } from './DomainEventCatalog.js';
 import { DemandService } from './DemandService.js';
+import { buildBoundedPreorderVisualTriageBundle } from './preorder-triage/preorder-triage-events.js';
 import { OrderCreationService } from './OrderCreationService.js';
 import {
   assertSingleBatchAtomicity,
@@ -388,11 +389,27 @@ export class OrderCommandService {
       (event) => DOMAIN_EVENT_CATALOG?.[event.event_type]?.consumers || []
     );
 
-    const statements = [
+    const baseStatements = [
       ...createPrepared.statements,
       ...demandStatements,
       ...outboxStatements,
     ];
+    // 阶段二：管理端代客录入的无标实拍图预订单同样在单批内触发视觉归并
+    const triageBundle = buildBoundedPreorderVisualTriageBundle(this.db, {
+      orderId,
+      orderNo,
+      storeId: effectiveStoreId,
+      normalizedLines: createPrepared.normalizedLines,
+      mainImageId: fileIds[0] || resolvedMainImageId || null,
+      fileIds,
+      timestamp,
+      commandId,
+      correlationId,
+      triggerSource: 'admin_create',
+      maxStatementBudget: Math.max(0, D1_MAX_BATCH_SIZE - (baseStatements.length + extraStatementSlots)),
+      uuidFn: this.uuid,
+    });
+    const statements = [...baseStatements, ...triageBundle.statements];
     assertSingleBatchAtomicity(statements.length + extraStatementSlots, '订单创建');
 
     return {

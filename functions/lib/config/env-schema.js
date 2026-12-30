@@ -37,6 +37,7 @@ export const ENV_SECRET_KEYS = Object.freeze([
   'DEFAULT_API_KEY',
   'AI_API_KEY',
   'VISUAL_EMBEDDING_API_KEY',
+  'PROCUREMENT_INTEL_SEARCH_API_KEY',
   'TURNSTILE_SECRET_KEY',
   'SENTRY_DSN',
   'WECHAT_APPID',
@@ -154,6 +155,15 @@ export const ENV_PUBLIC_VARS_SCHEMA = z.object({
   VISUAL_SEARCH_DAILY_MAX_CALLS: intString(300, { min: 1 }),
   VISUAL_SEARCH_ONLINE_SHARE: floatString(0.7, { min: 0, max: 1 }),
   VISUAL_SEARCH_MAX_IMAGE_BYTES: intString(5 * 1024 * 1024, { min: 1024 }),
+  PREORDER_TRIAGE_HIGH_SCORE: floatString(0.85, { min: 0, max: 1 }),
+  PREORDER_TRIAGE_MEDIUM_SCORE: floatString(0.65, { min: 0, max: 1 }),
+
+  // 海外买手店动态采购意见卡（外部搜索适配器与安全抓取/LLM 超时预算）
+  PROCUREMENT_INTEL_SEARCH_PROVIDER: optionalString('none'),
+  PROCUREMENT_INTEL_SEARCH_API_URL: optionalString(''),
+  PROCUREMENT_INTEL_FETCH_TIMEOUT_MS: intString(4500, { min: 500, max: 10000 }),
+  PROCUREMENT_INTEL_LLM_TIMEOUT_MS: intString(9000, { min: 1000, max: 15000 }),
+  PROCUREMENT_INTEL_CACHE_TTL_SECONDS: intString(21600, { min: 60, max: 86400 }),
 
   // AI 助手模型路由、限流、流控、重试与遥测参数
   AI_API_URL: optionalString(''),

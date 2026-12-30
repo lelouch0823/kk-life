@@ -1386,10 +1386,49 @@ export interface ErpSyncLogRow {
   completed_at: number | null;
 }
 
+export interface ProcurementIntelSourceRow {
+  id: string;
+  product_id: string | null;
+  brand: string | null;
+  name: string;
+  url: string;
+  language: string;
+  is_enabled: number;
+  sort_order: number;
+  notes: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface StoreInventoryBalanceRow {
   store_id: string;
   variant_id: string;
   on_hand: number;
+  updated_at: number;
+}
+
+export interface PreorderVisualTriageResultRow {
+  id: string;
+  order_id: string;
+  order_line_id: string;
+  image_file_id: string | null;
+  content_hash: string;
+  confidence_tier: string;
+  recommended_action: string;
+  top_score: number;
+  candidates_json: string;
+  clues_json: string;
+  status: string;
+  trigger_event_id: string | null;
+  run_seq: number;
+  attempt_count: number;
+  error_message: string | null;
+  reviewed_by: string | null;
+  reviewed_at: number | null;
+  review_note: string | null;
+  resolved_product_id: string | null;
+  resolved_variant_id: string | null;
+  created_at: number;
   updated_at: number;
 }
 
@@ -1855,6 +1894,8 @@ export interface DatabaseTableRowMap {
   outbox_replay_runs: OutboxReplayRunRow;
   outbox_runtime_state: OutboxRuntimeStateRow;
   payments: PaymentRow;
+  preorder_visual_triage_results: PreorderVisualTriageResultRow;
+  procurement_intel_sources: ProcurementIntelSourceRow;
   price_rules: PriceRuleRow;
   product_categories: ProductCategoryRow;
   product_dimension_aliases: ProductDimensionAliasRow;

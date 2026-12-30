@@ -17,10 +17,12 @@ import { roundMoney, subtractMoney } from '../../../../../../../shared/utils/mon
 import logisticsRoutes from './logistics.js';
 import mutationsRoutes from './mutations.js';
 import lifecycleRoutes from './lifecycle.js';
+import precheckRoutes from './precheck.js';
 
 const app = new Hono();
 
-// 挂载子路由
+// 挂载子路由（预检复核静态尾段优先挂载，避免参数路由遮蔽）
+app.route('/', precheckRoutes);
 app.route('/', logisticsRoutes);
 app.route('/', mutationsRoutes);
 app.route('/', lifecycleRoutes);

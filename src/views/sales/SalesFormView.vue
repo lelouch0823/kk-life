@@ -446,6 +446,16 @@
           />
         </section>
 
+        <!-- 阶段一智能预审（Bag 模式软预警，不阻断下单） -->
+        <PreorderRulePrecheckSummary
+          :result="precheckResult"
+          :loading="precheckLoading"
+          compact
+          adoptable
+          data-testid="bag-preorder-precheck"
+          @adopt="handleAdoptPrecheckSuggestion"
+        />
+
         <!-- 提交失败错误提示 -->
         <div
           v-if="submitError"
@@ -705,6 +715,16 @@
         @submit="handleSubmit"
         @cancel="handleCancel"
       />
+
+      <!-- 阶段一智能预审（单品模式软预警） -->
+      <PreorderRulePrecheckSummary
+        :result="precheckResult"
+        :loading="precheckLoading"
+        compact
+        adoptable
+        data-testid="single-preorder-precheck"
+        @adopt="handleAdoptPrecheckSuggestion"
+      />
     </div>
 
     <!-- Idempotency & Inventory Reservation Trust Footer -->
@@ -734,6 +754,8 @@ import Select from '@/components/ui/Select.vue';
 import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import ImageUploader from '@/components/common/ImageUploader.vue';
 import OrderForm from '@/components/order/OrderForm.vue';
+import PreorderRulePrecheckSummary from '@/components/order/PreorderRulePrecheckSummary.vue';
+import { usePreorderPrecheck } from '@/composables/sales/usePreorderPrecheck';
 import ProductBindingSection from '@/components/order/ProductBindingSection.vue';
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 import SalesQuantityStepper from '@/design-system/composed/sales/SalesQuantityStepper.vue';
@@ -1013,6 +1035,87 @@ const handleSingleQuantityChange = (qty) => {
   if (Number.isFinite(parsed) && parsed >= 1) {
     singleCurrentQuantity.value = Math.trunc(parsed);
   }
+};
+
+// 阶段一智能预审：软预警、防抖 500ms、不阻断下单
+const {
+  result: precheckResult,
+  loading: precheckLoading,
+  schedulePrecheck,
+  clearPrecheck,
+} = usePreorderPrecheck();
+
+const buildPrecheckPayload = () => {
+  if (isBagMode.value) {
+    if (bagSubmittableItems.value.length === 0) return null;
+    return {
+      storeId: activeSalesStoreId.value || null,
+      deadline: bagOrderDeadline.value || '',
+      lines: bagSubmittableItems.value.map((item) => ({
+        key: item.key,
+        productId: item.productId || null,
+        variantId: item.variantId || null,
+        quantity: Number(item.preorderQty || 1),
+        deadline: bagOrderDeadline.value || '',
+      })),
+    };
+  }
+  if (!boundProduct.value?.variantId) return null;
+  return {
+    storeId: activeSalesStoreId.value || null,
+    deadline: formData.value?.deadline || '',
+    lines: [
+      {
+        key: 'single',
+        productId: selectedProductId.value || null,
+        variantId: boundProduct.value.variantId,
+        quantity: Number(singleCurrentQuantity.value || formData.value?.quantity || 1),
+        deadline: formData.value?.deadline || '',
+      },
+    ],
+  };
+};
+
+const scheduleCurrentPrecheck = () => {
+  const snapshot = buildPrecheckPayload();
+  if (!snapshot) {
+    clearPrecheck();
+    return;
+  }
+  schedulePrecheck(() => buildPrecheckPayload(), 500);
+};
+
+watch(
+  [
+    isBagMode,
+    () =>
+      bagSubmittableItems.value
+        .map((item) => `${item.key}:${item.productId}:${item.variantId}:${item.preorderQty}`)
+        .join('|'),
+    bagOrderDeadline,
+    () => boundProduct.value?.variantId || '',
+    singleCurrentQuantity,
+    () => formData.value?.deadline || '',
+    activeSalesStoreId,
+  ],
+  () => {
+    scheduleCurrentPrecheck();
+  },
+  { immediate: true }
+);
+
+const handleAdoptPrecheckSuggestion = ({ lineKey, suggestedQuantity } = {}) => {
+  const qty = Math.trunc(Number(suggestedQuantity));
+  if (!Number.isFinite(qty) || qty < 1) return;
+  if (isBagMode.value) {
+    updateBagItemQty(lineKey, qty);
+    return;
+  }
+  singleCurrentQuantity.value = qty;
+  formData.value = {
+    ...(formData.value || {}),
+    quantity: qty,
+  };
 };
 
 const applyInitialPrefill = (data) => {

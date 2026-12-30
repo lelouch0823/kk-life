@@ -1,0 +1,309 @@
+// @vitest-environment node
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createRealSqliteD1 } from '../../../test/helpers/real-sqlite-d1.js';
+import {
+  PreorderRuleCheckService,
+  computeRemainingCalendarDays,
+  normalizeDeadlineDate,
+} from '../PreorderRuleCheckService.js';
+import { PREORDER_LEAD_TIME_SETTING_KEY } from '../PreorderRuleCheckService.js';
+import { CROSS_STORE_VISIBILITY_SETTING_KEY } from '../StoreInventoryService.js';
+
+const FIXED_NOW = Date.UTC(2026, 11, 31, 4, 0, 0); // 2026-12-31 12:00 UTC+8
+
+let db;
+let service;
+let seq = 0;
+const uid = (p) => `${p}-${++seq}`;
+
+async function seedStore({ id, name, isActive = 1, hasLocal = 1, allowPeerView = null, shareToPeers = 1 }) {
+  await db
+    .prepare(
+      `INSERT INTO stores (id, code, name, is_active, has_local_inventory, allow_cross_store_inventory_view, share_inventory_to_peers, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(id, id.toUpperCase(), name, isActive, hasLocal, allowPeerView, shareToPeers, FIXED_NOW, FIXED_NOW)
+    .run();
+}
+
+async function seedVariant({ productId, variantId, moq = 10, orderStep = 5, packSize = 10, specifications = null }) {
+  await db
+    .prepare('INSERT OR IGNORE INTO products (id, name, specifications, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(productId, `商品-${productId}`, specifications, FIXED_NOW, FIXED_NOW)
+    .run();
+  await db
+    .prepare(
+      `INSERT INTO product_variants (id, product_id, sku, price, moq, order_step, pack_size, status, created_at, updated_at)
+       VALUES (?, ?, ?, 100, ?, ?, ?, 'active', ?, ?)`
+    )
+    .bind(variantId, productId, `SKU-${variantId}`, moq, orderStep, packSize, FIXED_NOW, FIXED_NOW)
+    .run();
+}
+
+async function setStoreStock(storeId, variantId, onHand) {
+  await db
+    .prepare(
+      `INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(store_id, variant_id) DO UPDATE SET on_hand = excluded.on_hand, updated_at = excluded.updated_at`
+    )
+    .bind(storeId, variantId, onHand, FIXED_NOW)
+    .run();
+}
+
+beforeAll(async () => {
+  db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
+});
+
+afterAll(() => {
+  try {
+    db.close?.();
+  } catch {
+    // node:sqlite close handled by helper
+  }
+});
+
+beforeEach(async () => {
+  service = new PreorderRuleCheckService(db, { now: () => FIXED_NOW });
+  seq += 1000;
+});
+
+describe('PreorderRuleCheckService pure date helpers', () => {
+  it('normalizes YYYY-MM-DD and computes CN calendar days deterministically', () => {
+    expect(normalizeDeadlineDate('2027-01-05T12:30:00Z')).toBe('2027-01-05');
+    expect(normalizeDeadlineDate('2027-02-30')).toBeNull();
+    expect(normalizeDeadlineDate('')).toBeNull();
+    expect(computeRemainingCalendarDays('2026-12-31', FIXED_NOW)).toBe(0);
+    expect(computeRemainingCalendarDays('2027-01-07', FIXED_NOW)).toBe(7);
+    expect(computeRemainingCalendarDays('2026-12-29', FIXED_NOW)).toBe(-2);
+  });
+});
+
+describe('PreorderRuleCheckService cross-store transfer visibility & cost isolation', () => {
+  it('global manage scope sees shareable peer stores excluding current store and non-sharing stores, with zero cost/supplier fields', async () => {
+    const suffix = uid('s1');
+    const stA = `store-a-${suffix}`;
+    const stB = `store-b-${suffix}`;
+    const stC = `store-c-${suffix}`;
+    const stD = `store-d-${suffix}`;
+    await seedStore({ id: stA, name: 'A店', hasLocal: 1, shareToPeers: 1 });
+    await seedStore({ id: stB, name: 'B店', hasLocal: 1, shareToPeers: 1 });
+    await seedStore({ id: stC, name: 'C店(不共享)', hasLocal: 1, shareToPeers: 0 });
+    await seedStore({ id: stD, name: 'D店(非本地库存)', hasLocal: 0, shareToPeers: 1 });
+
+    const pid = `prod-${suffix}`;
+    const vid = `var-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid, moq: 1, orderStep: 1, packSize: 1 });
+    await setStoreStock(stA, vid, 3);
+    await setStoreStock(stB, vid, 8);
+    await setStoreStock(stC, vid, 20);
+    await setStoreStock(stD, vid, 50);
+
+    const res = await service.evaluateLines({
+      lines: [{ key: 'l1', variantId: vid, productId: pid, quantity: 2 }],
+      storeId: stA,
+      scope: { mode: 'global', storeIds: null, canViewCost: true },
+      viewerStoreIds: [],
+    });
+
+    const transfer = res.lines[0].transfer;
+    expect(transfer.status).toBe('available');
+    expect(transfer.visibilityMode).toBe('exact_quantity');
+    expect(transfer.peerStoreCount).toBe(1);
+    expect(transfer.totalAvailableQty).toBe(8);
+    expect(transfer.stores).toEqual([
+      { storeId: stB, storeName: 'B店', storeCode: stB.toUpperCase(), inStock: true, onHand: 8 },
+    ]);
+    expect(res.summary.transferableLineCount).toBe(1);
+    expect(JSON.stringify(res)).not.toMatch(/cost_price|costPrice|supplier|purchasePrice|lastPurchasePrice/i);
+  });
+
+  it('respects anchor store allow_cross_store_inventory_view = 0 (fail-closed off)', async () => {
+    const suffix = uid('s2');
+    const stA = `store-anchor-${suffix}`;
+    const stB = `store-peer-${suffix}`;
+    await seedStore({ id: stA, name: '锚点店', hasLocal: 1, allowPeerView: 0, shareToPeers: 1 });
+    await seedStore({ id: stB, name: '友店', hasLocal: 1, allowPeerView: 1, shareToPeers: 1 });
+    await db
+      .prepare(
+        `INSERT INTO SystemSettings ("key", "value", category, description, "updatedAt")
+         VALUES (?, 'exact_quantity', 'inventory', 'test', ?)
+         ON CONFLICT("key") DO UPDATE SET "value" = 'exact_quantity', "updatedAt" = excluded."updatedAt"`
+      )
+      .bind(CROSS_STORE_VISIBILITY_SETTING_KEY, FIXED_NOW)
+      .run();
+
+    const pid = `prod-${suffix}`;
+    const vid = `var-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid });
+    await setStoreStock(stB, vid, 9);
+
+    const res = await service.evaluateLines({
+      lines: [{ key: 'l1', variantId: vid, productId: pid, quantity: 1 }],
+      storeId: stA,
+      scope: null,
+      viewerStoreIds: [stA],
+    });
+
+    expect(res.lines[0].transfer.status).toBe('not_visible');
+    expect(res.lines[0].transfer.visibilityMode).toBe('off');
+    expect(res.lines[0].transfer.stores).toEqual([]);
+  });
+
+  it('respects availability_only mode by hiding exact peer quantities', async () => {
+    const suffix = uid('s3');
+    const stA = `store-anchor-${suffix}`;
+    const stB = `store-peer-${suffix}`;
+    await seedStore({ id: stA, name: '锚点店B', hasLocal: 1, allowPeerView: 1, shareToPeers: 1 });
+    await seedStore({ id: stB, name: '友店B', hasLocal: 1, allowPeerView: 1, shareToPeers: 1 });
+    await db
+      .prepare(
+        `INSERT INTO SystemSettings ("key", "value", category, description, "updatedAt")
+         VALUES (?, 'availability_only', 'inventory', 'test', ?)
+         ON CONFLICT("key") DO UPDATE SET "value" = 'availability_only', "updatedAt" = excluded."updatedAt"`
+      )
+      .bind(CROSS_STORE_VISIBILITY_SETTING_KEY, FIXED_NOW)
+      .run();
+
+    const pid = `prod-${suffix}`;
+    const vid = `var-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid });
+    await setStoreStock(stB, vid, 15);
+
+    const res = await service.evaluateLines({
+      lines: [{ key: 'l1', variantId: vid, productId: pid, quantity: 1 }],
+      storeId: stA,
+      scope: null,
+      viewerStoreIds: [stA],
+    });
+
+    const transfer = res.lines[0].transfer;
+    expect(transfer.status).toBe('available');
+    expect(transfer.visibilityMode).toBe('availability_only');
+    expect(transfer.peerStoreCount).toBe(1);
+    expect(transfer.totalAvailableQty).toBeNull();
+    expect(transfer.stores[0].inStock).toBe(true);
+    expect(transfer.stores[0].onHand).toBeNull();
+  });
+});
+
+describe('PreorderRuleCheckService MOQ and deadline rules', () => {
+  it('validates MOQ/step/pack from DB and produces suggestedQuantity plus soft warning summary', async () => {
+    const suffix = uid('mq');
+    const stA = `store-mq-${suffix}`;
+    await seedStore({ id: stA, name: 'MOQ门店', hasLocal: 1 });
+    const pid = `prod-${suffix}`;
+    const vid = `var-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid, moq: 10, orderStep: 5, packSize: 10 });
+
+    const warnRes = await service.evaluateLines({
+      lines: [
+        { key: 'l1', variantId: vid, productId: pid, quantity: 12 },
+        { key: 'l2', variantId: null, quantity: 3 },
+        { key: 'l3', variantId: vid, productId: pid, quantity: 10, displayStatus: 'cancelled' },
+      ],
+      storeId: stA,
+      deadline: '2027-01-20',
+      scope: { mode: 'global' },
+    });
+
+    expect(warnRes.lines[0].quantityRule.status).toBe('warning');
+    expect(warnRes.lines[0].quantityRule.reasonCode).toBe('MOQ_STEP_PACK_MISMATCH');
+    expect(warnRes.lines[0].quantityRule.suggestedQuantity).toBe(20);
+    expect(warnRes.lines[1].quantityRule.status).toBe('skipped');
+    expect(warnRes.lines[1].quantityRule.reasonCode).toBe('UNBOUND_LINE');
+    expect(warnRes.lines[2].quantityRule.status).toBe('skipped');
+    expect(warnRes.lines[2].quantityRule.reasonCode).toBe('CANCELLED_LINE');
+
+    // l1 触发 MOQ warning；l1 与 l2 deadline = 2027-01-20（20 天）为 ok，l3 已取消不计入预警
+    expect(warnRes.summary.moqWarningCount).toBe(1);
+    expect(warnRes.summary.warningCount).toBe(1);
+    expect(warnRes.summary.maxSeverity).toBe('warning');
+    expect(warnRes.summary.hasWarnings).toBe(true);
+
+    const okRes = await service.evaluateLines({
+      lines: [{ key: 'l1', variantId: vid, quantity: 20 }],
+      deadline: '2027-01-20',
+      scope: { mode: 'global' },
+    });
+    expect(okRes.lines[0].quantityRule.status).toBe('ok');
+    expect(okRes.summary.warningCount).toBe(0);
+    expect(okRes.summary.maxSeverity).toBe('ok');
+  });
+
+  it('classifies deadline redline/warning/ok and resolves lead time priority (product spec > setting > default 7)', async () => {
+    const suffix = uid('dl');
+    const pid = `prod-${suffix}`;
+    const vid = `var-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid, moq: 1, orderStep: 1, packSize: 1 });
+
+    // 默认前置期 7 天
+    const r1 = await service.evaluateLines({
+      lines: [
+        { key: 'overdue', variantId: vid, quantity: 1, deadline: '2026-12-30' },
+        { key: 'today', variantId: vid, quantity: 1, deadline: '2026-12-31' },
+        { key: 'tight', variantId: vid, quantity: 1, deadline: '2027-01-07' },
+        { key: 'ok', variantId: vid, quantity: 1, deadline: '2027-01-15' },
+        { key: 'none', variantId: vid, quantity: 1, deadline: '' },
+      ],
+      deadline: '',
+      scope: { mode: 'global' },
+    });
+    expect(r1.defaultLeadTimeDays).toBe(7);
+    expect(r1.lines.map((l) => l.deadline.status)).toEqual([
+      'redline',
+      'redline',
+      'warning',
+      'ok',
+      'unknown',
+    ]);
+    expect(r1.lines[0].deadline.reasonCode).toBe('DEADLINE_PASSED');
+    expect(r1.lines[1].deadline.reasonCode).toBe('INSUFFICIENT_LEAD_TIME');
+    expect(r1.lines[2].deadline.reasonCode).toBe('TIGHT_LEAD_TIME');
+    expect(r1.summary.redlineCount).toBe(2);
+
+    // SystemSettings 覆盖为 10 天
+    await db
+      .prepare(
+        `INSERT INTO SystemSettings ("key", "value", category, description, "updatedAt")
+         VALUES (?, '10', 'procurement', 'test', ?)
+         ON CONFLICT("key") DO UPDATE SET "value" = '10', "updatedAt" = excluded."updatedAt"`
+      )
+      .bind(PREORDER_LEAD_TIME_SETTING_KEY, FIXED_NOW)
+      .run();
+
+    const r2 = await service.evaluateLines({
+      lines: [{ key: 'k', variantId: vid, quantity: 1, deadline: '2027-01-08' }],
+      scope: { mode: 'global' },
+    });
+    expect(r2.lines[0].deadline.leadTimeDays).toBe(10);
+    expect(r2.lines[0].deadline.leadTimeSource).toBe('setting');
+    expect(r2.lines[0].deadline.status).toBe('redline'); // 8 天 < 10 天
+
+    // 商品 specifications lead_time_days 覆盖最高优先
+    const pid2 = `prod-spec-${suffix}`;
+    const vid2 = `var-spec-${suffix}`;
+    await seedVariant({
+      productId: pid2,
+      variantId: vid2,
+      moq: 1,
+      orderStep: 1,
+      packSize: 1,
+      specifications: JSON.stringify({ lead_time_days: 3 }),
+    });
+    const r3 = await service.evaluateLines({
+      lines: [{ key: 'k2', variantId: vid2, quantity: 1, deadline: '2027-01-03' }],
+      scope: { mode: 'global' },
+    });
+    expect(r3.lines[0].deadline.leadTimeDays).toBe(3);
+    expect(r3.lines[0].deadline.leadTimeSource).toBe('product_spec');
+    expect(r3.lines[0].deadline.status).toBe('warning'); // 恰好等于前置期但无缓冲天数，触发 TIGHT_LEAD_TIME
+
+    const r4 = await service.evaluateLines({
+      lines: [{ key: 'k3', variantId: vid2, quantity: 1, deadline: '2027-01-06' }],
+      scope: { mode: 'global' },
+    });
+    expect(r4.lines[0].deadline.leadTimeDays).toBe(3);
+    expect(r4.lines[0].deadline.status).toBe('ok'); // 6 天 >= 3 + ceil(1.5) = 5 天缓冲线
+  });
+});

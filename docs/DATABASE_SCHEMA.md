@@ -63,6 +63,7 @@
 - `order_shipments`
 - `order_returns`
 - `order_summary_projection`
+- `preorder_visual_triage_results`
 
 说明：
 
@@ -95,6 +96,7 @@
 - `inventory_events`
 - `stocktakes`
 - `stocktake_items`
+- `procurement_intel_sources`
 
 说明：
 
