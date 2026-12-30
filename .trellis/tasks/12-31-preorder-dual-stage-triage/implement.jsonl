@@ -1,0 +1,10 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端目录分层、纯 ESM .js 与规范索引"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "D1 参数化、batch<=100、bind<=100、changes()=1 断言、迁移治理与 B1 库存单一写入者契约"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "Hono AppError、409 并发冲突映射与 waitUntil 双层兜底"}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "写路由 auditRouteDeclarations、scheduleAuditEvent 与脱敏日志契约"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "buyer 角色权限边界、投影与缓存刷新顺序契约"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端规范入口与组件/i18n/类型门禁索引"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "AppButton 父控 loading、AppInput numeric、Modal 浮层与 Token 规范"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "t(key, fallback) 规则、authFetch 非 2xx 抛错、toast 规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "SFC 纯 JS 语法约束、受保护接口封装、PWA 与安全契约"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": ".ts 与 .vue 边界及 vue-tsc 门禁要求"}

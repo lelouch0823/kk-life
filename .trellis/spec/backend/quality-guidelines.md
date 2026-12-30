@@ -26,6 +26,8 @@ This document captures concrete, regression-tested backend engineering contracts
 6. Runtime JS Module Loading And Public Share JSON Validation
 7. Member Self-Mutation Lock And Atomic Last-Admin Guard
 8. Owner Hierarchy, Buyer Role, And Scoped Custom Direct Permissions
+9. Preorder Dual-Stage Triage And Visual Fail-Closed Contract
+10. Overseas Buyer Procurement Advice Card And Provenance Contract
 
 ---
 
@@ -683,5 +685,205 @@ if (targetIsOwner && !isSelf) {
 }
 if (!actorIsOwner && !isSelf && (targetHasAdmin || nextHasAdmin || grantsOwnerOnlyDirectPerm)) {
   throw new ForbiddenError('仅主理人可管理或授予超级管理员权限');
+}
+```
+
+---
+
+## Scenario: Preorder Dual-Stage Triage And Visual Fail-Closed Contract
+
+### 1. Scope / Trigger
+
+- Trigger: Backend or cross-layer work touching `PreorderRuleCheckService`, `PreorderVisualTriageService`, `preorder_visual_triage_results`, `preorder_visual_triage_requested` Outbox events, `preorderVisualTriage` consumer, `POST /api/sales/orders/precheck`, `GET /api/manage/orders/:id/precheck`, or `/api/manage/preorder-triage/*`.
+- Applies to: order creation batches (`SalesOrderApplicationService.prepareCreateBatch`, `OrderCommandService.prepareManagedOrderCreateBatch`), domain event catalog / consumer registry changes, purchase-cost visibility, and new `env.*` keys.
+- Reason: Preorders mix cost-bearing procurement clues (historical purchase price, supplier) with sales-facing views and store-scoped roles, and attach extra statements to order-create batches that must never exceed D1 limits or break order creation when visual search degrades.
+
+### 2. Signatures
+
+- Migration & schema: `migrations/0132_preorder_visual_triage_results.sql` → table `preorder_visual_triage_results` (`UNIQUE(order_id, order_line_id)`, `status IN ('pending','ready','linked','sourcing_confirmed')`, `run_seq`); always mirrored in `scripts/init-database.sql` and `PreorderVisualTriageResultRow` in `functions/types/entities.ts` (`DatabaseTableRowMap`).
+- Rule service: `PreorderRuleCheckService.evaluateLines({ lines, storeId, deadline, scope, viewerStoreIds })` and `evaluatePersistedOrder({ order, lines, scope, viewerStoreIds })` (`functions/services/PreorderRuleCheckService.js`).
+- Triage service: `processOutboxEvent({ env, event, visualSearchService? })`, `prepareConfirmLink(...)`, `prepareConfirmSourcing(...)`, `prepareRerun(...)` (`functions/services/PreorderVisualTriageService.js`).
+- Event & consumer: `DOMAIN_EVENT_CATALOG.preorder_visual_triage_requested = { version: 1, consumers: ['preorderVisualTriage'] }`; `DOMAIN_OUTBOX_CONSUMER_REGISTRY.preorderVisualTriage` in **Stage 3**, `enabled: true`, `replayable: true`, `leaseMs: 60_000`, `claimBatchSize: 5`.
+- Env keys (registered in `functions/lib/config/env-schema.js` and commented in `.dev.vars.example`): `PREORDER_TRIAGE_HIGH_SCORE` (default `0.85`), `PREORDER_TRIAGE_MEDIUM_SCORE` (default `0.65`); rule lead-time setting `SystemSettings` key `procurement.default_lead_time_days` (default `7`).
+- APIs:
+  - `POST /api/sales/orders/precheck` (`salesAuthMiddleware`, registered in `audit-route-exclusions.js` as `non_mutating_post`)
+  - `GET /api/manage/orders/:id/precheck` (via `manage/orders` → `orders:read`)
+  - `GET /api/manage/preorder-triage`, `POST /api/manage/preorder-triage/:resultId/{confirm,confirm-sourcing,rerun}` (`domain: 'preorder-triage'`, `targetType: 'order'`, `severity: 'high'`).
+
+### 3. Contracts
+
+- **Stage 1 (pure rules, soft warnings only, never block order submission)**:
+  - Variant `moq`/`order_step`/`pack_size` are read from D1 (`validateOrderQuantity`), never trusted from client input. Unbound lines (`!variantId`) and cancelled lines return `status: 'skipped'` and do not count in `summary.warningCount`.
+  - Transfer visibility reuses `StoreInventoryService.resolveVisibleStoreInventory` `visibilityMode`: `off` returns `status: 'not_visible'` and `stores: []`; `availability_only` returns `totalAvailableQty: null` and `onHand: null` (never exact peer quantities); candidate stores must satisfy `is_active = 1 AND has_local_inventory = 1 AND share_inventory_to_peers = 1` and exclude the ordering store (`store_id <> currentStoreId`, or exclude `viewerStoreIds` if `storeId` is null).
+  - Deadline uses CN calendar days (`UTC+8`): `< leadTimeDays` → `redline` (`< 0` → `DEADLINE_PASSED`), `< leadTimeDays + ceil(leadTimeDays*0.5)` → `warning` (`TIGHT_LEAD_TIME`), missing date → `unknown` (`NO_DEADLINE`).
+  - Lead time priority: product `specifications.lead_time_days` / `leadTimeDays` > `SystemSettings` `procurement.default_lead_time_days` > `7`.
+- **Stage 2 (same-batch Outbox, Fail-Closed, human-in-the-loop)**:
+  - Unbound lines with a non-external R2 image file ID get `preorder_visual_triage_results` placeholder rows (`status='pending'`) + `domain_outbox` + `outbox_consumer_jobs` inside the **same** `statements` array as `orders`/`order_lines` (built via leaf module `preorder-triage/preorder-triage-events.js` so no ESM import cycles are introduced with `DomainOutboxPublisher`).
+  - Budget guard: `maxStatementBudget = 100 - (baseStatements.length + extraStatementSlots)`; cap `affordableTargets <= min(5, floor((budget-2)))` so triage statements + 2 idempotency-finalize statements never push a create batch over 100 statements.
+  - Confidence mapping on `topScore` (candidate `similarity` top 1, default thresholds `0.85`/`0.65`): `high` → `link_history`; `medium` → `compare_candidates`; `<0.65` or degraded → `low` → `new_sourcing`. **Never auto-bind an order line inside the consumer.**
+  - Degradation boundary: R2 missing/oversize (`body.cancel()` called) / invalid magic / `VISUAL_SEARCH_*` 503 or 429 / search errors are caught **inside** the consumer and persisted as `status='ready'`, `confidence_tier='low'`, `recommended_action='new_sourcing'`, `error_message=<sanitized code>` (normal `markPublished`, no dead-letter). **Only D1 persistence errors rethrow** to Outbox lease retry.
+  - Concurrency fencing: consumer write uses `WHERE id = ? AND status = 'pending' AND run_seq = ?` (no abort on 0 changes — skips stale results when human already confirmed or manual rerun bumped `run_seq`). Manual `rerun` increments `run_seq` and writes a fresh Outbox event in one CAS batch.
+  - Link-back atomic batch: CAS updates on result row (`status='ready'` → `'linked'`), `order_lines` (`variant_id IS NULL`, zero procured/received/shipped progress), and header `orders` (single-line sets `product_id`+`variant_id` together to satisfy `trg_orders_variant_binding_update`; multi-line keeps header binding columns `NULL`) followed by `buildPreviousWriteAssertionStatement`, plus `DemandService.buildSyncStatements` transitions and `refreshProjectionsByVariantIds` in `onSuccess`. `unit_price` and `snapshot_name` are preserved. Never write `inventory_balances.reserved` directly.
+- **Cost / supplier visibility & buyer vs store_manager**:
+  - Every Stage-2 read or write response (including `visualTriage` embedded in `GET /api/manage/orders/:id/precheck` and all `/api/manage/preorder-triage/*` routes) requires `scope.canViewCost === true` OR OPA `products:manage`, plus `assertOrderInRequestScope`.
+  - Because `buyer` has `products:manage` and `canViewCost = true` but no default `orders:read`/`orders:manage`, triage endpoints live under `/api/manage/preorder-triage` guarded by `requireAnyPermission(['orders:manage', 'products:manage'])` (writes) instead of under `/api/manage/orders` alone.
+  - `store_manager` and `viewer` (`canViewCost = false`) only see Stage-1 rules (`visualTriage: null`, `visualTriageVisible: false`) and get `403` on Stage-2 endpoints. Sales endpoints never include cost, purchase price, or supplier fields.
+- **Env Schema SSOT**: every new `env.*` key referenced anywhere under `functions/` production `.js` must be registered in `functions/lib/config/env-schema.js` (`env-schema.test.js` fails the whole unit suite on unregistered keys), and non-secret tuning defaults must use optional schemas (e.g. `floatString`) rather than required secrets.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected behavior |
+|---|---|
+| Sales `precheck` `storeId` not in `salesperson.salesStoreIds` (non-global writer) | `403 ForbiddenError` (before any query), never leaks other store stock |
+| Anchor store missing/inactive/`allow_cross_store_inventory_view = 0` | `visibilityMode = 'off'`, `transfer.status = 'not_visible'`, `stores = []` |
+| Anchor `availability_only` mode | `transfer.totalAvailableQty = null`, `stores[i].onHand = null`, `status = 'available'` when count > 0 |
+| Consumer hits `VISUAL_SEARCH_INDEX_NOT_READY` / `VISUAL_SEARCH_QUOTA_EXCEEDED` / missing R2 object | Row persisted `status='ready'`, `confidence_tier='low'`, `recommended_action='new_sourcing'`, sanitized `error_message`, job published |
+| Consumer D1 write fails | Error rethrown → Outbox job retried by dispatch service |
+| Confirm link on `status='pending'` / `'sourcing_confirmed'` / different-variant `'linked'` | `409 ConflictError` (`AppError` 409 via `runIdempotentCommand` `mapDomainError` or global `errorHandler`) |
+| Concurrent line bind between `prepareConfirmLink` read and `db.batch` | `changes()=0` assertion throws `malformed json` → whole batch rolled back → mapped to `409 ConflictError` |
+| `store_manager` calls `POST /api/manage/preorder-triage/:id/confirm` | `403 ForbiddenError` from `assertCanViewVisualTriage`, no line mutation |
+
+### 5. Good/Base/Bad Cases
+
+- Good: 3 unbound image lines in a 20-line order → only budget-fitting target placeholders + 1 `preorder_visual_triage_requested` event are appended in the order-create batch; bound lines never enqueue visual triage.
+- Good: two unbound lines share the same photo → grouped by `image_file_id` in `processOutboxEvent` so `VisualSearchService.searchByImage` (and its SHA-256 KV cache) is invoked once per image.
+- Base: order has only bound `variantId` lines → zero triage placeholder/outbox statements added, create batch byte-for-byte unchanged from pre-feature behavior.
+- Bad: registering `preorderVisualTriage` as `replayable: false` (breaks `OutboxSotaContracts` which asserts every catalog consumer is replayable), or putting a raw `c.get('user')` object into Outbox payload.
+- Bad: returning exact peer `onHand` to a `availability_only` store viewer, or returning `candidates` purchase clues to `store_manager` because they hold `orders:read`.
+
+### 6. Tests Required
+
+- `PreorderRuleCheckService.test.js` (real SQLite via `createRealSqliteD1`): global vs `off` vs `availability_only` visibility, `share_inventory_to_peers = 0` / `has_local_inventory = 0` / current-store exclusion, MOQ suggestion (`validateOrderQuantity` parity), deadline redline/warning/ok boundaries, product spec > setting > default lead-time priority, cancelled-line exclusion, and regex scan of JSON output proving zero cost/supplier strings.
+- `PreorderVisualTriageService.sqlite.test.js`: sales & admin create same-batch placeholder + outbox + job rows; high/medium/low tiers; 4-clue values (last/min purchase price, upstream supplier, peer stock, merge order counts/qty); 5 Fail-Closed degradation cases returning normally with sanitized `error_message` and cancelling oversize bodies; `run_seq` stale-run skip; link-back reservation net delta via `DemandService` on real SQLite; concurrent-bind batch rollback via `isPreviousWriteAssertionError`.
+- Route integration tests with **real OPA WASM** (`evaluateUserPermission`) and real SQLite `runIdempotentCommand` + `scheduleAuditEvent` flush: buyer `products:manage` access on `/api/manage/preorder-triage/*` and `403` on `/api/manage/orders/:id/precheck` without `orders:read`; `store_manager` `visualTriage: null` and `403` on confirm; audit rows persisted in `audit_logs`.
+- Mandatory gates: `init-database-bootstrap-consistency.test.js`, `pnpm test:audit`, `pnpm qa:all`, and `node --no-experimental-strip-types --input-type=module -e "import('./functions/lib/hono/app.js')"`.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```js
+// Non-atomic post-create outbox publish + overwriting whatever row exists on consumer write:
+await fetch('/api/manage/preorder-triage/run', { method: 'POST' });
+await db.prepare("UPDATE preorder_visual_triage_results SET status = 'ready', candidates_json = ? WHERE id = ?")
+  .bind(json, row.id).run();
+// Directly mutating reserved stock on link-back:
+await db.prepare('UPDATE inventory_balances SET reserved = reserved + ? WHERE variant_id = ?').bind(qty, variantId).run();
+```
+
+#### Correct
+
+```js
+// Same-batch placeholder + outbox statements returned into create batch (bounded by D1_MAX_BATCH_SIZE),
+// and fenced consumer CAS write:
+const res = await db.prepare(
+  `UPDATE preorder_visual_triage_results SET status = 'ready', candidates_json = ?, updated_at = ?
+   WHERE id = ? AND status = 'pending' AND run_seq = ?`
+).bind(json, nowMs, row.id, row.run_seq).run();
+
+// Link-back delegates reservation ledger to DemandService inside one atomic batch:
+const { statements: demandStatements } = this.demandService.buildSyncStatements(transitions, { timestamp });
+return { statements: [...lineCasStatements, ...demandStatements, ...triageCasStatements, ...outboxStatements], responseBody };
+```
+
+---
+
+## Scenario: Overseas Buyer Procurement Advice Card And Provenance Contract
+
+### 1. Scope / Trigger
+
+- Trigger: Work touching `ProcurementAdviceService`, `shared/utils/procurement-baseline.js`, `shared/utils/procurement-intel.js`, `procurement-intel/intel-source-fetcher.js`, `procurement_intel_sources` (migration `0133_`), `/api/manage/procurement-advice` routes, or `ProcurementAdviceCard.vue`.
+- Applies to: internal deterministic replenishment baseline, whitelist external source CRUD/fetching, optional search provider adapters, LLM cross-lingual extraction, KV caching, and purchase drawer read-only UI.
+
+### 2. Signatures
+
+- Pure baseline: `computeProcurementBaseline({ onHand, reserved, inTransitQty, totalDemand, sold30dGlobal, sold60dGlobal, sold30dStore?, sold60dStore?, hasStoreContext?, month, category?, name?, brand?, leadTimeDays?, targetCoverageDays?, moq?, orderStep?, packSize? })` in `shared/utils/procurement-baseline.js` (only imports `./inventory-gap.js` and `./purchase-order-constraints.js`).
+- Pure provenance guard: `normalizeProvenanceUrl(url)`, `buildAllowedSourceUrlSet(urls)`, `validateIntelProvenance(rawItems, allowedUrls, { sourceNameByUrl, sourceLanguageByUrl, fallbackLanguage })`, `buildProcurementIntelCacheKey({ productId, variantId, sourceHash })` in `shared/utils/procurement-intel.js`.
+- Safe fetcher & search: `fetchIntelSourcePage({ url, language, timeoutMs, maxResponseBytes, maxTextChars, fetchImpl })` and `createProcurementSearchProvider(env, { fetchImpl, timeoutMs })` (`intel-source-fetcher.js`).
+- Service: `new ProcurementAdviceService(db, deps).getAdvice({ productId?, variantId?, storeId?, refresh?, env? })` (`functions/services/ProcurementAdviceService.js`).
+- API: `GET /api/manage/procurement-advice?variantId=|productId=&storeId=&refresh=`, plus `GET|POST /sources` and `PUT|DELETE /sources/:sourceId` under `app.use('*', requirePermission('products:manage'))` (`functions/lib/hono/routes/manage/procurement-advice.js`).
+- Env keys (`functions/lib/config/env-schema.js`): `PROCUREMENT_INTEL_SEARCH_PROVIDER` (`'none'` default, `'brave'`, `'tavily'`), `PROCUREMENT_INTEL_SEARCH_API_URL`, `PROCUREMENT_INTEL_FETCH_TIMEOUT_MS` (default 4500), `PROCUREMENT_INTEL_LLM_TIMEOUT_MS` (default 9000), `PROCUREMENT_INTEL_CACHE_TTL_SECONDS` (default 21600); Secret `PROCUREMENT_INTEL_SEARCH_API_KEY` in `ENV_SECRET_KEYS` (never in `wrangler.toml` `[vars]`).
+
+### 3. Contracts
+
+- **Deterministic baseline (zero LLM)**:
+  - `available` derived via `computeInventoryGap` (`on_hand - reserved`); `inTransitQty` sums `po.status IN ('ordered','shipping')` unreceived/uncancelled quantity (matches `PurchaseSuggestionRepository`); `totalDemand` sums `variant_demand_projection.total_demand` (matches `PurchaseSuggestionService`).
+  - 30/60d velocity uses `inventory_events` `event_type='order_shipment' AND quantity_delta < 0` `SUM(ABS(quantity_delta))` with `occurred_at >= cutoff` single-pass conditional SUM. Store velocity joins `orders o ON o.id = ie.source_id` (`source_type = 'order'`, `o.store_id = ?`, `o.archived_at IS NULL`).
+  - Blend weights: global `daily30*0.65 + daily60*0.35`; with store context `global*0.4 + store*0.6`. Season factors come from `SEASONAL_CATEGORY_PROFILES` (`light_summer`, `warm_winter`, `fragrance_gifting`, fallback `all_season` = `1.0`, clamped `0.5..1.6`).
+  - **Anti-double-count rule**: `rawBaselineQty = max(velocityReplenishmentNeed, orderNetGap)` (never sum). Align positive result via `getSuggestedOrderQuantity` with MOQ/step/pack. `currentCoverageDays` is `null` when `blendedDaily === 0` (never `Infinity`).
+- **Outbound fetch & AI safety**:
+  - Force `allowHttp: false` and `rejectRedirect: true` through `safeExternalFetch` (wraps `assertSafeExternalUrl` + `buildSafeExternalFetchOptions`); cancel `response.body` on non-2xx, unsupported content-type, or oversize responses; read stream with bounded byte accumulator and `reader.cancel()` on limit exceed.
+  - Source CRUD rejects non-HTTPS, private/loopback/metadata IPs and userinfo URLs at write time via `assertSafeExternalUrl(url, { allowHttp: false })` (store canonical `validated.toString()`).
+  - LLM calls must resolve credentials via `createAIConfigService(db, env).resolveRuntimeEnv()` (merges encrypted D1 `SystemSettings` AI config + host env), pass a **shallow copy** `llmEnv` with `AI_RETRY_MAX_RETRIES: '0'` and `AI_REQUEST_TIMEOUT_MS` matching the outer `AbortController` timeout (`clearTimeout` in `finally`). Never mutate `env`.
+  - **No internal cost exfiltration**: prompts sent to external LLM contain only public catalog fields (`brand`, `productName`, `series`, `category`, `sku`, `variantOptions`) and public fetched page text — never `cost_price`, `lastPurchasePrice`, or supplier internal costs.
+- **Code-level provenance & KV cache**:
+  - Every item's `sourceUrl` is normalized and MUST exist in the real fetched URL set; hallucinated same-domain un-fetched paths, lookalike domains, `javascript:` URLs or missing URLs are dropped and counted in `provenanceDroppedCount`.
+  - `sourceName` and `language` are looked up from server-side source maps (safe `Map` lookup, never LLM self-reported values).
+  - KV cache (`env.AI_KV || env.KV`, key `procure:advice:intel:v1:...`, TTL `21600s` default) stores `sourceUrls`, `sourceNameByUrl`, `sourceLanguageByUrl` alongside `items`. On read, re-run `validateIntelProvenance` against `cached.sourceUrls` to reject poisoned/tampered cache entries. Only cache `ok`/`degraded` results with >=1 verified item; never cache `unavailable`.
+- **Silent degradation & statuses**:
+  - `intelStatus: 'ok' | 'degraded' | 'unavailable'`. Partial fetch failure, search failure or partially filtered conclusions with >=1 verified item → `'degraded'`. Zero sources (`NO_ENABLED_SOURCES`), all fetches failed (`ALL_SOURCES_UNREACHABLE`), AI unconfigured (`AI_NOT_CONFIGURED`), LLM timeout (`LLM_TIMEOUT`), parse failure (`LLM_PARSE_FAILED`), or all items provenance-rejected (`NO_VERIFIED_SOURCES`) → `'unavailable'` with full `baseline` and HTTP 200 (never 5xx).
+- **Frontend UI contract**:
+  - `ProcurementAdviceCard.vue` is read-only (emits nothing, never mutates PO/order), accepts `items: [{ productId, variantId, name, sku }]`, folds/unfolds via `AppButton`, and calls `openInNewTab(item.sourceUrl)` (`src/utils/browser.ts`) for provenance links. Embedded below `PurchaseOrderDetailSummary` in `PurchaseOrderDetailDrawer.vue` and below summary cards in `PurchaseOrderSuggestionsDrawer.vue` via minimal `adviceItems` computed.
+
+### 4. Validation & Error Matrix
+
+| Case | Expected result |
+|---|---|
+| No `products:manage` (`store_manager`, `viewer`) calls `/api/manage/procurement-advice*` | `403` from OPA `requirePermission('products:manage')` (`401` if unauthenticated) |
+| Source create/update URL is `http://`, `127.0.0.1`, `169.254.169.254`, `10.x`, or has userinfo | `400 BadRequestError`, row not inserted/updated |
+| External page fetch returns 301/302 to internal URL | `rejectRedirect: true` blocks redirect (`REDIRECT_BLOCKED`), no follow-up fetch, treated as source failure |
+| Custom search API URL override points to private IP | Rejected by `assertSafeExternalUrl` before request; search API key never sent to private host |
+| All candidate pages fail HTTP/timeout | `intelStatus='unavailable'`, `reasonCode='ALL_SOURCES_UNREACHABLE'`, `aiCaller` not invoked, HTTP 200 with `baseline` |
+| LLM hangs past `PROCUREMENT_INTEL_LLM_TIMEOUT_MS` | `AbortController` aborts request -> `LLM_TIMEOUT`, `unavailable`, timer cleared in `finally` |
+| LLM returns valid JSON but all `sourceUrl`s fabricated | `unavailable`, `NO_VERIFIED_SOURCES`, `provenanceDroppedCount` > 0, not cached |
+
+### 5. Good/Base/Bad Cases
+
+- Good: two whitelist sources succeed, LLM returns 3 items of which 1 has a fabricated subdomain URL -> `intelStatus='degraded'`, 2 verified items shown, `provenanceDroppedCount=1`, KV caches verified items with source metadata.
+- Base: `PROCUREMENT_INTEL_SEARCH_PROVIDER` unset (defaults `'none'`) -> no external search call is made; advice relies purely on whitelist sources.
+- Bad: trusting `item.sourceName` from LLM JSON (allows fake attribution even when URL is real); summing `velocityReplenishmentNeed + orderNetGap` (double counts demand); returning 503 when `procurement_intel_sources` is empty or LLM key missing (blocks buyer approval drawer).
+
+### 6. Tests Required
+
+- Pure math tests (`procurement-baseline.test.js`): exact blended daily velocity, store weighting, seasonal factors, `max` anti-double-count check, MOQ alignment, `currentCoverageDays = null` on zero velocity.
+- Provenance tests (`procurement-intel.test.js`): same-domain un-fetched path, lookalike domain, subdomain forgery, `javascript:`/`127.0.0.1` URLs dropped; `sourceName`/`language` overridden from code; prototype-safe lookup maps.
+- Fetcher tests (`procurement-intel-fetcher.test.js`): SSRF blocked before `fetchImpl`, `init.redirect === 'manual'` and `AbortSignal` asserted, 3xx rejected, body `cancel` spied on 404/PDF/oversize, search API key never sent to private custom URL.
+- Service integration on real SQLite (`ProcurementAdviceService.test.js`): exact `inTransit` excludes `arrived` POs, 30/60d and store velocity cutoffs, prompt excludes seeded `cost_price` value, KV 0-fetch cache hit + tampered cache rejection + `refresh=1`, `unavailable` without LLM call on source/AI failures, real `AbortController` timeout (`LLM_TIMEOUT`), outer `INTEL_INTERNAL_DEGRADED` guard.
+- Route tests with real OPA (`procurement-advice-routes.test.js`): buyer vs `store_manager`/`viewer` RBAC, full real `callAI` gateway against stubbed global `fetch`, non-HTTPS/private CRUD URLs rejected with 400, `audit_logs` rows written for create/update/delete.
+
+### 7. Wrong vs Correct
+
+#### Wrong
+
+```js
+// Trusting LLM source attribution and caching failures directly into KV without revalidation:
+await kv.put(cacheKey, JSON.stringify(llmOutput));
+return c.json(llmOutput);
+// Passing full env (or mutating it) and omitting explicit signal timeout:
+env.AI_REQUEST_TIMEOUT_MS = '60000';
+await callAI(messages, [], env);
+```
+
+#### Correct
+
+```js
+// Verify provenance in code, then cache only verified results with provenance metadata for re-check:
+const validated = validateIntelProvenance(parsedItems, fetchedUrlStrings, {
+  sourceNameByUrl,
+  sourceLanguageByUrl,
+  fallbackLanguage: 'en',
+});
+if (validated.items.length === 0) return unavailableIntel('NO_VERIFIED_SOURCES');
+const record = { ...okIntel(validated.items), sourceNameByUrl, sourceLanguageByUrl };
+await kv.put(cacheKey, JSON.stringify(record), { expirationTtl: 21600 }).catch(() => {});
+
+// Shallow-copy runtime env + independent AbortController deadline cleaned up in finally:
+const controller = new AbortController();
+const timer = setTimeout(() => controller.abort('intel-timeout'), llmTimeoutMs);
+try {
+  const llmEnv = { ...resolvedAiEnv, AI_REQUEST_TIMEOUT_MS: String(llmTimeoutMs), AI_RETRY_MAX_RETRIES: '0' };
+  aiRes = await callAI(messages, [], llmEnv, { signal: controller.signal });
+} finally {
+  clearTimeout(timer);
 }
 ```

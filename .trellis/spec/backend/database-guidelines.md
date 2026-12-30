@@ -73,7 +73,7 @@ export function buildPreviousWriteAssertionStatement(db) {
 
 ## Migrations & Schema Governance
 
-- **Single source of truth**: `migrations/` (synchronized through `0130_`; new migrations increment from the highest numeric prefix in `migrations/`).
+- **Single source of truth**: `migrations/` (synchronized through `0132_` — always check the max numeric prefix via `ls migrations/ | tail` before adding a migration, since increments may have landed after docs were written; new migrations increment from the highest numeric prefix in `migrations/`).
   - **Forbidden**: adding `.sql` files under `scripts/migrations/` (enforced by both `init-database-bootstrap-consistency.test.js` and `pnpm qa:check-db-guardrails`).
   - **Bootstrap & type parity**: `scripts/init-database.sql` and `functions/types/entities.ts` (via `DatabaseTableRowMap` covering every base table) are kept synchronized with `migrations/` and enforced by `scripts/__tests__/init-database-bootstrap-consistency.test.js` using full normalized schema parity (columns, nullability, defaults, foreign keys, CHECK constraints, normalized index/view/trigger SQL, 78 atomic category seed rows, and 100% TS Row interface alignment); `migrations/` remains the sole authoritative schema source of truth.
 - **Mandatory prefix & coding guardrail gates**: run `pnpm db:migrations:check-prefix` and `pnpm qa:check-db-guardrails` before committing any migration or DB layer change (historical duplicate prefixes are frozen in `scripts/migration-prefix-allowlist.json`). The guardrail enforces 9 static rules: expanded sensitive-table `SELECT *` (covering FROM/JOIN/comma joins), double-quoted `""`, trigger+ALTER separation (`> 0113`), unwrapped `MAX(cost_price/stock_quantity)`, soft-delete index breakers (`COALESCE(is_deleted)` / `is_deleted IS NULL OR is_deleted = 0`), silent `MAX(0, on_hand)` clamps, module-level cross-request Promise/inflight caches, raw `c.get('user')` in Outbox payloads, and `scripts/migrations/*.sql` prohibition.
@@ -165,6 +165,22 @@ WHERE products_fts MATCH ?
   AND pp.active_variant_count > 0 AND pp.is_boutique_vm = 0
 LIMIT 500;
 ```
+
+- **Variant-list aggregate point lookups (`json_each` + `CROSS JOIN`)**: when aggregating per-variant metrics from wide fact tables such as `inventory_events` or `purchase_order_items` for a small set of `variantIds`, a plain `WHERE variant_id IN (SELECT value FROM json_each(?))` may still make SQLite choose a low-selectivity status index (`idx_inventory_events_event_type_occurred_at` or `idx_purchase_orders_status`) and scan all company shipments in 60 days or all open POs. Drive from a materialized `json_each` CTE with `CROSS JOIN` so SQLite probes by `variant_id` and joins parent tables by primary key (`orders`/`purchase_orders` `id=?`):
+
+```sql
+WITH tv AS MATERIALIZED (SELECT value AS vid FROM json_each(?))
+SELECT tv.vid AS vid,
+       COALESCE(SUM(CASE WHEN ie.occurred_at >= ? THEN ABS(ie.quantity_delta) ELSE 0 END), 0) AS sold30,
+       COALESCE(SUM(ABS(ie.quantity_delta)), 0) AS sold60
+FROM tv
+CROSS JOIN inventory_events ie ON ie.variant_id = tv.vid
+WHERE ie.event_type = 'order_shipment' AND ie.quantity_delta < 0 AND ie.occurred_at >= ?
+GROUP BY tv.vid;
+-- Plan verified via EXPLAIN QUERY PLAN: outer loop SCAN tv, inner SEARCH ie USING INDEX idx_inventory_events_variant_occurred_at (variant_id=? AND occurred_at>?)
+```
+
+- **Pure ESM modules under `shared/` run under WinterCG ESLint rules**: browser/Node globals such as bare `URL` constructor are not declared in `shared/` ESLint globals (`no-undef` fails CI). Write pure string-based URL/JSON helpers (or inject runtime-only dependencies at the `functions/` layer) and never import `functions/` or `node:*` modules into `shared/utils/`.
 
 ### 5. Use B-Tree Range Prefixes for Normalized Codes & Gate `%LIKE%` Fallbacks
 

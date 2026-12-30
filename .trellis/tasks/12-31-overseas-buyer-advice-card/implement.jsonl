@@ -1,0 +1,10 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端目录与纯 ESM .js 分层契约"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "迁移治理、D1 参数化与 EXPLAIN QUERY PLAN 索引驱动表约束"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "出站 SSRF/超时防护、流取消与 AppError 规范"}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "写路由审计声明与 scheduleAuditEvent 四元组契约"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "buyer 角色与 products:manage 权限、env-schema 环境变量注册约束"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端规范入口"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "基础 UI 原语、Select 与 loading 规范"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "useI18n t() 规则与 authFetch 错误处理"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "SFC 纯 JS 语法、禁裸 fetch 与新标签页 openInNewTab noopener 契约"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": ".ts 与纯 JS SFC 边界及 vue-tsc 门禁"}

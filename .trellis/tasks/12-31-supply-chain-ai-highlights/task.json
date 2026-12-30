@@ -1,0 +1,30 @@
+{
+  "id": "supply-chain-ai-highlights",
+  "name": "supply-chain-ai-highlights",
+  "title": "brainstorm: 预订单双阶段智能预审、动态采购意见卡与AI缺陷闭环",
+  "description": "",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "bjw",
+  "assignee": "bjw",
+  "createdAt": "2026-12-31",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-31-preorder-dual-stage-triage",
+    "12-31-overseas-buyer-advice-card",
+    "12-31-defect-triage-hitl-workflow"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

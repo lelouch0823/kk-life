@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "核对 SQL 参数化、原子 batch、changes()=1 与库存预留写入边界"}
+{"file": ".trellis/spec/backend/logging-guidelines.md", "reason": "核对审计声明与运行时四元组一致"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对 buyer/store_manager/销售端成本与供应商隔离"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "核对 i18n 双语键对称与 authFetch 用法"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对 SFC 语法、受保护请求与设计系统门禁"}
