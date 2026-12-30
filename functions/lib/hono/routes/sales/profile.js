@@ -112,9 +112,7 @@ const renderMe = async (c) => {
   ) {
     // 2. 若仅带 storeId 未水合门店名/编码，从 stores 表按 json_each(?) 单参补齐（消除 50 门店截断）
     try {
-      const ids = [
-        ...new Set(salesStores.map((s) => String(s?.id || '').trim()).filter(Boolean)),
-      ];
+      const ids = [...new Set(salesStores.map((s) => String(s?.id || '').trim()).filter(Boolean))];
       if (ids.length > 0) {
         const { results = [] } = await c.env.DB.prepare(
           `SELECT id, name, code
@@ -227,221 +225,218 @@ app.get('/auth/sessions', noStoreMiddleware(), async (c) => {
  * DELETE /auth/sessions/:sid - 远程下线指定设备会话
  */
 app.delete('/auth/sessions/:sid', async (c) => {
-    const salesperson = c.get('salesperson');
-    const targetSid = String(c.req.param('sid') || '').trim();
-    if (!targetSid || targetSid.length > 128) {
-      throw new NotFoundError('会话不存在或已下线');
-    }
-    let revoked = false;
-    if (salesperson?.isUnifiedUser && salesperson.userId) {
-      revoked = await new UserSessionRepository(c.env.DB).revokeById(
-        targetSid,
-        salesperson.userId,
-        'manual_revoke'
-      );
-    } else {
-      const sessionRepo = new SalesSessionRepository(c.env.DB);
-      revoked = await sessionRepo.revokeById(targetSid, salesperson.id, 'manual_revoke');
-    }
-
-    if (!revoked) {
-      throw new NotFoundError('会话不存在或已下线');
-    }
-
-    const revokedSelf = targetSid === salesperson.sessionId;
-    if (revokedSelf) {
-      clearUnifiedAndSalesCookies(c);
-    }
-
-    scheduleAuditEvent(c, {
-      domain: 'sales-auth',
-      action: 'sales.auth.session_revoke',
-      result: 'success',
-      severity: 'high',
-      targetType: 'sales_session',
-      targetId: targetSid,
-      target_label: salesperson.name,
-      summary: `${salesperson.name} revoked sales session ${targetSid}`,
-      metadata: { salespersonId: salesperson.id, revokedSelf },
-      ...buildSalesAuditActor(c, salesperson),
-    });
-
-    return c.json({
-      success: true,
-      data: { revokedSessionId: targetSid, revokedSelf },
-      message: '已下线该设备',
-    });
+  const salesperson = c.get('salesperson');
+  const targetSid = String(c.req.param('sid') || '').trim();
+  if (!targetSid || targetSid.length > 128) {
+    throw new NotFoundError('会话不存在或已下线');
   }
-);
+  let revoked = false;
+  if (salesperson?.isUnifiedUser && salesperson.userId) {
+    revoked = await new UserSessionRepository(c.env.DB).revokeById(
+      targetSid,
+      salesperson.userId,
+      'manual_revoke'
+    );
+  } else {
+    const sessionRepo = new SalesSessionRepository(c.env.DB);
+    revoked = await sessionRepo.revokeById(targetSid, salesperson.id, 'manual_revoke');
+  }
+
+  if (!revoked) {
+    throw new NotFoundError('会话不存在或已下线');
+  }
+
+  const revokedSelf = targetSid === salesperson.sessionId;
+  if (revokedSelf) {
+    clearUnifiedAndSalesCookies(c);
+  }
+
+  scheduleAuditEvent(c, {
+    domain: 'sales-auth',
+    action: 'sales.auth.session_revoke',
+    result: 'success',
+    severity: 'high',
+    targetType: 'sales_session',
+    targetId: targetSid,
+    target_label: salesperson.name,
+    summary: `${salesperson.name} revoked sales session ${targetSid}`,
+    metadata: { salespersonId: salesperson.id, revokedSelf },
+    ...buildSalesAuditActor(c, salesperson),
+  });
+
+  return c.json({
+    success: true,
+    data: { revokedSessionId: targetSid, revokedSelf },
+    message: '已下线该设备',
+  });
+});
 
 /**
  * POST /auth/logout-all - 一键下线当前账号全部登录设备（CORE-04 单批原子递增 token_version + 吊销全渠道凭证）
  */
 app.post('/auth/logout-all', async (c) => {
-    const salesperson = c.get('salesperson');
-    const { env } = c;
-    const nowMs = Date.now();
-    const isSchemaMissing = (err) => /no such (table|column)/i.test(String(err?.message || ''));
+  const salesperson = c.get('salesperson');
+  const { env } = c;
+  const nowMs = Date.now();
+  const isSchemaMissing = (err) => /no such (table|column)/i.test(String(err?.message || ''));
 
-    let revokedAtomically = false;
-    if (env?.DB && typeof env.DB.prepare === 'function' && typeof env.DB.batch === 'function') {
-      try {
-        const statements = buildRevokeAllUserCredentialsStatements(env.DB, {
-          userId: salesperson?.isUnifiedUser && salesperson.userId ? salesperson.userId : null,
-          salespersonId: salesperson.id,
-          reason:
-            salesperson?.isUnifiedUser && salesperson.userId ? 'sales_logout_all' : 'logout_all',
-          nowMs,
-        });
-        await executeAtomicBatch(env.DB, statements);
-        revokedAtomically = true;
-      } catch (err) {
-        if (!isSchemaMissing(err)) {
-          throw err;
-        }
-      }
-    }
-
-    if (!revokedAtomically) {
-      const salespersonRepo = new SalespersonRepository(env.DB, {
-        passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
-        legacyPasswordPepper: env.JWT_SECRET,
+  let revokedAtomically = false;
+  if (env?.DB && typeof env.DB.prepare === 'function' && typeof env.DB.batch === 'function') {
+    try {
+      const statements = buildRevokeAllUserCredentialsStatements(env.DB, {
+        userId: salesperson?.isUnifiedUser && salesperson.userId ? salesperson.userId : null,
+        salespersonId: salesperson.id,
+        reason:
+          salesperson?.isUnifiedUser && salesperson.userId ? 'sales_logout_all' : 'logout_all',
+        nowMs,
       });
-      const sessionRepo = new SalesSessionRepository(env.DB);
-      const fallbackOps = [
-        salespersonRepo.bumpTokenVersion(salesperson.id),
-        sessionRepo.revokeAllForSalesperson(salesperson.id, 'logout_all', nowMs),
-      ];
-      if (
-        salesperson?.isUnifiedUser &&
-        salesperson.userId &&
-        env?.DB &&
-        typeof env.DB.prepare === 'function'
-      ) {
-        const userSessionRepo = new UserSessionRepository(env.DB);
-        fallbackOps.push(
-          env.DB.prepare(
-            'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
-          )
-            .bind(nowMs, salesperson.userId)
-            .run(),
-          userSessionRepo
-            .buildRevokeAllForUserStatement(salesperson.userId, 'sales_logout_all', nowMs)
-            .run()
-        );
+      await executeAtomicBatch(env.DB, statements);
+      revokedAtomically = true;
+    } catch (err) {
+      if (!isSchemaMissing(err)) {
+        throw err;
       }
-      await Promise.all(fallbackOps);
     }
-
-    clearUnifiedAndSalesCookies(c);
-
-    scheduleAuditEvent(c, {
-      domain: 'sales-auth',
-      action: 'sales.auth.logout_all',
-      result: 'success',
-      severity: 'high',
-      targetType: 'salesperson',
-      targetId: salesperson.id,
-      target_label: salesperson.name,
-      summary: `${salesperson.name} logged out all sales sessions`,
-      ...buildSalesAuditActor(c, salesperson),
-    });
-
-    return c.json({ success: true, message: '已下线全部设备' });
   }
-);
+
+  if (!revokedAtomically) {
+    const salespersonRepo = new SalespersonRepository(env.DB, {
+      passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
+      legacyPasswordPepper: env.JWT_SECRET,
+    });
+    const sessionRepo = new SalesSessionRepository(env.DB);
+    const fallbackOps = [
+      salespersonRepo.bumpTokenVersion(salesperson.id),
+      sessionRepo.revokeAllForSalesperson(salesperson.id, 'logout_all', nowMs),
+    ];
+    if (
+      salesperson?.isUnifiedUser &&
+      salesperson.userId &&
+      env?.DB &&
+      typeof env.DB.prepare === 'function'
+    ) {
+      const userSessionRepo = new UserSessionRepository(env.DB);
+      fallbackOps.push(
+        env.DB.prepare(
+          'UPDATE users SET token_version = COALESCE(token_version, 1) + 1, updated_at = ? WHERE id = ?'
+        )
+          .bind(nowMs, salesperson.userId)
+          .run(),
+        userSessionRepo
+          .buildRevokeAllForUserStatement(salesperson.userId, 'sales_logout_all', nowMs)
+          .run()
+      );
+    }
+    await Promise.all(fallbackOps);
+  }
+
+  clearUnifiedAndSalesCookies(c);
+
+  scheduleAuditEvent(c, {
+    domain: 'sales-auth',
+    action: 'sales.auth.logout_all',
+    result: 'success',
+    severity: 'high',
+    targetType: 'salesperson',
+    targetId: salesperson.id,
+    target_label: salesperson.name,
+    summary: `${salesperson.name} logged out all sales sessions`,
+    ...buildSalesAuditActor(c, salesperson),
+  });
+
+  return c.json({ success: true, message: '已下线全部设备' });
+});
 
 /**
  * POST /bind-wechat - 绑定微信
  */
 app.post('/bind-wechat', zValidator('json', BindWechatSchema), async (c) => {
-    const salesperson = c.get('salesperson');
-    const { code } = c.req.valid('json');
-    const { env } = c;
+  const salesperson = c.get('salesperson');
+  const { code } = c.req.valid('json');
+  const { env } = c;
 
-    let openid;
+  let openid;
+  try {
+    const wxData = await getWeChatOpenid(env, code);
+    openid = wxData.openid;
+  } catch (err) {
+    if (err.message === '微信登录未配置') {
+      return c.json({ success: false, error: '微信登录未配置' }, 503);
+    }
+    throw err;
+  }
+
+  const repo = new SalespersonRepository(env.DB, {
+    passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
+    legacyPasswordPepper: env.JWT_SECRET,
+  });
+  const isSchemaMissing = (err) => /no such (table|column)/i.test(String(err?.message || ''));
+  if (env?.DB && typeof env.DB.prepare === 'function') {
+    // 1. 统一查重：严禁绑定已被其他 users 账号或其他销售员占用的微信 OpenID
     try {
-      const wxData = await getWeChatOpenid(env, code);
-      openid = wxData.openid;
-    } catch (err) {
-      if (err.message === '微信登录未配置') {
-        return c.json({ success: false, error: '微信登录未配置' }, 503);
+      const existingUser = await env.DB.prepare(
+        'SELECT id FROM users WHERE wechat_openid = ? AND (? IS NULL OR id != ?) LIMIT 1'
+      )
+        .bind(openid, salesperson?.userId || null, salesperson?.userId || null)
+        .first();
+      if (existingUser) {
+        throw new ConflictError('该微信已绑定其他成员账号');
       }
-      throw err;
+    } catch (err) {
+      if (err instanceof ConflictError) throw err;
+      if (!isSchemaMissing(err)) throw err;
     }
 
-    const repo = new SalespersonRepository(env.DB, {
-      passwordPepper: env.PASSWORD_PEPPER || env.JWT_SECRET,
-      legacyPasswordPepper: env.JWT_SECRET,
-    });
-    const isSchemaMissing = (err) => /no such (table|column)/i.test(String(err?.message || ''));
-    if (env?.DB && typeof env.DB.prepare === 'function') {
-      // 1. 统一查重：严禁绑定已被其他 users 账号或其他销售员占用的微信 OpenID
-      try {
-        const existingUser = await env.DB.prepare(
-          'SELECT id FROM users WHERE wechat_openid = ? AND (? IS NULL OR id != ?) LIMIT 1'
-        )
-          .bind(openid, salesperson?.userId || null, salesperson?.userId || null)
-          .first();
-        if (existingUser) {
-          throw new ConflictError('该微信已绑定其他成员账号');
-        }
-      } catch (err) {
-        if (err instanceof ConflictError) throw err;
-        if (!isSchemaMissing(err)) throw err;
-      }
-
-      try {
-        const existingSalesperson = await env.DB.prepare(
-          'SELECT id FROM salespersons WHERE wechat_openid = ? AND id != ? LIMIT 1'
-        )
-          .bind(openid, salesperson.id)
-          .first();
-        if (existingSalesperson) {
-          throw new ConflictError('该微信已绑定其他销售账号');
-        }
-      } catch (err) {
-        if (err instanceof ConflictError) throw err;
-        if (!isSchemaMissing(err)) throw err;
-      }
-
-      // 2. 同步写入 users.wechat_openid（唯一冲突返回 409，不静默吞错）
-      if (salesperson?.userId) {
-        try {
-          await env.DB.prepare('UPDATE users SET wechat_openid = ?, updated_at = ? WHERE id = ?')
-            .bind(openid, Date.now(), salesperson.userId)
-            .run();
-        } catch (err) {
-          if (isUniqueConstraintError(err)) {
-            throw new ConflictError('该微信已绑定其他成员账号');
-          }
-          if (!isSchemaMissing(err)) throw err;
-        }
-      }
-    }
     try {
-      await repo.updateWechatOpenid(salesperson.id, openid);
-    } catch (err) {
-      if (isUniqueConstraintError(err)) {
+      const existingSalesperson = await env.DB.prepare(
+        'SELECT id FROM salespersons WHERE wechat_openid = ? AND id != ? LIMIT 1'
+      )
+        .bind(openid, salesperson.id)
+        .first();
+      if (existingSalesperson) {
         throw new ConflictError('该微信已绑定其他销售账号');
       }
-      throw err;
+    } catch (err) {
+      if (err instanceof ConflictError) throw err;
+      if (!isSchemaMissing(err)) throw err;
     }
-    scheduleAuditEvent(c, {
-      domain: 'sales-profile',
-      action: 'sales.profile.bind_wechat',
-      result: 'success',
-      severity: 'high',
-      targetType: 'salesperson',
-      targetId: salesperson.id,
-      target_label: salesperson.name,
-      summary: `${salesperson.name} bound WeChat`,
-      ...buildSalesAuditActor(c, salesperson),
-    });
 
-    return c.json({ success: true, message: '绑定成功' });
+    // 2. 同步写入 users.wechat_openid（唯一冲突返回 409，不静默吞错）
+    if (salesperson?.userId) {
+      try {
+        await env.DB.prepare('UPDATE users SET wechat_openid = ?, updated_at = ? WHERE id = ?')
+          .bind(openid, Date.now(), salesperson.userId)
+          .run();
+      } catch (err) {
+        if (isUniqueConstraintError(err)) {
+          throw new ConflictError('该微信已绑定其他成员账号');
+        }
+        if (!isSchemaMissing(err)) throw err;
+      }
+    }
   }
-);
+  try {
+    await repo.updateWechatOpenid(salesperson.id, openid);
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw new ConflictError('该微信已绑定其他销售账号');
+    }
+    throw err;
+  }
+  scheduleAuditEvent(c, {
+    domain: 'sales-profile',
+    action: 'sales.profile.bind_wechat',
+    result: 'success',
+    severity: 'high',
+    targetType: 'salesperson',
+    targetId: salesperson.id,
+    target_label: salesperson.name,
+    summary: `${salesperson.name} bound WeChat`,
+    ...buildSalesAuditActor(c, salesperson),
+  });
+
+  return c.json({ success: true, message: '绑定成功' });
+});
 
 /**
  * GET /stats - 获取个人业绩统计（增量补返 pendingOrders 对齐 Web/小程序待审核角标真源）
@@ -457,15 +452,10 @@ app.get('/stats', withCache(20), async (c) => {
   const todayStart = getChinaDayStart();
   const monthStart = todayStart - 29 * 24 * 60 * 60 * 1000;
 
-  const [stats, pendingRow] = await Promise.all([
+  const [stats, pulse] = await Promise.all([
     statsRepo.getSalesFullStats(salesperson.id, monthStart),
-    env?.DB && typeof env.DB.prepare === 'function'
-      ? env.DB.prepare(
-          "SELECT COUNT(*) AS count FROM orders WHERE archived_at IS NULL AND salesperson_id = ? AND status = 'pending'"
-        )
-          .bind(salesperson.id)
-          .first()
-          .catch(() => null)
+    typeof statsRepo.getSalesOrderPulse === 'function'
+      ? statsRepo.getSalesOrderPulse(salesperson.id).catch(() => null)
       : Promise.resolve(null),
   ]);
 
@@ -480,9 +470,26 @@ app.get('/stats', withCache(20), async (c) => {
     monthlyTrend.push({ date: dateStr, count: trendMap.get(dateStr) || 0 });
   }
 
+  const fallbackPendingRow =
+    !pulse && env?.DB && typeof env.DB.prepare === 'function'
+      ? await env.DB.prepare(
+          "SELECT COUNT(*) AS count FROM orders WHERE archived_at IS NULL AND salesperson_id = ? AND status = 'pending'"
+        )
+          .bind(salesperson.id)
+          .first()
+          .catch(() => null)
+      : null;
+
+  const statusBreakdown = pulse?.statusBreakdown || {
+    pending: fallbackPendingRow?.count ?? stats.pending ?? 0,
+    inProgress: 0,
+    arrived: 0,
+    completed: Number(stats.completed || 0),
+    rejected: 0,
+  };
   const pendingOrders =
-    pendingRow?.count !== undefined && pendingRow?.count !== null
-      ? Number(pendingRow.count) || 0
+    statusBreakdown.pending !== undefined && statusBreakdown.pending !== null
+      ? Number(statusBreakdown.pending) || 0
       : Number(stats.pending || 0);
 
   return c.json({
@@ -493,6 +500,14 @@ app.get('/stats', withCache(20), async (c) => {
       pendingOrders,
       monthOrders: stats.month,
       monthlyTrend,
+      statusBreakdown: {
+        pending: Number(statusBreakdown.pending || 0),
+        inProgress: Number(statusBreakdown.inProgress || 0),
+        arrived: Number(statusBreakdown.arrived || 0),
+        completed: Number(statusBreakdown.completed || 0),
+        rejected: Number(statusBreakdown.rejected || 0),
+      },
+      latestActionableOrder: pulse?.latestActionableOrder || null,
     },
   });
 });

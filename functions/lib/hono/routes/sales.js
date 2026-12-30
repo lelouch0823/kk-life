@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import { salesAuthMiddleware, salesOriginGuardMiddleware } from '../middleware/sales-auth.js';
+import { aiRateLimitMiddleware } from '../middleware/ai-rate-limit.js';
 
 import authRoutes from './sales/auth.js';
+import aiRoutes from './sales/ai.js';
 import ordersRoutes from './sales/orders.js';
 import filesRoutes from './sales/files.js';
 import notificationsRoutes from './sales/notifications.js';
@@ -45,6 +47,12 @@ const protectedFavorites = new Hono();
 protectedFavorites.use('*', salesOriginGuardMiddleware, salesAuthMiddleware);
 protectedFavorites.route('/', favoritesRoutes);
 app.route('/favorites', protectedFavorites);
+
+// 销售端专属只读 AI：严格 Origin 守卫 → 销售态双令牌鉴权 → AI 配额限流
+const protectedAi = new Hono();
+protectedAi.use('*', salesOriginGuardMiddleware, salesAuthMiddleware, aiRateLimitMiddleware);
+protectedAi.route('/', aiRoutes);
+app.route('/ai', protectedAi);
 
 // 精确路径守卫：对 filesRoutes 与 profileRoutes 挂载有状态鉴权与 CSRF 守卫，
 // 同时避免拦截 /auth/login、/auth/refresh、/auth/logout、/login、/wechat-login

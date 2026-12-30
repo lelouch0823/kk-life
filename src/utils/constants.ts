@@ -7,7 +7,16 @@
 export const APP_NAME: string = 'B1OCK Index';
 
 // 图片文件扩展名
-export const IMAGE_EXTENSIONS: string[] = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'ico'];
+export const IMAGE_EXTENSIONS: string[] = [
+  'jpg',
+  'jpeg',
+  'png',
+  'gif',
+  'webp',
+  'svg',
+  'bmp',
+  'ico',
+];
 
 // 可压缩文件扩展名
 export const COMPRESSIBLE_EXTENSIONS: string[] = ['js', 'css', 'html', 'json', 'xml', 'svg'];
@@ -121,6 +130,8 @@ export const API = {
   SALES_ORDER_READ: (id: string | number) => `/api/sales/orders/${id}/read`,
   SALES_UPLOAD: '/api/sales/upload',
   SALES_STATS: '/api/sales/stats',
+  SALES_AI_STREAM: '/api/sales/ai/stream',
+  SALES_AI_CHAT: '/api/sales/ai/chat',
   SALES_SPACES: '/api/sales/spaces',
   SALES_SPACE_DETAIL: (id: string | number) => `/api/sales/spaces/${id}`,
   SALES_PRODUCTS: '/api/sales/products',
@@ -138,13 +149,19 @@ export const API = {
   MANAGE_ORDER_BY_ID: (id: string | number) => `/api/manage/orders/${id}`,
   MANAGE_ORDER_UPDATE: (id: string | number) => `/api/manage/orders/${id}`,
   MANAGE_ORDER_STATUS: (id: string | number) => `/api/manage/orders/${id}/status`,
-  MANAGE_ORDER_DELIVERY_CONFIRM: (id: string | number) => `/api/manage/orders/${id}/delivery-confirmation`,
+  MANAGE_ORDER_DELIVERY_CONFIRM: (id: string | number) =>
+    `/api/manage/orders/${id}/delivery-confirmation`,
   MANAGE_ORDER_COMMENT: (id: string | number) => `/api/manage/orders/${id}/comment`,
-  MANAGE_ORDER_LINE_RESERVE: (id: string | number, lineId: string | number) => `/api/manage/orders/${id}/lines/${lineId}/reserve`,
-  MANAGE_ORDER_LINE_RELEASE: (id: string | number, lineId: string | number) => `/api/manage/orders/${id}/lines/${lineId}/release`,
-  MANAGE_ORDER_LINE_SHIP: (id: string | number, lineId: string | number) => `/api/manage/orders/${id}/lines/${lineId}/ship`,
-  MANAGE_ORDER_LINE_UNSHIP: (id: string | number, lineId: string | number) => `/api/manage/orders/${id}/lines/${lineId}/unship`,
-  MANAGE_ORDER_LINE_RETURN: (id: string | number, lineId: string | number) => `/api/manage/orders/${id}/lines/${lineId}/return`,
+  MANAGE_ORDER_LINE_RESERVE: (id: string | number, lineId: string | number) =>
+    `/api/manage/orders/${id}/lines/${lineId}/reserve`,
+  MANAGE_ORDER_LINE_RELEASE: (id: string | number, lineId: string | number) =>
+    `/api/manage/orders/${id}/lines/${lineId}/release`,
+  MANAGE_ORDER_LINE_SHIP: (id: string | number, lineId: string | number) =>
+    `/api/manage/orders/${id}/lines/${lineId}/ship`,
+  MANAGE_ORDER_LINE_UNSHIP: (id: string | number, lineId: string | number) =>
+    `/api/manage/orders/${id}/lines/${lineId}/unship`,
+  MANAGE_ORDER_LINE_RETURN: (id: string | number, lineId: string | number) =>
+    `/api/manage/orders/${id}/lines/${lineId}/return`,
   MANAGE_ORDER_EXPORT: `${API_PREFIX}/orders/export`,
   MANAGE_DASHBOARD_STATS: '/api/manage/orders/stats',
   MANAGE_DASHBOARD_OVERVIEW: '/api/manage/dashboard/overview',
@@ -153,7 +170,8 @@ export const API = {
   // 订单付款记录 API
   MANAGE_ORDER_PAYMENTS: (id: string | number) => `/api/manage/orders/${id}/payments`,
   MANAGE_ORDER_REFUNDS: (id: string | number) => `/api/manage/orders/${id}/refunds`,
-  MANAGE_ORDER_PAYMENT_DELETE: (id: string | number, paymentId: string) => `/api/manage/orders/${id}/payments/${paymentId}`,
+  MANAGE_ORDER_PAYMENT_DELETE: (id: string | number, paymentId: string) =>
+    `/api/manage/orders/${id}/payments/${paymentId}`,
 
   // 应收账款 API
   MANAGE_RECEIVABLES: '/api/manage/receivables',
@@ -163,10 +181,13 @@ export const API = {
   MANAGE_CUSTOMER_ORDERS: (id: string | number) => `/api/manage/customers/${id}/orders`,
   MANAGE_CUSTOMER_STATS: (id: string | number) => `/api/manage/customers/${id}/stats`,
   MANAGE_CUSTOMER_TAGS: (id: string | number) => `/api/manage/customers/${id}/tags`,
-  MANAGE_CUSTOMER_TAG: (id: string | number, tagName: string) => `/api/manage/customers/${id}/tags/${encodeURIComponent(tagName)}`,
+  MANAGE_CUSTOMER_TAG: (id: string | number, tagName: string) =>
+    `/api/manage/customers/${id}/tags/${encodeURIComponent(tagName)}`,
   MANAGE_CUSTOMER_ALL_TAGS: '/api/manage/customers/tags',
-  MANAGE_CUSTOMER_COMMUNICATIONS: (id: string | number) => `/api/manage/customers/${id}/communications`,
-  MANAGE_CUSTOMER_COMMUNICATION: (id: string | number, commId: string) => `/api/manage/customers/${id}/communications/${commId}`,
+  MANAGE_CUSTOMER_COMMUNICATIONS: (id: string | number) =>
+    `/api/manage/customers/${id}/communications`,
+  MANAGE_CUSTOMER_COMMUNICATION: (id: string | number, commId: string) =>
+    `/api/manage/customers/${id}/communications/${commId}`,
   MANAGE_CUSTOMER_BATCH_TAGS: '/api/manage/customers/batch/tags',
   MANAGE_CUSTOMER_BATCH_EXPORT: '/api/manage/customers/batch/export',
   MANAGE_CUSTOMER_EXPORT: '/api/manage/customers/export',
@@ -190,13 +211,19 @@ export const API = {
   // 采购单管理
   MANAGE_PURCHASE_ORDERS: `${API_PREFIX}/purchase-orders`,
   MANAGE_PURCHASE_ORDER_BY_ID: (id: string | number) => `${API_PREFIX}/purchase-orders/${id}`,
-  MANAGE_PURCHASE_ORDER_STATUS: (id: string | number) => `${API_PREFIX}/purchase-orders/${id}/status`,
+  MANAGE_PURCHASE_ORDER_STATUS: (id: string | number) =>
+    `${API_PREFIX}/purchase-orders/${id}/status`,
   MANAGE_PURCHASE_ORDER_ITEMS: (id: string | number) => `${API_PREFIX}/purchase-orders/${id}/items`,
-  MANAGE_PURCHASE_ORDER_ITEM: (id: string | number, itemId: string | number) => `${API_PREFIX}/purchase-orders/${id}/items/${itemId}`,
-  MANAGE_PURCHASE_ORDER_RECEIPTS: (id: string | number) => `${API_PREFIX}/purchase-orders/${id}/receipts`,
-  MANAGE_PURCHASE_ORDER_RECEIPT_REVERSAL: (id: string | number, receiptId: string | number) => `${API_PREFIX}/purchase-orders/${id}/receipts/${receiptId}/reversal`,
-  MANAGE_PURCHASE_ORDER_SHORTAGE_CLOSURES: (id: string | number) => `${API_PREFIX}/purchase-orders/${id}/shortage-closures`,
-  MANAGE_PURCHASE_ORDER_ALLOCATE: (id: string | number) => `${API_PREFIX}/purchase-orders/${id}/allocate`,
+  MANAGE_PURCHASE_ORDER_ITEM: (id: string | number, itemId: string | number) =>
+    `${API_PREFIX}/purchase-orders/${id}/items/${itemId}`,
+  MANAGE_PURCHASE_ORDER_RECEIPTS: (id: string | number) =>
+    `${API_PREFIX}/purchase-orders/${id}/receipts`,
+  MANAGE_PURCHASE_ORDER_RECEIPT_REVERSAL: (id: string | number, receiptId: string | number) =>
+    `${API_PREFIX}/purchase-orders/${id}/receipts/${receiptId}/reversal`,
+  MANAGE_PURCHASE_ORDER_SHORTAGE_CLOSURES: (id: string | number) =>
+    `${API_PREFIX}/purchase-orders/${id}/shortage-closures`,
+  MANAGE_PURCHASE_ORDER_ALLOCATE: (id: string | number) =>
+    `${API_PREFIX}/purchase-orders/${id}/allocate`,
   MANAGE_PURCHASE_ORDER_FROM_ORDERS: `${API_PREFIX}/purchase-orders/from-orders`,
   MANAGE_PURCHASE_ORDER_SUGGESTIONS: `${API_PREFIX}/purchase-orders/suggestions`,
   MANAGE_PURCHASE_ORDER_STATS: `${API_PREFIX}/purchase-orders/stats`,

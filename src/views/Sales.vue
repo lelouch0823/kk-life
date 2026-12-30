@@ -145,6 +145,22 @@
               </AppButton>
 
               <AppButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                shape="pill"
+                data-testid="sales-ai-trigger-shell"
+                :aria-label="t('sales.ai.trigger')"
+                :title="t('sales.ai.trigger')"
+                class="sales-spring-press relative h-9 w-10 text-(--text-main)"
+                @click="openSalesAI"
+              >
+                <template #icon-left>
+                  <AppIcon name="sparkles" class="size-5" />
+                </template>
+              </AppButton>
+
+              <AppButton
                 v-if="isSpacesRoot"
                 variant="primary"
                 size="sm"
@@ -231,6 +247,8 @@
         <!-- 全局预订袋抽屉 -->
         <SalesPreorderBagDrawer />
 
+        <SalesAIChatDrawer v-if="aiDrawerLoaded" v-model:open="aiDrawerOpen" />
+
         <!-- 全局抛物线飞入预订袋动画叠加层 -->
         <SalesFlyToBagOverlay />
 
@@ -251,6 +269,7 @@ import {
   computed,
   provide,
   watch,
+  defineAsyncComponent,
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
@@ -259,6 +278,14 @@ import { useTheme } from '@/composables/useTheme';
 import { useModalStack } from '@/composables/useModalStack';
 import { usePushNotification } from '@/composables/usePushNotification';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
+import {
+  useSalesOrderPulse,
+  resetSalesOrderPulseState,
+} from '@/composables/sales/useSalesOrderPulse';
+
+const SalesAIChatDrawer = defineAsyncComponent(
+  () => import('@/components/sales/SalesAIChatDrawer.vue')
+);
 import { useSalesOrderStateMachine } from '@/composables/sales/useSalesOrderStateMachine';
 import { useNotifications } from '@/composables/useNotifications';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
@@ -326,20 +353,11 @@ const {
   setSalespersonScope: setBagScope,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
-const {
-  bagCatching,
-  bagCatchPulse,
-  resolveDisplayBagQty,
-  flushFlights,
-} = useSalesFlyToBag();
+const { bagCatching, bagCatchPulse, resolveDisplayBagQty, flushFlights } = useSalesFlyToBag();
 const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
-const {
-  totalCount: favoriteTotalCount,
-  setSalespersonScope: setFavoritesScope,
-} = useSalesFavorites();
-const {
-  setSalespersonScope: setCatalogCacheScope,
-} = useSalesCatalogCache();
+const { totalCount: favoriteTotalCount, setSalespersonScope: setFavoritesScope } =
+  useSalesFavorites();
+const { setSalespersonScope: setCatalogCacheScope } = useSalesCatalogCache();
 
 // 销售端自有订单列表状态（完全与管理端 useOrders 解耦）
 const orders = ref([]);
@@ -446,11 +464,7 @@ const syncMetaThemeColor = () => {
 };
 
 watch(shellBottomSpace, syncDocumentEditorialAttributes, { immediate: true });
-watch(
-  () => isDark?.value,
-  syncMetaThemeColor,
-  { immediate: true }
-);
+watch(() => isDark?.value, syncMetaThemeColor, { immediate: true });
 
 const pageTitle = computed(() => {
   if (isCatalogPage.value) return t('sales.nav.catalog', '选品');
@@ -516,19 +530,25 @@ const bottomNavItems = computed(() => [
   },
 ]);
 
+const aiDrawerOpen = ref(false);
+const aiDrawerLoaded = ref(false);
+const openSalesAI = () => {
+  aiDrawerLoaded.value = true;
+  aiDrawerOpen.value = true;
+};
+
 let pendingBadgeRequestId = 0;
 let ordersRequestSeq = 0;
+
+const { pulseData: orderPulseData, refresh: refreshOrderPulse } = useSalesOrderPulse();
 
 const refreshPendingBadgeFromStats = async () => {
   const reqId = ++pendingBadgeRequestId;
   try {
-    const res = await salesApi.stats();
+    const res = await refreshOrderPulse({ force: true });
     if (reqId !== pendingBadgeRequestId) return;
-    if (res?.ok && res.data && typeof res.data === 'object') {
-      const pending = Number(res.data.pendingOrders ?? res.data.pending);
-      if (Number.isFinite(pending) && pending >= 0) {
-        baselinePendingCount.value = pending;
-      }
+    if (res?.ok && orderPulseData.value) {
+      baselinePendingCount.value = Number(orderPulseData.value.pendingOrders || 0);
     }
   } catch {
     // 辅助徽标静默降级
@@ -588,10 +608,7 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
         ordersPagination.page = Number(res.pagination.page || page);
         ordersPagination.limit = Number(res.pagination.limit || SALES_ORDER_PAGE_SIZE);
         ordersPagination.total = Number(res.pagination.total || orders.value.length);
-        ordersPagination.totalPages = Math.max(
-          1,
-          Number(res.pagination.totalPages || 1)
-        );
+        ordersPagination.totalPages = Math.max(1, Number(res.pagination.totalPages || 1));
         ordersListTruncated.value = Boolean(res.pagination.truncated);
       } else {
         ordersPagination.page = Number(page || 1);
@@ -626,10 +643,7 @@ const salesOrderStateMachine = useSalesOrderStateMachine({
   },
   loadDetail: async ({ id } = {}, ctx = {}) => {
     if (!id) return { ok: false, data: null, error: t('common.loadFailed') };
-    const res = await salesApi.detail(
-      String(id),
-      ctx?.signal ? { signal: ctx.signal } : undefined
-    );
+    const res = await salesApi.detail(String(id), ctx?.signal ? { signal: ctx.signal } : undefined);
     if (res.aborted) {
       return { ok: false, data: null, error: null, aborted: true };
     }
@@ -685,9 +699,7 @@ const salesStores = computed(() => {
 const activeSalesStore = computed(() => {
   if (!activeSalesStoreId.value) return salesStores.value[0] || null;
   return (
-    salesStores.value.find((s) => s.id === activeSalesStoreId.value) ||
-    salesStores.value[0] ||
-    null
+    salesStores.value.find((s) => s.id === activeSalesStoreId.value) || salesStores.value[0] || null
   );
 });
 
@@ -722,6 +734,18 @@ watch(
   { immediate: true }
 );
 
+// 跨账号直接切换（含切换后登出）时立即重置订单脉冲缓存；flush: 'sync' 保证先于任何预热请求执行。
+// 首次 null -> id 不触发，避免误杀 checkAuth 紧随其后的首屏预热请求。
+watch(
+  () => salesperson.value?.id || null,
+  (nextId, prevId) => {
+    if (prevId && prevId !== nextId) {
+      resetSalesOrderPulseState();
+    }
+  },
+  { flush: 'sync' }
+);
+
 // Notifications Logic（全面接入 Wave 1A useModalStack popover 分层）
 const showNotifications = ref(false);
 const notificationRef = ref(null);
@@ -729,9 +753,7 @@ const notificationLayerId = generateModalId();
 let notificationLayerHandle = null;
 let lastNotificationTrigger = null;
 
-const notificationPopoverZIndex = computed(
-  () => notificationLayerHandle?.zIndex?.value ?? 200
-);
+const notificationPopoverZIndex = computed(() => notificationLayerHandle?.zIndex?.value ?? 200);
 
 const restoreNotificationFocus = () => {
   const trigger = lastNotificationTrigger;
@@ -843,6 +865,7 @@ const resetToLoggedOutState = () => {
   setBagScope(null);
   setFavoritesScope(null);
   setCatalogCacheScope(null);
+  resetSalesOrderPulseState();
   salesOrderStateMachine.resetCreateIdempotencyKey?.();
   showNotifications.value = false;
   isAuthenticated.value = false;

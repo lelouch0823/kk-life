@@ -132,10 +132,11 @@ export function resolveGlobalReportSubdomains(access) {
     Boolean(access?.canManageOrders) && scopes.ordersManage?.mode === 'global';
   const hasGlobalSpacesRead =
     Boolean(access?.canReadSpaces) && scopes.spacesRead?.mode === 'global';
-  const hasGlobalFilesRead =
-    Boolean(access?.canReadFiles) && scopes.filesRead?.mode === 'global';
-  const hasGlobalUsersRead =
-    Boolean(access?.canReadUsers) && scopes.usersRead?.mode === 'global';
+  const hasGlobalFilesRead = Boolean(access?.canReadFiles) && scopes.filesRead?.mode === 'global';
+  const hasGlobalUsersRead = Boolean(access?.canReadUsers) && scopes.usersRead?.mode === 'global';
+
+  const hasGlobalProductsManage =
+    Boolean(access?.canManageProducts) && scopes.productsManage?.mode === 'global';
 
   return {
     includeOrderStats: hasGlobalOrdersRead,
@@ -144,13 +145,20 @@ export function resolveGlobalReportSubdomains(access) {
     includeSpaceStats: hasGlobalSpacesRead,
     includeSalespersonStats: hasGlobalUsersRead,
     includeFileStats: hasGlobalFilesRead,
+    includeInventoryStats: hasGlobalProductsManage,
+    includeGoodsOverview: hasGlobalProductsManage,
+    includePurchaseStats: hasGlobalProductsManage,
+    includeReceivablesStats: hasGlobalOrdersManage,
   };
 }
 
 /**
  * 按动作级子域权限与成本可见性裁剪全局仪表盘概览载荷（供 `routes/manage/dashboard.js` 调用）。
  */
-export function projectDashboardOverviewPayload(payload, { canViewCost = false, access = null } = {}) {
+export function projectDashboardOverviewPayload(
+  payload,
+  { canViewCost = false, access = null } = {}
+) {
   if (!payload || typeof payload !== 'object') return payload;
   const clone = { ...payload };
   if (!clone.data || typeof clone.data !== 'object') {
@@ -164,8 +172,7 @@ export function projectDashboardOverviewPayload(payload, { canViewCost = false, 
     Boolean(access?.canManageProducts) && scopes.productsManage?.mode === 'global';
   const canGlobalOrdersManage =
     Boolean(access?.canManageOrders) && scopes.ordersManage?.mode === 'global';
-  const canGlobalFilesRead =
-    Boolean(access?.canReadFiles) && scopes.filesRead?.mode === 'global';
+  const canGlobalFilesRead = Boolean(access?.canReadFiles) && scopes.filesRead?.mode === 'global';
   const canGlobalSpacesRead =
     Boolean(access?.canReadSpaces) && scopes.spacesRead?.mode === 'global';
 

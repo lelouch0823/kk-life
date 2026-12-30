@@ -7,6 +7,7 @@ import { customerCommunicationActionAdapter } from './adapters/customer-communic
 import { orderTransitionActionAdapter } from './adapters/order-transition.js';
 import { purchaseOrderTransitionActionAdapter } from './adapters/purchase-order-transition.js';
 import { storeTransferActionAdapter } from './adapters/store-transfer.js';
+import { storeTransferTransitionActionAdapter } from './adapters/store-transfer-transition.js';
 
 const adapters = [
   customerActionAdapter,
@@ -18,6 +19,7 @@ const adapters = [
   orderTransitionActionAdapter,
   purchaseOrderTransitionActionAdapter,
   storeTransferActionAdapter,
+  storeTransferTransitionActionAdapter,
 ];
 
 const adaptersByEntity = new Map(adapters.map((adapter) => [adapter.entityType, adapter]));

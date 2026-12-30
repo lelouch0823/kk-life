@@ -125,6 +125,7 @@ const ENTITY_LABELS = computed(() => ({
   order_transition: t('ai.actionPreview.entity.orderTransition', '订单状态流转'),
   purchase_order_transition: t('ai.actionPreview.entity.purchaseOrderTransition', '采购单状态流转'),
   store_transfer: t('ai.actionPreview.entity.storeTransfer', '门店调拨单'),
+  store_transfer_transition: t('ai.actionPreview.entity.storeTransferTransition', '门店调拨流转'),
 }));
 const entityLabel = computed(
   () => ENTITY_LABELS.value[entityType.value] || t('ai.actionPreview.entity.record', '记录')
@@ -207,6 +208,33 @@ const sections = computed(() => {
         ],
         [t('ai.actionPreview.quantity', '数量'), summary.value.quantity],
         [t('ai.actionPreview.remark', '备注'), summary.value.note],
+      ]),
+    ].filter(Boolean);
+  }
+
+  if (entityType.value === 'store_transfer_transition') {
+    return [
+      buildGridSection(t('ai.actionPreview.coreInfo', '核心信息'), [
+        [t('ai.actionPreview.transferNo', '调拨单号'), summary.value.transferNo],
+        [
+          t('ai.actionPreview.transferRoute', '调出仓 → 调入仓'),
+          summary.value.routeLabel ||
+            `${summary.value.fromStoreName || '-'} → ${summary.value.toStoreName || '-'}`,
+        ],
+        [
+          t('ai.actionPreview.variantSkuLabel', '变体/SKU'),
+          summary.value.variantLabel || summary.value.variantSku,
+        ],
+        [t('ai.actionPreview.quantity', '数量'), summary.value.quantity],
+      ]),
+      buildGridSection(t('ai.actionPreview.transferChange', '流转与库存影响'), [
+        [
+          t('ai.actionPreview.transferActionLabel', '执行操作'),
+          summary.value.actionLabel || summary.value.action,
+        ],
+        [t('ai.actionPreview.statusFlowLabel', '状态流转'), summary.value.statusFlow],
+        [t('ai.actionPreview.inventoryImpact', '库存影响说明'), summary.value.inventoryImpact],
+        [t('ai.actionPreview.cancelReasonLabel', '取消原因'), summary.value.cancelReason],
       ]),
     ].filter(Boolean);
   }

@@ -1,8 +1,5 @@
 <template>
-  <div
-    class="space-y-4"
-    :data-sales-keepalive-restored="keepAliveRestored ? 'true' : undefined"
-  >
+  <div class="space-y-4" :data-sales-keepalive-restored="keepAliveRestored ? 'true' : undefined">
     <!-- Sticky Editorial Masthead + Search/Filter Bar (始终吸顶，滚屏后呈暖白磨砂玻璃与细加载条) -->
     <SalesStickyHeader :stuck="isScrolled" :loading="isRefetching">
       <div class="flex min-w-0 items-baseline gap-2">
@@ -11,21 +8,17 @@
           data-sales-list-heading="true"
           class="sales-editorial-serif inline-flex shrink-0 items-baseline gap-1.5 whitespace-nowrap text-[20px] leading-none font-normal tracking-[-0.02em] text-(--text-main) focus:outline-none min-[380px]:text-[22px] sm:text-2xl"
         >
-          <BrandLogo
-            variant="wordmark"
-            size="auto"
-            class="h-[0.72em] translate-y-[0.02em]"
-          /><span class="sr-only">B1OCK </span><span class="italic">Index</span>
+          <BrandLogo variant="wordmark" size="auto" class="h-[0.72em] translate-y-[0.02em]" /><span
+            class="sr-only"
+            >B1OCK </span
+          ><span class="italic">Index</span>
         </h1>
         <span
           v-if="headerStoreLabel"
           aria-hidden="true"
           class="hidden h-3.5 w-px shrink-0 self-center bg-(--border-hover) md:inline-block"
         />
-        <span
-          v-if="headerStoreLabel"
-          class="hidden truncate text-xs text-(--text-muted) md:inline"
-        >
+        <span v-if="headerStoreLabel" class="hidden truncate text-xs text-(--text-muted) md:inline">
           {{ headerStoreLabel }}
         </span>
       </div>
@@ -81,10 +74,23 @@
             </template>
           </AppButton>
 
-          <span
-            aria-hidden="true"
-            class="mx-0.5 h-4 w-px shrink-0 bg-(--border-color)"
-          />
+          <AppButton
+            variant="ghost"
+            size="sm"
+            icon-only
+            shape="pill"
+            data-testid="sales-ai-trigger-catalog"
+            :aria-label="t('sales.ai.trigger')"
+            :title="t('sales.ai.trigger')"
+            class="sales-spring-press relative h-9 w-10 text-(--text-main) hover:bg-(--bg-hover) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+            @click="openSalesAI"
+          >
+            <template #icon-left>
+              <AppIcon name="sparkles" class="size-[19px]" />
+            </template>
+          </AppButton>
+
+          <span aria-hidden="true" class="mx-0.5 h-4 w-px shrink-0 bg-(--border-color)" />
 
           <router-link
             to="/sales/stats"
@@ -129,10 +135,7 @@
             </AppButton>
 
             <template v-if="visualSearchEnabled">
-              <span
-                aria-hidden="true"
-                class="h-4 w-px shrink-0 bg-(--border-color)"
-              />
+              <span aria-hidden="true" class="h-4 w-px shrink-0 bg-(--border-color)" />
               <AppButton
                 type="button"
                 variant="ghost"
@@ -174,8 +177,11 @@
       </template>
     </SalesStickyHeader>
 
+    <!-- 我的订单概况（非吸顶，随页面自然滚动；位于搜索栏与分类筛选条之间） -->
+    <SalesOrderPulseCard @browse="handlePulseBrowse" />
+
     <!-- Horizontal Quick-Filter Strip (含动态边缘渐隐 + 6 大在售一级大类胶囊 + 二级细类原地展开) -->
-    <div class="space-y-1.5">
+    <div ref="quickFilterStripRef" class="space-y-1.5">
       <div
         v-scroll-fade-x
         class="sales-editorial-scrollbar-none sales-scroll-fade-x sales-tab-scroll -mx-3 flex items-center gap-2 overflow-x-auto py-1.5 pr-6 pl-3 min-[360px]:-mx-4 min-[360px]:pl-4 sm:mx-0 sm:pr-4 sm:pl-0"
@@ -273,7 +279,9 @@
             >
               {{ t('sales.catalog.curatedEyebrow', 'CURATED CATALOG') }}
             </p>
-            <h2 class="sales-editorial-serif mt-1 text-lg leading-snug font-medium text-(--text-main) min-[380px]:text-xl">
+            <h2
+              class="sales-editorial-serif mt-1 text-lg leading-snug font-medium text-(--text-main) min-[380px]:text-xl"
+            >
               {{ t('sales.catalog.curatedTitle', '当季在售精选图鉴') }}
             </h2>
             <div
@@ -295,7 +303,13 @@
               variant="link"
               size="sm"
               class="min-h-11 text-xs font-medium text-(--text-main)"
-              @click="navigateSalesWithMotion(router, { name: 'SalesSearch', query: { browse: '1' } }, 'forward')"
+              @click="
+                navigateSalesWithMotion(
+                  router,
+                  { name: 'SalesSearch', query: { browse: '1' } },
+                  'forward'
+                )
+              "
             >
               <span>{{ t('sales.catalog.browseAll', '浏览全部在售') }}</span>
               <template #icon-right>
@@ -331,10 +345,7 @@
               @error="bannerImageFailed = true"
             />
           </template>
-          <div
-            v-else
-            class="flex size-full items-center justify-center text-(--text-muted)"
-          >
+          <div v-else class="flex size-full items-center justify-center text-(--text-muted)">
             <AppIcon name="sparkles" class="size-7 opacity-40" />
           </div>
         </div>
@@ -401,7 +412,9 @@
           <div class="sales-skeleton-shimmer h-4 w-full rounded" />
           <div class="sales-skeleton-shimmer h-3 w-20 rounded" />
         </div>
-        <div class="flex items-center justify-between border-t border-(--border-subtle) px-2.5 py-2 sm:px-3">
+        <div
+          class="flex items-center justify-between border-t border-(--border-subtle) px-2.5 py-2 sm:px-3"
+        >
           <div class="sales-skeleton-shimmer h-5 w-14 rounded" />
           <div class="sales-skeleton-shimmer h-8 w-16 rounded-full" />
         </div>
@@ -468,7 +481,9 @@
             <div class="sales-skeleton-shimmer h-4 w-full rounded" />
             <div class="sales-skeleton-shimmer h-3 w-20 rounded" />
           </div>
-          <div class="flex items-center justify-between border-t border-(--border-subtle) px-2.5 py-2 sm:px-3">
+          <div
+            class="flex items-center justify-between border-t border-(--border-subtle) px-2.5 py-2 sm:px-3"
+          >
             <div class="sales-skeleton-shimmer h-5 w-14 rounded" />
             <div class="sales-skeleton-shimmer h-8 w-16 rounded-full" />
           </div>
@@ -500,6 +515,7 @@
       :preview-facets="previewDrawerFacetsFn"
       @apply="handleApplyFilters"
     />
+    <SalesAIChatDrawer v-if="aiDrawerLoaded" v-model:open="aiDrawerOpen" />
   </div>
 </template>
 
@@ -515,6 +531,7 @@ import {
   onDeactivated,
   onMounted,
   watch,
+  defineAsyncComponent,
 } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
@@ -546,6 +563,12 @@ import SalesFilterChip from '@/design-system/composed/sales/SalesFilterChip.vue'
 import SalesProductCard from '@/design-system/composed/sales/SalesProductCard.vue';
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 import SalesFilterDrawer from '@/components/sales/SalesFilterDrawer.vue';
+import SalesOrderPulseCard from '@/components/sales/SalesOrderPulseCard.vue';
+
+// AI 助手抽屉按需懒加载：仅在用户首次点击顶栏 AI 按钮后才下载与挂载
+const SalesAIChatDrawer = defineAsyncComponent(
+  () => import('@/components/sales/SalesAIChatDrawer.vue')
+);
 
 defineOptions({ name: 'SalesCatalogView' });
 
@@ -563,16 +586,9 @@ const {
   getItemQty: getBagItemQty,
   openDrawer: openPreorderBag,
 } = useSalesPreorderBag();
-const {
-  bagCatching,
-  bagCatchPulse,
-  resolveDisplayBagQty,
-} = useSalesFlyToBag();
+const { bagCatching, bagCatchPulse, resolveDisplayBagQty } = useSalesFlyToBag();
 const displayBagTotalQty = computed(() => resolveDisplayBagQty(bagTotalQty.value));
-const {
-  isFavorited,
-  isProductPending,
-} = useSalesFavorites();
+const { isFavorited, isProductPending } = useSalesFavorites();
 const { quickAddProductToBag, handleToggleProductFavorite } = useSalesProductActions();
 
 const handleToggleFavorite = (product) =>
@@ -622,6 +638,19 @@ const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 12 });
 const isRefetching = computed(() => loading.value && products.value.length > 0);
 
 const filterDrawerOpen = ref(false);
+const aiDrawerOpen = ref(false);
+const aiDrawerLoaded = ref(false);
+const openSalesAI = () => {
+  aiDrawerLoaded.value = true;
+  aiDrawerOpen.value = true;
+};
+const quickFilterStripRef = ref(null);
+const handlePulseBrowse = () => {
+  const target = quickFilterStripRef.value;
+  if (target && typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+};
 const bannerImgRef = ref(null);
 const bannerImageLoaded = ref(false);
 const bannerImageFailed = ref(false);
@@ -659,9 +688,7 @@ const advisorInitial = computed(() => {
   return name.slice(0, 1).toUpperCase();
 });
 
-const hasPriceFilter = computed(
-  () => filters.minPrice !== null || filters.maxPrice !== null
-);
+const hasPriceFilter = computed(() => filters.minPrice !== null || filters.maxPrice !== null);
 
 const activeFilterCount = computed(() => {
   let count = 0;
@@ -677,7 +704,8 @@ const activeFilterCount = computed(() => {
 const showCuratedBanner = computed(() => activeFilterCount.value === 0);
 
 const isAllQuickActive = computed(
-  () => filters.stockState === 'all' && filters.categories.length === 0 && activeFilterCount.value === 0
+  () =>
+    filters.stockState === 'all' && filters.categories.length === 0 && activeFilterCount.value === 0
 );
 
 const activeFilterTags = computed(() => {
@@ -704,9 +732,15 @@ const activeFilterTags = computed(() => {
       label: t('sales.filter.outOfStockPreorder', '无现货可预订'),
     });
   }
-  filters.categories.forEach((v) => tags.push({ id: `cat:${v}`, kind: 'categories', value: v, label: v }));
-  filters.brands.forEach((v) => tags.push({ id: `brand:${v}`, kind: 'brands', value: v, label: v }));
-  filters.series.forEach((v) => tags.push({ id: `series:${v}`, kind: 'series', value: v, label: v }));
+  filters.categories.forEach((v) =>
+    tags.push({ id: `cat:${v}`, kind: 'categories', value: v, label: v })
+  );
+  filters.brands.forEach((v) =>
+    tags.push({ id: `brand:${v}`, kind: 'brands', value: v, label: v })
+  );
+  filters.series.forEach((v) =>
+    tags.push({ id: `series:${v}`, kind: 'series', value: v, label: v })
+  );
   if (hasPriceFilter.value) {
     const label =
       filters.minPrice !== null && filters.maxPrice !== null
@@ -856,9 +890,7 @@ const quickCategoryChips = computed(() => {
       group,
     }));
   }
-  const flat = Array.isArray(filterOptions.value?.categories)
-    ? filterOptions.value.categories
-    : [];
+  const flat = Array.isArray(filterOptions.value?.categories) ? filterOptions.value.categories : [];
   return flat.map((cat) => ({
     key: cat,
     value: cat,

@@ -83,6 +83,32 @@ describe('M2 ActionPreviewCard 新受控动作渲染与交互', () => {
     expect(commWrapper.emitted('cancel')).toHaveLength(1);
   });
 
+  it('门店调拨流转预览展示单号、路线、状态流转、库存影响与取消原因', () => {
+    const wrapper = mount(ActionPreviewCard, {
+      props: {
+        action: {
+          entityType: 'store_transfer_transition',
+          title: '门店调拨流转确认预览',
+          summary: {
+            transferNo: 'TRF-20261230-0001',
+            routeLabel: '北京朝阳店 → 上海徐汇店',
+            variantLabel: '羊绒大衣 · SKU-C-01',
+            quantity: 5,
+            actionLabel: '确认发货（调出）',
+            statusFlow: '已审批 → 运输中',
+            inventoryImpact: '确认发货后扣减调出仓现货 5 件（现货不足将无法提交）',
+          },
+        },
+      },
+    });
+    expect(wrapper.text()).toContain('门店调拨流转');
+    expect(wrapper.text()).toContain('确认执行');
+    expect(wrapper.text()).toContain('TRF-20261230-0001');
+    expect(wrapper.text()).toContain('北京朝阳店 → 上海徐汇店');
+    expect(wrapper.text()).toContain('已审批 → 运输中');
+    expect(wrapper.text()).toContain('扣减调出仓现货 5 件');
+  });
+
   it('创建销售员预览中的敏感密码始终以脱敏文本呈现', () => {
     const wrapper = mount(ActionPreviewCard, {
       props: {

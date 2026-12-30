@@ -194,6 +194,79 @@ export class OrderStatsRepository {
   }
 
   /**
+   * 个人订单状态分布与最近可跟进订单（供 GET /api/sales/stats 扩展与销售端 AI 个人统计工具共用）
+   * 强制硬绑定 salesperson_id 且排除 archived_at，GROUP BY 单 SQL 一次聚合 + LIMIT 1 取快捷提醒。
+   */
+  async getSalesOrderPulse(salespersonId) {
+    const spId = String(salespersonId || '').trim();
+    if (!spId) {
+      return {
+        total: 0,
+        statusBreakdown: {
+          pending: 0,
+          inProgress: 0,
+          arrived: 0,
+          completed: 0,
+          rejected: 0,
+        },
+        statusCounts: {},
+        latestActionableOrder: null,
+      };
+    }
+
+    const [groupResult, actionableRow] = await Promise.all([
+      this.runQuery(
+        `SELECT status, COUNT(*) AS count
+         FROM orders
+         WHERE archived_at IS NULL AND salesperson_id = ?
+         GROUP BY status`,
+        [spId],
+        'order.stats.salesOrderPulse.group'
+      ),
+      this.runQueryFirst(
+        `SELECT id, order_no, status, summary_name, updated_at
+         FROM orders
+         WHERE archived_at IS NULL
+           AND salesperson_id = ?
+           AND status IN ('arrived', 'pending')
+         ORDER BY CASE WHEN status = 'arrived' THEN 0 ELSE 1 END ASC, updated_at DESC
+         LIMIT 1`,
+        [spId],
+        'order.stats.salesOrderPulse.latestActionable'
+      ).catch(() => null),
+    ]);
+
+    const statusCounts = {};
+    for (const row of groupResult?.results || []) {
+      const st = String(row?.status || '').trim();
+      if (st) statusCounts[st] = Number(row.count || 0) || 0;
+    }
+    const sumStatuses = (keys) => keys.reduce((acc, k) => acc + (statusCounts[k] || 0), 0);
+    const total = Object.values(statusCounts).reduce((acc, n) => acc + n, 0);
+
+    return {
+      total,
+      statusBreakdown: {
+        pending: statusCounts.pending || 0,
+        inProgress: sumStatuses(['confirmed', 'production', 'shipping']),
+        arrived: statusCounts.arrived || 0,
+        completed: sumStatuses(['fulfilled', 'delivered']),
+        rejected: statusCounts.rejected || 0,
+      },
+      statusCounts,
+      latestActionableOrder: actionableRow?.id
+        ? {
+            id: actionableRow.id,
+            orderNo: actionableRow.order_no || '',
+            status: actionableRow.status || '',
+            summaryName: actionableRow.summary_name || '',
+            updatedAt: actionableRow.updated_at || null,
+          }
+        : null,
+    };
+  }
+
+  /**
    * 获取管理端订单统计（含状态分布，使用 json_each(?) 消除 80 店截断）
    */
   async getAdminStats(todayStart, weekStart, monthStart, { storeIds = null } = {}) {
@@ -324,7 +397,10 @@ export class OrderStatsRepository {
     thirtyDaysAgo,
     recentPendingLimit = 8,
   }) {
-    const safePendingLimit = Math.min(Math.max(1, Math.trunc(Number(recentPendingLimit) || 8)), 100);
+    const safePendingLimit = Math.min(
+      Math.max(1, Math.trunc(Number(recentPendingLimit) || 8)),
+      100
+    );
     const bucketCutoff = Math.min(weekStart, thirtyDaysAgo);
 
     const result = await this.runQuery(
@@ -439,7 +515,8 @@ export class OrderStatsRepository {
     const statusDistribution = [...statusMap.entries()]
       .sort(
         ([sa, ca], [sb, cb]) =>
-          cb - ca || (String(sa ?? '') < String(sb ?? '') ? -1 : String(sa ?? '') > String(sb ?? '') ? 1 : 0)
+          cb - ca ||
+          (String(sa ?? '') < String(sb ?? '') ? -1 : String(sa ?? '') > String(sb ?? '') ? 1 : 0)
       )
       .map(([status, count]) => ({ status, count }));
 

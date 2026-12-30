@@ -209,17 +209,15 @@ database_name = "kk-life-db-test"
 database_id = "690592a1-a785-4c89-8acb-22a741ab3718"
 migrations_dir = "migrations"
 
-# 预览环境 KV 命名空间绑定
-# ⚠️ 运维隔离待办（ARCH-04）：当前 preview 的 AI_KV 暂指向同一测试 Namespace 以保持既有预览部署兼容；
-# 请在 Cloudflare Dashboard 新建独立的 `kk-life-preview-ai-kv` Namespace，并将下方 AI_KV id
-# 替换为该独立 Namespace ID（避免预览环境视觉检索/AI 限流写入挤占核心鉴权 KV 配额）。
+# 预览环境 KV 命名空间绑定（ARCH-04：KV 与 AI_KV 已物理隔离）
+# 独立的 AI_KV 命名空间 `kk-life-preview-ai-kv`，避免预览环境视觉检索/AI 限流写入挤占核心鉴权 KV 配额。
 [[env.preview.kv_namespaces]]
 binding = "KV"
 id = "a340bc51219c4e8cb7e9608d44928015"
 
 [[env.preview.kv_namespaces]]
 binding = "AI_KV"
-id = "a340bc51219c4e8cb7e9608d44928015" # TODO(ARCH-04): replace with dedicated preview AI_KV namespace ID
+id = "4ad67daeed334582aecdc407528d16ad"
 
 # 预览环境 R2 存储桶绑定
 [[env.preview.r2_buckets]]

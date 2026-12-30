@@ -178,9 +178,8 @@ function extractPurchaseOrderSlots(text = '') {
 
   const orderRefMatches = [
     ...(String(text).match(/\b(?:ord|ORD)-[A-Za-z0-9-]+\b/g) || []),
-    ...(String(text).match(
-      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
-    ) || []),
+    ...(String(text).match(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi) ||
+      []),
   ];
   const orderIds = Array.from(new Set(orderRefMatches.map((item) => item.trim()).filter(Boolean)));
   if (orderIds.length > 0) slots.order_ids = orderIds;
@@ -305,6 +304,28 @@ function extractProductSlots(text = '') {
   return slots;
 }
 
+function extractStoreTransferTransitionSlots(text = '') {
+  const slots = {};
+  const refMatch = String(text).match(
+    /\bTRF-[A-Za-z0-9-]+\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
+  );
+  if (refMatch?.[0]) slots.transferId = refMatch[0].trim();
+
+  if (/取消|撤销/.test(text)) {
+    slots.action = 'cancel';
+  } else if (/签收|收货/.test(text)) {
+    slots.action = 'receive';
+  } else if (/发货|调出/.test(text)) {
+    slots.action = 'dispatch';
+  } else if (/审批|批准|通过/.test(text)) {
+    slots.action = 'approve';
+  }
+
+  const cancelReason = firstMatch(text, [/原因\s*[:：]?\s*([^\n，,。]+)/]);
+  if (cancelReason && slots.action === 'cancel') slots.cancelReason = cancelReason;
+  return slots;
+}
+
 export function extractActionSlots(entityType, text = '') {
   const source = String(text || '').trim();
   if (!source) return {};
@@ -320,6 +341,8 @@ export function extractActionSlots(entityType, text = '') {
       return extractPurchaseOrderSlots(source);
     case 'product':
       return extractProductSlots(source);
+    case 'store_transfer_transition':
+      return extractStoreTransferTransitionSlots(source);
     default:
       return {};
   }

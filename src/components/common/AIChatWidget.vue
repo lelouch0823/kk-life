@@ -35,12 +35,13 @@
       >
         <AppCard
           padding="p-0"
-          class="flex h-full flex-col border-(--border-color) shadow-2xl backdrop-blur-xl"
+          body-class="flex min-h-0 flex-1 flex-col"
+          class="flex h-full min-h-0 flex-col border-(--border-color) shadow-2xl backdrop-blur-xl"
         >
           <!-- Header -->
           <div
             ref="dragHandleEl"
-            class="bg-primary flex items-center justify-between p-4 text-(--text-inverse) transition-colors"
+            class="bg-primary flex shrink-0 items-center justify-between p-4 text-(--text-inverse) transition-colors"
             :class="
               isMobile
                 ? 'pt-[calc(1rem+env(safe-area-inset-top,0px))] pr-[calc(1rem+env(safe-area-inset-right,0px))] pl-[calc(1rem+env(safe-area-inset-left,0px))]'
@@ -94,7 +95,7 @@
             aria-live="polite"
             aria-relevant="additions text"
             :aria-label="t('ai.assistant')"
-            class="flex-1 space-y-4 overflow-y-auto p-4"
+            class="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
             @scroll.passive="handleMessagesScroll"
           >
             <ChatMessage
@@ -123,7 +124,7 @@
           </div>
           <!-- Input Area -->
           <div
-            class="border-t border-(--border-color) bg-(--bg-card) px-4 pt-1 pb-4 transition-colors duration-200"
+            class="shrink-0 border-t border-(--border-color) bg-(--bg-card) px-4 pt-1 pb-4 transition-colors duration-200"
             :class="[
               isImageHovering ? 'border-primary/30 bg-primary/5' : '',
               isMobile
@@ -134,7 +135,7 @@
             @dragleave.prevent="isImageHovering = false"
             @drop.prevent="onDrop"
           >
-            <AISuggestions class="mb-2" :suggestions="suggestions" @select="handleSuggestion" />
+            <AISuggestions class="-mx-4 mb-2" :suggestions="suggestions" @select="handleSuggestion" />
 
             <!-- Image Attachment Preview -->
             <div v-if="attachedImage" class="relative mb-3 inline-block">
