@@ -7,10 +7,7 @@ import {
   ADMIN_AUTH_COOKIE,
   MSG,
 } from '../../../_shared/utils.js';
-import {
-  UNIFIED_ACCESS_COOKIE,
-  verifyAdminSessionState,
-} from '../../../api/utils/auth.js';
+import { UNIFIED_ACCESS_COOKIE, verifyAdminSessionState } from '../../../api/utils/auth.js';
 import { evaluateScopedPermission, evaluateUserPermission } from '../../authz/index.js';
 import { isLegacyJwtContext } from '../_shared/auth-context.js';
 import { resolveDataScope } from '../_shared/data-scope.js';
@@ -65,7 +62,10 @@ function isPublicRoute(path) {
 function readExplicitBearerToken(request) {
   const authHeader = request?.headers?.get?.('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) return null;
-  const raw = authHeader.slice(7).trim().replace(/^"(.+)"$/, '$1');
+  const raw = authHeader
+    .slice(7)
+    .trim()
+    .replace(/^"(.+)"$/, '$1');
   return raw || null;
 }
 
@@ -354,6 +354,64 @@ export function requirePermission(permission) {
       {
         success: false,
         error: `${MSG.AUTH.FORBIDDEN}: ${permission}`,
+      },
+      403
+    );
+  };
+}
+
+/**
+ * 任一权限放行中间件工厂（仍逐个通过 OPA checkPermission 校验，不做粗粒度角色硬编码）
+ * @param {string[]} permissions - 候选权限集合（满足任一即可）
+ */
+export function requireAnyPermission(permissions = []) {
+  const candidates = Array.isArray(permissions)
+    ? permissions.filter((item) => typeof item === 'string' && item.length > 0)
+    : [];
+
+  return async (c, next) => {
+    const user = c.get('user');
+    const method = c.req.method;
+    const shouldAudit = shouldAuditRequest(method, c.req.path);
+    const auditContext = getRequestAuditContext(c);
+    const scheduler = getAuditScheduler(c);
+    const domain = inferAuditDomainFromPath(c.req.path);
+    const targetId = inferAuditTargetFromPath(c.req.path);
+
+    if (!user || candidates.length === 0) {
+      return c.json({ success: false, error: 'Unauthorized' }, 401);
+    }
+
+    const results = await Promise.all(
+      candidates.map((permission) => checkPermission(c, user, permission))
+    );
+    if (results.some(Boolean)) {
+      return next();
+    }
+
+    if (shouldAudit && c.env?.DB) {
+      scheduler(
+        recordAuditEvent(c.env.DB, {
+          ...auditContext,
+          userId: auditContext.actor_id,
+          domain,
+          action: `${domain}.${method.toLowerCase()}.denied`,
+          result: 'denied',
+          severity: 'high',
+          targetType: domain,
+          targetId,
+          summary: `${auditContext.actor_name} was denied ${method} on ${c.req.path}`,
+          metadata: { permissions: candidates, path: c.req.path, method },
+          ip: auditContext.ip_address,
+          user_agent: auditContext.user_agent,
+        })
+      );
+    }
+
+    return c.json(
+      {
+        success: false,
+        error: `${MSG.AUTH.FORBIDDEN}: ${candidates.join(' | ')}`,
       },
       403
     );

@@ -8,15 +8,8 @@
  */
 import { AI_TOOLS } from '../api/utils/ai-prompts.js';
 
-const EXTRA_KNOWN_TOOL_NAMES = ['getCustomerOrders', 'getPurchaseSuggestions'];
-
 export const DEFAULT_TOOL_NAMES = Object.freeze(
-  Array.from(
-    new Set([
-      ...AI_TOOLS.map((tool) => tool?.function?.name).filter(Boolean),
-      ...EXTRA_KNOWN_TOOL_NAMES,
-    ])
-  )
+  Array.from(new Set(AI_TOOLS.map((tool) => tool?.function?.name).filter(Boolean)))
 );
 
 export const DEFAULT_DANGER_TAGS = Object.freeze([

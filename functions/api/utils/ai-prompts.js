@@ -30,6 +30,8 @@ export const TOOL_DESCRIPTIONS = {
   SEARCH_PURCHASE_ORDERS: '搜索采购单列表（支持按状态、采购单号、备注关键字搜索）。',
   GET_PURCHASE_ORDER_DETAIL: '根据采购单ID获取采购单详情（含明细项目、单价、数量和关联商品信息）。',
   GET_PURCHASE_STATS: '获取采购单状态统计概览（草稿、已下单、运输中、到货、完成等）。',
+  GET_CUSTOMER_ORDERS: '根据客户ID获取该客户名下的订单列表（支持分页与数量上限）。',
+  GET_PURCHASE_SUGGESTIONS: '获取系统智能生成的采购建议清单（基于缺货与销售需求计算的补货建议）。',
 };
 
 /**
@@ -270,6 +272,29 @@ export const AI_TOOLS = [
       parameters: { type: 'object', properties: {} },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'getCustomerOrders',
+      description: TOOL_DESCRIPTIONS.GET_CUSTOMER_ORDERS,
+      parameters: {
+        type: 'object',
+        properties: {
+          customerId: { type: 'string', description: '客户ID (UUID)' },
+          limit: { type: 'number', description: '最多返回的记录数，默认为 10' },
+        },
+        required: ['customerId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'getPurchaseSuggestions',
+      description: TOOL_DESCRIPTIONS.GET_PURCHASE_SUGGESTIONS,
+      parameters: { type: 'object', properties: {} },
+    },
+  },
 ];
 
 const ALLOWED_SELECTED_TYPES = new Set([
@@ -316,7 +341,8 @@ function sanitizeClientContext(context) {
   const path = sanitizePromptPath(context.path);
   const pageTitle = sanitizePromptField(context.pageTitle, 80);
   const selectedId = sanitizePromptId(context.selectedId);
-  const rawType = typeof context.selectedType === 'string' ? context.selectedType.trim().toLowerCase() : '';
+  const rawType =
+    typeof context.selectedType === 'string' ? context.selectedType.trim().toLowerCase() : '';
   const selectedType = ALLOWED_SELECTED_TYPES.has(rawType) ? rawType : '';
   return { path, pageTitle, selectedId, selectedType };
 }
@@ -346,7 +372,8 @@ export const SYSTEM_PROMPT = (date, context = {}, options = {}) => {
   if (safeContext.path) contextInfo += `\n  - 所在页面路径: ${safeContext.path}`;
   if (safeContext.pageTitle) contextInfo += `\n  - 所在页面标题: ${safeContext.pageTitle}`;
   if (safeContext.selectedId) contextInfo += `\n  - 当前关联实体(ID): ${safeContext.selectedId}`;
-  if (safeContext.selectedType) contextInfo += `\n  - 当前关联实体类型: ${safeContext.selectedType}`;
+  if (safeContext.selectedType)
+    contextInfo += `\n  - 当前关联实体类型: ${safeContext.selectedType}`;
 
   return `
 <role>

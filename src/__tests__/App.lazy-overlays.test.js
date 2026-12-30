@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
-import { reactive, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import App from '../App.vue';
 
 const mocks = vi.hoisted(() => ({
@@ -37,6 +37,7 @@ vi.mock('@/composables/useAccessControl', () => {
     useAccessControl: () => ({
       hasPermission: mocks.hasPermission,
       permissionsLoaded,
+      canUseAI: computed(() => Boolean(mocks.hasPermission('stats:read'))),
     }),
   };
 });

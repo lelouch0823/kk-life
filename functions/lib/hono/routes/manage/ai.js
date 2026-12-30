@@ -10,7 +10,8 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { MSG } from '../../../../api/utils/messages.js';
-import { requirePermission } from '../../middleware/auth.js';
+import { requireAnyPermission, requirePermission } from '../../middleware/auth.js';
+import { AI_BASE_PERMISSIONS } from '../../_shared/data-scope.js';
 import { ForbiddenError } from '../../errors.js';
 import { getRequestDataScope } from './orders/authz-helpers.js';
 import { aiRateLimitMiddleware } from '../../middleware/ai-rate-limit.js';
@@ -120,7 +121,10 @@ function buildSafeStreamErrorPayload(err) {
       message: '当前模型不支持识别图片，请移除图片或切换支持多模态的模型。',
     };
   }
-  if (err instanceof TypeError || /fetch failed|network|timeout/i.test(String(err?.message || ''))) {
+  if (
+    err instanceof TypeError ||
+    /fetch failed|network|timeout/i.test(String(err?.message || ''))
+  ) {
     return {
       code: 'AI_NETWORK_ERROR',
       type: 'network_error',
@@ -135,13 +139,11 @@ function buildSafeStreamErrorPayload(err) {
 }
 
 const app = new Hono();
-app.use('*', requirePermission('stats:read'));
-app.use('*', aiRateLimitMiddleware);
 
 /**
  * POST /chat - AI 聊天 (非流式)
  */
-app.post('/chat', async (c) => {
+app.post('/chat', requireAnyPermission(AI_BASE_PERMISSIONS), aiRateLimitMiddleware, async (c) => {
   const { env } = c;
   const bodyResult = await resolveRequestBody(c);
   if (!bodyResult.ok) {
@@ -179,9 +181,9 @@ app.post('/chat', async (c) => {
 });
 
 /**
- * POST /report - AI 报告生成（高敏全盘数据聚合，强审计）
+ * POST /report - AI 报告生成（高敏全盘数据聚合，强审计：保留 stats:read + global + canViewCost）
  */
-app.post('/report', async (c) => {
+app.post('/report', requirePermission('stats:read'), aiRateLimitMiddleware, async (c) => {
   const { env } = c;
   const scope = getRequestDataScope(c);
   if (scope.mode !== 'global' || !scope.canViewCost) {
@@ -222,7 +224,7 @@ app.post('/report', async (c) => {
 /**
  * POST /stream - AI 流式聊天 (SSE)
  */
-app.post('/stream', async (c) => {
+app.post('/stream', requireAnyPermission(AI_BASE_PERMISSIONS), aiRateLimitMiddleware, async (c) => {
   const { env } = c;
   const bodyResult = await resolveRequestBody(c);
   if (!bodyResult.ok) {

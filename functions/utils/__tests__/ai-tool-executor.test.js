@@ -1,7 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import { canUseAITool, executeAITool, filterAIToolsForUser } from '../ai-tool-executor.js';
 
-const ADMIN_AUTHZ_USER = { id: 'admin-test', type: 'admin', role: 'admin', permissions: ['admin:full'] };
+const ADMIN_AUTHZ_USER = {
+  id: 'admin-test',
+  type: 'admin',
+  role: 'admin',
+  permissions: ['admin:full'],
+};
 
 describe('executeAITool - variant aware tools', () => {
   it('denies execution fail-closed when authzUser/authzContext is omitted', async () => {
@@ -21,11 +26,7 @@ describe('executeAITool - variant aware tools', () => {
     const viewer = { id: 'viewer', role: 'viewer', permissions: ['stats:read'] };
 
     await expect(
-      executeAITool(
-        'searchOrders',
-        {},
-        { orderRepo, authzUser: viewer, enforcePermissions: true }
-      )
+      executeAITool('searchOrders', {}, { orderRepo, authzUser: viewer, enforcePermissions: true })
     ).resolves.toEqual({ error: true, message: 'AI tool permission denied' });
     await expect(
       executeAITool(
@@ -49,7 +50,7 @@ describe('executeAITool - variant aware tools', () => {
 
     const filtered = await filterAIToolsForUser(tools, viewer);
 
-    expect(filtered.map((tool) => tool.function.name)).toEqual(['getOrderStats']);
+    expect(filtered.map((tool) => tool.function.name)).toEqual(['getOrderStats', 'searchProducts']);
   });
 
   it('searchProducts defaults to active catalog scope', async () => {

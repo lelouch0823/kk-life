@@ -20,6 +20,19 @@ export const ROLE_PRIORITY = [
 ];
 
 export const VALID_ROLES = new Set(ROLE_PRIORITY);
+
+/**
+ * 管理端 AI 助手基础准入权限集合：持有其中任一 OPA 权限即可进入 /chat 与 /stream，
+ * 具体可用工具仍由 ai-tool-executor 按各工具自身权限逐一裁剪。
+ */
+export const AI_BASE_PERMISSIONS = Object.freeze([
+  'stats:read',
+  'products:read',
+  'orders:read',
+  'stores:read',
+  'audit:read',
+  'files:read',
+]);
 export { STORE_SCOPED_ROLES };
 
 const ADMIN_PORTAL_ROLES = new Set([
@@ -188,7 +201,9 @@ export function deriveUserCapabilities(user) {
   const apiKeyGlobalWrite =
     user?.type === 'api_key' &&
     principalScope.scopeType === 'global' &&
-    directPermissions.some((p) => p === 'admin:full' || p === 'orders:manage' || p === 'products:manage');
+    directPermissions.some(
+      (p) => p === 'admin:full' || p === 'orders:manage' || p === 'products:manage'
+    );
 
   const isGlobalWrite = isGlobalAdmin || isGlobalManager || apiKeyGlobalWrite;
 

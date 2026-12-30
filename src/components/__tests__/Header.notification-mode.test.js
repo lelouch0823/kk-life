@@ -56,12 +56,16 @@ vi.mock('@/composables/useAI', () => ({
   useAI: () => ({ isOpen: ref(false), toggle: vi.fn() }),
 }));
 
-vi.mock('@/composables/useAccessControl', () => ({
-  useAccessControl: () => ({
-    hasPermission: mocks.hasPermission,
-    loadPermissions: mocks.loadPermissions,
-  }),
-}));
+vi.mock('@/composables/useAccessControl', async () => {
+  const { computed } = await import('vue');
+  return {
+    useAccessControl: () => ({
+      hasPermission: mocks.hasPermission,
+      loadPermissions: mocks.loadPermissions,
+      canUseAI: computed(() => Boolean(mocks.hasPermission('stats:read'))),
+    }),
+  };
+});
 
 vi.mock('@/composables/useTheme', () => ({
   useTheme: () => ({ isDark: ref(false), toggleTheme: vi.fn() }),

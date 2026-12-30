@@ -12,7 +12,7 @@ import { evaluateActionPermission } from '../lib/authz/index.js';
 import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import { aiLogger } from '../ai/logger.js';
 
-const GLOBAL_ONLY_AI_TOOLS = new Set([
+export const GLOBAL_ONLY_AI_TOOLS = new Set([
   'getCustomerStats',
   'getSpaceStats',
   'getSalespersonStats',
@@ -36,22 +36,22 @@ const COST_SENSITIVE_FIELDS = new Set([
   'actual_tariff_cost',
 ]);
 
-const AI_TOOL_PERMISSIONS = Object.freeze({
+export const AI_TOOL_PERMISSIONS = Object.freeze({
   getOrderStats: 'stats:read',
   getCustomerStats: 'stats:read',
   getSpaceStats: 'stats:read',
   getSalespersonStats: 'stats:read',
   getFileStats: 'stats:read',
-  getRecentPendingOrders: 'orders:manage',
-  searchOrders: 'orders:manage',
-  getOrderDetail: 'orders:manage',
+  getRecentPendingOrders: 'orders:read',
+  searchOrders: 'orders:read',
+  getOrderDetail: 'orders:read',
   getCustomerOrders: 'orders:manage',
   searchCustomers: 'orders:manage',
   getCustomerDetail: 'orders:manage',
-  searchProducts: 'products:manage',
-  searchVariants: 'products:manage',
-  getProductDetail: 'products:manage',
-  getVariantDetail: 'products:manage',
+  searchProducts: 'products:read',
+  searchVariants: 'products:read',
+  getProductDetail: 'products:read',
+  getVariantDetail: 'products:read',
   getGoodsOverviewSummary: 'products:manage',
   getGoodsOverviewList: 'products:manage',
   searchPurchaseOrders: 'products:manage',
@@ -74,7 +74,7 @@ const LimitSchema = z.preprocess(
 const OptionalShortString = z.string().trim().max(200).optional();
 const RequiredIdSchema = z.string().trim().min(1).max(120);
 
-const TOOL_ARG_SCHEMAS = Object.freeze({
+export const TOOL_ARG_SCHEMAS = Object.freeze({
   getOrderStats: EmptyArgsSchema,
   getCustomerStats: EmptyArgsSchema,
   getSpaceStats: EmptyArgsSchema,

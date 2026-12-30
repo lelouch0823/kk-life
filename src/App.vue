@@ -24,7 +24,7 @@
   <!-- PWA 安装提示 -->
   <PwaInstallPrompt />
 
-  <!-- 管理端按需懒加载组件：AI 助手按 stats:read 权限与首次点击唤起双重门控，管理端首屏直省 ~121 kB -->
+  <!-- 管理端按需懒加载组件：AI 助手按 canUseAI 基础域权限与首次点击唤起双重门控，管理端首屏直省 ~121 kB -->
   <AIChatWidget v-if="canMountAIChat && hasActivatedAI" />
 
   <!-- 全局命令面板 (⌘K / Ctrl+K) -->
@@ -64,7 +64,7 @@ const KeyboardShortcutsHelp = defineAsyncComponent(
 
 const route = useRoute();
 const { isAuthenticated } = useAuth();
-const { hasPermission, permissionsLoaded } = useAccessControl();
+const { canUseAI, permissionsLoaded } = useAccessControl();
 const { isOpen: isAIOpen } = useAI();
 const { hasItems: hasUploadItems } = useUploadQueue();
 const { t } = useI18n();
@@ -77,9 +77,9 @@ const isAdminAuthenticated = computed(
   () => isAuthenticated.value && route.path.startsWith('/admin')
 );
 
-// AI 助手严格按后端 stats:read 权限门控，且仅在首次唤起（isOpen === true）后按需下载并挂载
+// AI 助手按后端 AI_BASE_PERMISSIONS 权限门控（canUseAI 同源），且仅在首次唤起（isOpen === true）后按需下载并挂载
 const canMountAIChat = computed(
-  () => isAdminAuthenticated.value && permissionsLoaded.value && hasPermission('stats:read')
+  () => isAdminAuthenticated.value && permissionsLoaded.value && Boolean(canUseAI?.value)
 );
 const hasActivatedAI = ref(false);
 watch(

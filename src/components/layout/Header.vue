@@ -64,7 +64,11 @@
       </AppButton>
 
       <!-- 通知铃铛（仅具备 notifications:read 时展示并轮询，杜绝无权角色撞 403） -->
-      <div v-if="notificationsSupported && canReadNotifications" ref="notificationRef" class="relative">
+      <div
+        v-if="notificationsSupported && canReadNotifications"
+        ref="notificationRef"
+        class="relative"
+      >
         <AppButton
           v-if="!permissionDenied"
           variant="white"
@@ -274,7 +278,7 @@ const {
 } = useNotifications();
 const { addToast } = useToast();
 const { isOpen, toggle: toggleAI } = useAI();
-const { hasPermission, loadPermissions } = useAccessControl();
+const { hasPermission, loadPermissions, canUseAI: canUseAIPermission } = useAccessControl();
 const { isDark, toggleTheme } = useTheme();
 const { publishRefresh } = useAppRefreshBus();
 const { generateModalId, registerLayer, unregister, getZIndex } = useModalStack();
@@ -285,7 +289,9 @@ const notificationLayerId = generateModalId();
 const notificationZIndex = computed(() => getZIndex(notificationLayerId, 'popover'));
 const notificationsSupported = ref(true);
 const permissionsReady = ref(false);
-const canUseAI = computed(() => hasPermission('stats:read'));
+const canUseAI = computed(() =>
+  canUseAIPermission ? Boolean(canUseAIPermission.value) : hasPermission('stats:read')
+);
 const canReadNotifications = computed(() => hasPermission('notifications:read'));
 const notificationsInitialized = computed(() => (initialized ? Boolean(initialized.value) : true));
 let isUnmounted = false;

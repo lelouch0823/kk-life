@@ -1,10 +1,23 @@
-import { ref, type Ref } from 'vue';
+import { computed, ref, type Ref } from 'vue';
 import { API } from '@/utils/constants';
 import { extractErrorMessage } from '@/utils/api-helpers';
 import { registerSessionCleanup } from '@/utils/session-cleanup';
 import { useAuth } from './useAuth';
 
 export type PermissionLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+/**
+ * 管理端 AI 助手基础准入权限集合：与后端 AI_BASE_PERMISSIONS 严格同源。
+ * 持有其中任一权限（或 admin:full）即可看到并唤起 AI 助手，具体工具由后端按工具权限裁剪。
+ */
+export const AI_BASE_PERMISSIONS = Object.freeze([
+  'stats:read',
+  'products:read',
+  'orders:read',
+  'stores:read',
+  'audit:read',
+  'files:read',
+]);
 
 const permissions: Ref<string[]> = ref([]);
 const permissionsLoaded: Ref<boolean> = ref(false);
@@ -24,6 +37,10 @@ function hasPermissionSync(permission: string): boolean {
   if (!permission) return true;
   return permissions.value.includes('admin:full') || permissions.value.includes(permission);
 }
+
+const canUseAI = computed(() =>
+  AI_BASE_PERMISSIONS.some((permission) => hasPermissionSync(permission))
+);
 
 /**
  * 加载当前用户权限清单（四态机 + loadSeq 防乱序覆写）：
@@ -137,6 +154,7 @@ export function useAccessControl() {
     loadPermissions,
     can,
     hasPermission: hasPermissionSync,
+    canUseAI,
     clearPermissions,
   };
 }
