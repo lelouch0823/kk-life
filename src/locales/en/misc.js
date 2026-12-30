@@ -11,7 +11,8 @@ export default {
     days30: '30 Days',
     permanent: 'Permanent',
     regenerate: 'Regenerate',
-  regenerateInvalidatesWarning: 'Regenerating will immediately invalidate the current share link. Links already shared will stop working. Continue?',
+    regenerateInvalidatesWarning:
+      'Regenerating will immediately invalidate the current share link. Links already shared will stop working. Continue?',
     generate: 'Generate Link',
     update: 'Update Link',
     directLink: 'Direct Link (Permanent)',
@@ -318,14 +319,14 @@ export default {
       variantN: 'Variant {n}',
       unnamedVariant: 'Unnamed variant',
       previewInfo: 'Preview Info',
-    entity: {
+      entity: {
         order: 'Order',
         purchaseOrder: 'Purchase Order',
         product: 'Product',
         customer: 'Customer',
         salesperson: 'Salesperson',
         record: 'Record',
-      }
+      },
     },
 
     streamError: {
@@ -361,7 +362,8 @@ export default {
     generateReport: 'Generate Full Report',
     generatingReport: 'Generating report...',
     reportGenerated: 'Report generated in new window',
-    reportPopupBlocked: 'Report window was blocked by the browser. Please allow pop-ups and try again.',
+    reportPopupBlocked:
+      'Report window was blocked by the browser. Please allow pop-ups and try again.',
     reportError: 'Failed to generate report',
     toolNames: {
       getOrderStats: 'Order Stats',
@@ -388,6 +390,28 @@ export default {
       fileTypeDistribution: 'File Distribution',
       myDailyPerformance: 'My Daily Performance',
       monthlyCommission: 'Monthly Commission Est.',
+      inventoryLowStock: 'Which items are low on stock and need reordering?',
+      inventoryZeroStock: 'List all out-of-stock items',
+      inventoryTopMoving: 'Top outbound items over the last 30 days',
+      stocktakeDiff: 'What discrepancies exist in recent stocktakes?',
+      stocktakeOngoing: 'Which stocktakes are currently in progress?',
+      stocktakeSelectedDetail: 'Analyze variances for the current stocktake',
+      receivablesTotal: 'What is the current total accounts receivable?',
+      receivablesAging: 'What does the receivables aging breakdown look like?',
+      receivablesTopDebtors: 'Who are the top 10 customers by outstanding balance?',
+      storeInventorySummary: 'Show local store inventory',
+      storeList: 'List all active stores',
+      storeTransferPending: 'Which store transfer orders are pending?',
+      storeTransferSelected: 'Check transfer progress for related stores',
+      auditRecentDenied: 'Show recently denied operations',
+      auditAiActions: 'What write actions did the AI assistant perform today?',
+      auditFailedHigh: 'Show recent failed or high-severity audit events',
+      productPriceRules: 'What retail, wholesale, and VIP price rules apply here?',
+      categoryTree: 'Show me the product category tree',
+      purchaseSuggestions: 'What smart purchase suggestions are available?',
+      purchaseStats: 'Purchase order status breakdown',
+      customerProfile: 'Analyze this customer’s profile and RFM segment',
+      customerOrders: 'Show recent orders for this customer',
     },
   },
 
@@ -507,7 +531,8 @@ export default {
       consumerPlaceholder: 'Optional: replay a single consumer only',
       dryRun: 'Dry Run',
       execute: 'Execute Replay',
-      executeConfirm: 'Execute this replay? It will re-deliver the event and cause real side effects.',
+      executeConfirm:
+        'Execute this replay? It will re-deliver the event and cause real side effects.',
       riskNote:
         'Dry Run only validates the affected scope and execution summary. Confirm the event, consumer, and latest result before executing replay.',
       lastResultTitle: 'Latest operation result',
@@ -549,7 +574,8 @@ export default {
   },
   permissionDenied: {
     title: 'Access Restricted',
-    description: 'Your account lacks the permission required for this resource. Contact an administrator and retry.',
+    description:
+      'Your account lacks the permission required for this resource. Contact an administrator and retry.',
     requiredPermission: 'Required permission:',
     viewPermissionDetails: 'View permission details',
   },

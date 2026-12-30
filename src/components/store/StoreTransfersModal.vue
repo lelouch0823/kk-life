@@ -72,7 +72,9 @@
             <AppInput
               v-model="variantSearchKeyword"
               :label="t('member.storeInventorySearchVariant', '查找商品规格')"
-              :placeholder="t('member.storeInventorySearchVariantPlaceholder', '输入商品名或 SKU 后点击查找')"
+              :placeholder="
+                t('member.storeInventorySearchVariantPlaceholder', '输入商品名或 SKU 后点击查找')
+              "
               @keyup.enter.prevent="handleSearchVariants"
             />
           </div>
@@ -190,7 +192,10 @@
         {{ t('member.transfersEmpty', '暂无门店调拨记录') }}
       </div>
 
-      <div v-else class="divide-y divide-(--border-color) rounded-xl border border-(--border-color) bg-(--bg-card)">
+      <div
+        v-else
+        class="divide-y divide-(--border-color) rounded-xl border border-(--border-color) bg-(--bg-card)"
+      >
         <div
           v-for="item in transfers"
           :key="item.id"
@@ -307,6 +312,7 @@ import { computed, reactive, ref, watch } from 'vue';
 import { useAuth } from '@/composables/useAuth';
 import { useStoreInventory } from '@/composables/useStoreInventory';
 import { useI18n } from '@/composables/useI18n';
+import { useAIPageContext } from '@/composables/useAIPageContext';
 import Modal from '@/components/ui/Modal.vue';
 import Pagination from '@/components/ui/Pagination.vue';
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
@@ -339,6 +345,13 @@ const {
   searchVariantOptions,
   resetTransferIdempotency,
 } = useStoreInventory();
+
+useAIPageContext({
+  path: '/admin/stores',
+  pageTitle: () => t('router.store_management', '门店管理'),
+  selectedId: () => null,
+  selectedType: () => (props.modelValue ? 'store_transfer' : 'store'),
+});
 
 const isGlobalWriteUser = computed(() => {
   const cap = currentUser.value?.capabilities;
@@ -399,11 +412,9 @@ const cancelConfirmMessage = computed(() => {
       }
     );
   }
-  return t(
-    'inventoryDashboard.storeTransfer.cancelMessage',
-    '确定要取消调拨单 {transferNo} 吗？',
-    { transferNo: target.transferNo || target.id }
-  );
+  return t('inventoryDashboard.storeTransfer.cancelMessage', '确定要取消调拨单 {transferNo} 吗？', {
+    transferNo: target.transferNo || target.id,
+  });
 });
 
 const createForm = reactive({
@@ -499,14 +510,23 @@ const handleCreateTransfer = async () => {
   createFormError.value = '';
   const rawQty = String(createForm.quantity ?? '').trim();
   const parsedQty = rawQty === '' ? Number.NaN : Number(rawQty);
-  if (rawQty === '' || !Number.isFinite(parsedQty) || !Number.isInteger(parsedQty) || parsedQty <= 0) {
+  if (
+    rawQty === '' ||
+    !Number.isFinite(parsedQty) ||
+    !Number.isInteger(parsedQty) ||
+    parsedQty <= 0
+  ) {
     createFormError.value = t(
       'inventoryDashboard.storeTransfer.invalidQty',
       '请输入大于 0 的整数调拨数量'
     );
     return;
   }
-  if (!createForm.fromStoreId || !createForm.toStoreId || createForm.fromStoreId === createForm.toStoreId) {
+  if (
+    !createForm.fromStoreId ||
+    !createForm.toStoreId ||
+    createForm.fromStoreId === createForm.toStoreId
+  ) {
     createFormError.value = t(
       'inventoryDashboard.storeTransfer.sameStoreError',
       '调出门店与调入门店不能相同'

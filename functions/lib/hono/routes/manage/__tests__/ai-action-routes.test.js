@@ -17,6 +17,7 @@ vi.mock('../../../../../utils/ai-utils.js', () => ({
 
 vi.mock('../../../../../utils/ai-tool-executor.js', () => ({
   executeAITool: vi.fn(),
+  filterAIToolsForUser: vi.fn(async (tools) => tools),
 }));
 
 vi.mock('../../../../../ai/action-orchestrator.js', () => ({
@@ -154,7 +155,11 @@ describe('manage ai action routes', () => {
   it('streams action_denied cleanly without crashing /stream SSE', async () => {
     advance.mockResolvedValueOnce({
       kind: 'action_denied',
-      payload: { sessionId: 'act-deny-1', entityType: 'order', requiredPermission: 'orders:manage' },
+      payload: {
+        sessionId: 'act-deny-1',
+        entityType: 'order',
+        requiredPermission: 'orders:manage',
+      },
     });
 
     const app = createApp();

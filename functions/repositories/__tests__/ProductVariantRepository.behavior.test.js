@@ -178,7 +178,8 @@ describe('ProductVariantRepository behavior coverage', () => {
       '%jacket%',
       '%jacket%',
     ]);
-    expect(listStatement.params.at(-1)).toBe(20);
+    expect(listStatement.params.at(-2)).toBe(20);
+    expect(listStatement.params.at(-1)).toBe(0);
   });
 
   it('updates moving average cost only when arrival data is valid', async () => {

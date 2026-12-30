@@ -30,7 +30,11 @@
       </EmptyState>
     </div>
 
-    <ManagementListShell v-else :title="t('auditLogs.title')" :description="t('auditLogs.subtitle')">
+    <ManagementListShell
+      v-else
+      :title="t('auditLogs.title')"
+      :description="t('auditLogs.subtitle')"
+    >
       <template #filters>
         <div class="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <AppSelect
@@ -89,7 +93,9 @@
 
             <template #cell-actor_display="{ value, row }">
               <div class="min-w-0">
-                <div class="truncate font-medium text-(--text-main)" :title="value">{{ value }}</div>
+                <div class="truncate font-medium text-(--text-main)" :title="value">
+                  {{ value }}
+                </div>
                 <div class="text-xs text-(--text-muted)">
                   {{ formatAuditActorType(row.actor_type) }}
                 </div>
@@ -145,7 +151,10 @@
               >
                 <span class="text-sm text-(--text-secondary)">
                   {{
-                    t('auditLogs.pagination', { page: pagination.page, total: pagination.totalPages })
+                    t('auditLogs.pagination', {
+                      page: pagination.page,
+                      total: pagination.totalPages,
+                    })
                   }}
                 </span>
                 <Pagination
@@ -244,11 +253,17 @@
     <!-- 审计详情弹窗：完整查看被截断的变更明细与上下文元数据 -->
     <Modal
       v-model="detailModalOpen"
-      :title="selectedLog ? `${selectedLog.action_display} · ${t('auditLogs.details')}` : t('auditLogs.details')"
+      :title="
+        selectedLog
+          ? `${selectedLog.action_display} · ${t('auditLogs.details')}`
+          : t('auditLogs.details')
+      "
       size="lg"
     >
       <div v-if="selectedLog" class="space-y-4 text-sm">
-        <dl class="grid grid-cols-1 gap-3 rounded-xl border border-(--border-color) bg-(--bg-muted)/40 p-4 sm:grid-cols-2">
+        <dl
+          class="grid grid-cols-1 gap-3 rounded-xl border border-(--border-color) bg-(--bg-muted)/40 p-4 sm:grid-cols-2"
+        >
           <div>
             <dt class="text-xs text-(--text-muted)">{{ t('auditLogs.time') }}</dt>
             <dd class="mt-0.5 font-mono text-xs text-(--text-main)">
@@ -343,6 +358,7 @@ import { ref, computed, onUnmounted, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
 import { useKeepAliveRefresh } from '@/composables/useAsyncView';
+import { useAIPageContext } from '@/composables/useAIPageContext';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppTable from '@/components/ui/AppTable.vue';
 import AppInput from '@/components/ui/AppInput.vue';
@@ -380,6 +396,14 @@ const pagination = ref({ page: 1, pageSize: 50, total: 0, totalPages: 1 });
 
 const selectedLog = ref(null);
 const detailModalOpen = ref(false);
+
+useAIPageContext({
+  path: '/admin/audit-logs',
+  pageTitle: () => t('router.audit_logs', '操作审计'),
+  selectedId: () =>
+    detailModalOpen.value && selectedLog.value?.id ? String(selectedLog.value.id) : null,
+  selectedType: () => (detailModalOpen.value && selectedLog.value?.id ? 'audit_log' : null),
+});
 
 let fetchSeq = 0;
 

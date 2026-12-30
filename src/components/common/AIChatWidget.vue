@@ -1,9 +1,6 @@
 <template>
   <!-- 添加到组件根部的外层包装，通过 useModalStack 语义分层 zIndex 彻底消除遮挡 ConfirmDialog 的死锁 -->
-  <div
-    class="pointer-events-none fixed inset-0 overflow-hidden"
-    :style="{ zIndex: widgetZIndex }"
-  >
+  <div class="pointer-events-none fixed inset-0 overflow-hidden" :style="{ zIndex: widgetZIndex }">
     <transition
       enter-active-class="transition-[transform,opacity] duration-300 ease-out-expo motion-reduce:transition-none"
       enter-from-class="translate-y-4 transform scale-95 opacity-0 motion-reduce:translate-y-0 motion-reduce:scale-100"
@@ -578,9 +575,11 @@ watch(
   { immediate: true }
 );
 
-// 主动建议逻辑
+// 主动建议逻辑（结合当前页面视图与 useAI context 选中实体类型给出针对性快捷问题）
 const suggestions = computed(() => {
   const view = currentView.value;
+  const selectedType = context.value?.selectedType || '';
+  const hasSelectedEntity = Boolean(context.value?.selectedId);
   const sug = (key) => t(`ai.suggestions.${key}`);
 
   if (view === 'dashboard') {
@@ -590,7 +589,72 @@ const suggestions = computed(() => {
     return [sug('pendingOrders'), sug('todayNewOrders'), sug('weeklySalesTrend')];
   }
   if (view === 'customers') {
+    if (hasSelectedEntity && selectedType === 'customer') {
+      return [
+        t('ai.suggestions.customerProfile', '分析当前客户的消费画像与 RFM 分层'),
+        t('ai.suggestions.customerOrders', '查看这个客户最近的订单记录'),
+        sug('weeklyNewCustomers'),
+      ];
+    }
     return [sug('weeklyNewCustomers'), sug('customerCount')];
+  }
+  if (view === 'inventory-dashboard') {
+    return [
+      t('ai.suggestions.inventoryLowStock', '当前有哪些低库存商品需要补货？'),
+      t('ai.suggestions.inventoryZeroStock', '列出当前零库存的商品清单'),
+      t('ai.suggestions.inventoryTopMoving', '近 30 天出库最多的商品排行'),
+    ];
+  }
+  if (view === 'stocktakes' || selectedType === 'stocktake') {
+    if (hasSelectedEntity && selectedType === 'stocktake') {
+      return [
+        t('ai.suggestions.stocktakeSelectedDetail', '帮我分析当前这个盘点单的盈亏差异'),
+        t('ai.suggestions.stocktakeOngoing', '现在有哪些盘点单还在进行中？'),
+      ];
+    }
+    return [
+      t('ai.suggestions.stocktakeOngoing', '现在有哪些盘点单还在进行中？'),
+      t('ai.suggestions.stocktakeDiff', '最近盘点单有哪些账实差异？'),
+    ];
+  }
+  if (view === 'receivables') {
+    return [
+      t('ai.suggestions.receivablesTotal', '当前应收账款总额是多少？'),
+      t('ai.suggestions.receivablesAging', '应收账款逾期账龄分布情况如何？'),
+      t('ai.suggestions.receivablesTopDebtors', '欠款最多的前 10 位客户是谁？'),
+    ];
+  }
+  if (selectedType === 'store_transfer') {
+    return [
+      t('ai.suggestions.storeTransferPending', '有哪些待处理的门店调拨单？'),
+      t('ai.suggestions.storeTransferSelected', '帮我查一下相关门店的调拨进度'),
+    ];
+  }
+  if (view === 'stores' || selectedType === 'store') {
+    return [
+      t('ai.suggestions.storeInventorySummary', '本店现货库存有哪些？'),
+      t('ai.suggestions.storeTransferPending', '有哪些待处理的门店调拨单？'),
+      t('ai.suggestions.storeList', '帮我列一下所有启用中的门店'),
+    ];
+  }
+  if (view === 'audit-logs') {
+    return [
+      t('ai.suggestions.auditRecentDenied', '最近有哪些被拒绝的操作？'),
+      t('ai.suggestions.auditAiActions', '今天 AI 助手执行了哪些写操作？'),
+      t('ai.suggestions.auditFailedHigh', '最近有哪些失败或高风险审计事件？'),
+    ];
+  }
+  if (view === 'purchase-orders') {
+    return [
+      t('ai.suggestions.purchaseSuggestions', '现在有哪些智能采购建议？'),
+      t('ai.suggestions.purchaseStats', '采购单当前状态分布统计'),
+    ];
+  }
+  if (view === 'products' || selectedType === 'product' || selectedType === 'variant') {
+    return [
+      t('ai.suggestions.productPriceRules', '这个商品有哪些零售/批发/VIP 售价规则？'),
+      t('ai.suggestions.categoryTree', '帮我整理一下商品分类树'),
+    ];
   }
   if (view === 'spaces' || view === 'space-detail') {
     return [sug('spaceUsage'), sug('recentActiveSpaces'), sug('downloadTop10')];
@@ -871,10 +935,7 @@ const generateReport = async (messageIndex = messages.value.length - 1) => {
     if (!openedWindow) {
       URL.revokeObjectURL(url);
       addToast({
-        message: t(
-          'ai.reportPopupBlocked',
-          '报告窗口被浏览器拦截，请允许弹出窗口后重试'
-        ),
+        message: t('ai.reportPopupBlocked', '报告窗口被浏览器拦截，请允许弹出窗口后重试'),
         type: 'warning',
       });
       return;

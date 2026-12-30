@@ -80,7 +80,11 @@
               :description="error || t('common.text.load_failed')"
             >
               <template #action>
-                <AppButton variant="secondary" :text="t('common.action.retry')" @click="() => refreshDashboard({ silent: false })" />
+                <AppButton
+                  variant="secondary"
+                  :text="t('common.action.retry')"
+                  @click="() => refreshDashboard({ silent: false })"
+                />
               </template>
             </EmptyState>
           </div>
@@ -118,7 +122,10 @@
                     >
                       {{ row.variantLabel }}
                     </div>
-                    <div v-if="row.sku" class="mt-0.5 font-mono text-[11px] text-(--text-muted) sm:hidden">
+                    <div
+                      v-if="row.sku"
+                      class="mt-0.5 font-mono text-[11px] text-(--text-muted) sm:hidden"
+                    >
                       {{ row.sku }}
                     </div>
                   </div>
@@ -192,7 +199,10 @@
                     >
                       {{ row.variantLabel }}
                     </div>
-                    <div v-if="row.sku" class="mt-0.5 font-mono text-[11px] text-(--text-muted) sm:hidden">
+                    <div
+                      v-if="row.sku"
+                      class="mt-0.5 font-mono text-[11px] text-(--text-muted) sm:hidden"
+                    >
                       {{ row.sku }}
                     </div>
                   </div>
@@ -342,6 +352,7 @@
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useInventoryDashboard } from '@/composables/useInventoryDashboard';
+import { useAIPageContext } from '@/composables/useAIPageContext';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { ErrorCode } from '@/utils/error-codes';
 import { formatTimelineTime, formatCurrencyCompact } from '@/utils/formatters';
@@ -357,6 +368,11 @@ import StatGroup from '@/design-system/composed/StatGroup.vue';
 import DashboardShell from '@/design-system/patterns/DashboardShell.vue';
 
 const { t } = useI18n();
+useAIPageContext({
+  path: '/admin/inventory-dashboard',
+  pageTitle: () => t('router.inventory_dashboard', '库存预警看板'),
+  selectedType: 'inventory',
+});
 const { data, loading, error, errorCode, init } = useInventoryDashboard();
 const { subscribeModule, getTopicVersion } = useAppRefreshBus();
 
@@ -372,7 +388,6 @@ const displayedZeroStockItems = computed(() => {
 const showRequestErrorState = computed(
   () => !loading.value && Boolean(error.value) && errorCode.value !== ErrorCode.FORBIDDEN
 );
-
 
 /** 事件类型标签 */
 const getEventLabel = (eventType) => {
@@ -495,7 +510,12 @@ const movementColumns = computed(() => [
     align: 'center',
     minWidth: '72px',
   },
-  { key: 'occurredAt', label: t('inventoryDashboard.movements.table.time'), kind: 'datetime', minWidth: '92px' },
+  {
+    key: 'occurredAt',
+    label: t('inventoryDashboard.movements.table.time'),
+    kind: 'datetime',
+    minWidth: '92px',
+  },
 ]);
 
 const topMovingColumns = computed(() => [

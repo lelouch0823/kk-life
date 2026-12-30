@@ -5,6 +5,8 @@
  */
 
 import { SYSTEM_PROMPT } from '../utils/ai-utils.js';
+import { AI_TOOLS } from '../ai/tools/registry.js';
+import { filterAIToolsForUser } from '../utils/ai-tool-executor.js';
 import { prepareConversationRequest } from '../ai/conversation-service.js';
 import { createAIRequestContext } from '../ai/request-context.js';
 import { createAITelemetryWriter } from '../ai/telemetry-writer.js';
@@ -97,12 +99,26 @@ export async function prepareAIRequest({
   });
   const envWithSignal = { ...runtimeEnv, AI_REQUEST_SIGNAL: requestContext.signal };
   const todayDate = new Date().toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
-  const allowedActions = await resolveAllowedActionsForUser(user);
+  const resolveAvailableTools = async () => {
+    try {
+      if (typeof filterAIToolsForUser !== 'function') return AI_TOOLS;
+      const list = await filterAIToolsForUser(AI_TOOLS, user);
+      return Array.isArray(list) ? list : [];
+    } catch {
+      // Fail-Closed：工具权限解析异常时不暴露任何工具
+      return [];
+    }
+  };
+  const [allowedActions, availableTools] = await Promise.all([
+    resolveAllowedActionsForUser(user),
+    resolveAvailableTools(),
+  ]);
+  const allowedToolNames = availableTools.map((tool) => tool?.function?.name).filter(Boolean);
   const prepared = await prepareConversationRequest({
     history: rawHistory,
     runtimeEnv: envWithSignal,
     channel: routeType,
-    basePrompt: SYSTEM_PROMPT(todayDate, clientContext, { allowedActions }),
+    basePrompt: SYSTEM_PROMPT(todayDate, clientContext, { allowedActions, allowedToolNames }),
   });
   const { visionFirst, latestUserText, messages, telemetry, history } = prepared;
   const safetyCheck = validateAIRequest({
@@ -126,6 +142,7 @@ export async function prepareAIRequest({
   return {
     history,
     clientContext,
+    availableTools,
     actionSessionId,
     requestContext,
     telemetryWriter,

@@ -8,6 +8,7 @@ import { inClause, buildSetClause } from '../api/utils/sql.js';
 import { parseRepoPagination } from '../api/utils/pagination.js';
 import { chunkArray, executeBatchChunks } from '../lib/db/batch.js';
 import { resolveFolderPathsByIds } from '../lib/db/trash-paths-cte.js';
+import { buildContainsPattern, LIKE_ESCAPE_CLAUSE } from '../api/utils/like.js';
 
 /** 允许更新的列名白名单（仅保留 files 真实安全列，排除破坏 CAS 的 storage_key/content_hash 与幻影列） */
 const ALLOWED_UPDATE_COLUMNS = new Set([
@@ -252,6 +253,67 @@ export class FileRepository {
   }
 
   /**
+   * AI 只读文件检索：窄列投影、强制 is_deleted = 0、支持名称关键字与分页
+   */
+  async searchForAI({ search = '', folderId = '', page = 1, limit = 10 } = {}) {
+    const safePage = Math.min(50, Math.max(1, Math.trunc(Number(page) || 1)));
+    const safeLimit = Math.min(20, Math.max(1, Math.trunc(Number(limit) || 10)));
+    const offset = (safePage - 1) * safeLimit;
+    const where = ['is_deleted = 0'];
+    const bindings = [];
+
+    const normalizedFolderId = String(folderId || '').trim();
+    if (normalizedFolderId) {
+      where.push('folder_id = ?');
+      bindings.push(normalizedFolderId);
+    }
+
+    const trimmedSearch = String(search || '').trim();
+    if (trimmedSearch) {
+      where.push(
+        `(name LIKE ? ${LIKE_ESCAPE_CLAUSE} OR original_name LIKE ? ${LIKE_ESCAPE_CLAUSE})`
+      );
+      const pattern = buildContainsPattern(trimmedSearch);
+      bindings.push(pattern, pattern);
+    }
+
+    const whereClause = ` WHERE ${where.join(' AND ')}`;
+    const [countRow, { results = [] } = {}] = await Promise.all([
+      this.db
+        .prepare(`SELECT COUNT(*) AS total FROM files${whereClause}`)
+        .bind(...bindings)
+        .first(),
+      this.db
+        .prepare(
+          `SELECT id, folder_id, name, original_name, mime_type, size, is_public, status, created_at, updated_at
+           FROM files${whereClause}
+           ORDER BY created_at DESC, id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .bind(...bindings, safeLimit, offset)
+        .all(),
+    ]);
+
+    return {
+      items: (results || []).map((row) => ({
+        id: row.id,
+        folderId: row.folder_id || null,
+        name: row.name,
+        originalName: row.original_name || null,
+        mimeType: row.mime_type || null,
+        size: Number(row.size || 0),
+        isPublic: Boolean(row.is_public),
+        status: row.status || null,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      })),
+      total: Number(countRow?.total || 0),
+      page: safePage,
+      limit: safeLimit,
+    };
+  }
+
+  /**
    * 更新文件信息
    * @param {string} id
    * @param {Object} updates
@@ -463,18 +525,12 @@ export class FileRepository {
 
     // 查询所有非根原目录的活跃状态
     const nonRootFolderIds = [
-      ...new Set(
-        trashedFiles
-          .map((f) => f.folder_id)
-          .filter((fid) => fid && fid !== 'root')
-      ),
+      ...new Set(trashedFiles.map((f) => f.folder_id).filter((fid) => fid && fid !== 'root')),
     ];
     const activeFolderIds = new Set();
     for (const folderChunk of chunkArray(nonRootFolderIds, 90)) {
       const { results } = await this.db
-        .prepare(
-          `SELECT id FROM folders WHERE id IN ${inClause(folderChunk)} AND is_deleted = 0`
-        )
+        .prepare(`SELECT id FROM folders WHERE id IN ${inClause(folderChunk)} AND is_deleted = 0`)
         .bind(...folderChunk)
         .all();
       for (const row of results || []) {
@@ -608,8 +664,7 @@ export class FileRepository {
    * @returns {Promise<boolean>}
    */
   async checkNameConflict(folderId, name, excludeId = null) {
-    let sql =
-      'SELECT 1 as exist FROM files WHERE name = ? AND is_deleted = 0';
+    let sql = 'SELECT 1 as exist FROM files WHERE name = ? AND is_deleted = 0';
     const bindings = [name];
 
     if (folderId && folderId !== 'root') {
@@ -699,9 +754,7 @@ export class FileRepository {
     const rows = [];
     for (const idChunk of chunkArray(ids, 90)) {
       const { results } = await this.db
-        .prepare(
-          `SELECT * FROM files WHERE id IN ${inClause(idChunk)} AND is_deleted = 0`
-        )
+        .prepare(`SELECT * FROM files WHERE id IN ${inClause(idChunk)} AND is_deleted = 0`)
         .bind(...idChunk)
         .all();
       rows.push(...(results || []));

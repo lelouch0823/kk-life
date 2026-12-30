@@ -1,16 +1,13 @@
 <template>
   <ManagementListShell
     :title="t('member.storesTitle', '门店管理')"
-    :description="t('member.storesSubtitle', '维护多门店组织架构，以及各门店独立库存与跨店库存可见性动态开关')"
+    :description="
+      t('member.storesSubtitle', '维护多门店组织架构，以及各门店独立库存与跨店库存可见性动态开关')
+    "
   >
     <template #actions>
       <div class="flex flex-wrap items-center gap-2">
-        <AppButton
-          variant="white"
-          size="sm"
-          class="!min-h-10"
-          @click="showTransfersModal = true"
-        >
+        <AppButton variant="white" size="sm" class="!min-h-10" @click="showTransfersModal = true">
           <template #icon-left>
             <AppIcon name="arrows-right-left" class="size-4" />
           </template>
@@ -44,7 +41,9 @@
       <div v-if="errorCode === ErrorCode.FORBIDDEN" class="p-2 sm:p-4">
         <PermissionDeniedState
           :title="t('member.storePermissionDenied', '无权查看门店列表')"
-          :description="error || t('member.storePermissionDeniedDesc', '您当前的角色没有查看门店管理的权限')"
+          :description="
+            error || t('member.storePermissionDeniedDesc', '您当前的角色没有查看门店管理的权限')
+          "
           required-permission="stores:read"
           @retry="reloadStores()"
         />
@@ -62,7 +61,9 @@
         </div>
 
         <!-- 全局跨店库存可见性动态开关条 -->
-        <div class="mb-4 rounded-xl border border-(--border-color)/70 bg-(--bg-muted)/50 px-4 py-3.5 sm:px-5">
+        <div
+          class="mb-4 rounded-xl border border-(--border-color)/70 bg-(--bg-muted)/50 px-4 py-3.5 sm:px-5"
+        >
           <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div class="min-w-0">
               <div class="flex items-center gap-2">
@@ -117,7 +118,9 @@
             <template #cell-store="{ row }">
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-medium whitespace-nowrap text-(--text-main)">{{ row.name }}</span>
+                  <span class="font-medium whitespace-nowrap text-(--text-main)">{{
+                    row.name
+                  }}</span>
                   <span
                     class="shrink-0 rounded-md border border-(--border-color) bg-(--bg-muted) px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap text-(--text-secondary)"
                   >
@@ -153,10 +156,18 @@
             </template>
 
             <template #cell-stats="{ row }">
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs whitespace-nowrap text-(--text-secondary)">
-                <span>{{ t('member.storeStatsMembers', '{count} 名成员', { count: row.memberCount || 0 }) }}</span>
-                <span>{{ t('member.storeStatsSales', '{count} 名销售', { count: row.salesCount || 0 }) }}</span>
-                <span>{{ t('member.storeStatsOrders', '{count} 笔订单', { count: row.orderCount || 0 }) }}</span>
+              <div
+                class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs whitespace-nowrap text-(--text-secondary)"
+              >
+                <span>{{
+                  t('member.storeStatsMembers', '{count} 名成员', { count: row.memberCount || 0 })
+                }}</span>
+                <span>{{
+                  t('member.storeStatsSales', '{count} 名销售', { count: row.salesCount || 0 })
+                }}</span>
+                <span>{{
+                  t('member.storeStatsOrders', '{count} 笔订单', { count: row.orderCount || 0 })
+                }}</span>
               </div>
             </template>
 
@@ -173,7 +184,11 @@
                   class="size-1.5 shrink-0 rounded-full"
                   :class="row.isActive ? 'bg-(--color-success-text)' : 'bg-(--text-muted)'"
                 />
-                {{ row.isActive ? t('member.statusActive', '启用中') : t('member.statusDisabled', '已停用') }}
+                {{
+                  row.isActive
+                    ? t('member.statusActive', '启用中')
+                    : t('member.statusDisabled', '已停用')
+                }}
               </span>
             </template>
 
@@ -187,7 +202,12 @@
                 >
                   {{ t('member.storeInventoryBtn', '门店现货') }}
                 </AppButton>
-                <AppButton v-if="canManageStores" variant="ghost" size="sm" @click="openEditModal(row)">
+                <AppButton
+                  v-if="canManageStores"
+                  variant="ghost"
+                  size="sm"
+                  @click="openEditModal(row)"
+                >
                   {{ t('member.actionEdit', '编辑') }}
                 </AppButton>
                 <AppButton
@@ -213,7 +233,10 @@
             <AppIcon name="spinner" class="mr-2 size-4 animate-spin" />
             {{ t('common.loading', '加载中...') }}
           </div>
-          <div v-else-if="stores.length === 0" class="py-12 text-center text-sm text-(--text-muted)">
+          <div
+            v-else-if="stores.length === 0"
+            class="py-12 text-center text-sm text-(--text-muted)"
+          >
             {{ t('member.storeEmpty', '暂无门店记录，点击右上角新建首家门店') }}
           </div>
           <div v-else class="divide-y divide-(--border-color)">
@@ -228,7 +251,10 @@
                       {{ store.code }}
                     </span>
                   </div>
-                  <div v-if="store.region || store.address" class="mt-1 text-xs text-(--text-muted)">
+                  <div
+                    v-if="store.region || store.address"
+                    class="mt-1 text-xs text-(--text-muted)"
+                  >
                     {{ [store.region, store.address].filter(Boolean).join(' · ') }}
                   </div>
                 </div>
@@ -240,7 +266,11 @@
                       : 'bg-(--bg-muted) text-(--text-muted)'
                   "
                 >
-                  {{ store.isActive ? t('member.statusActive', '启用中') : t('member.statusDisabled', '已停用') }}
+                  {{
+                    store.isActive
+                      ? t('member.statusActive', '启用中')
+                      : t('member.statusDisabled', '已停用')
+                  }}
                 </span>
               </div>
 
@@ -259,8 +289,12 @@
                       : t('member.storeInventoryHqBadge', '共享总仓')
                   }}
                 </span>
-                <span>{{ t('member.storeStatsMembers', '{count} 名成员', { count: store.memberCount || 0 }) }}</span>
-                <span>{{ t('member.storeStatsOrders', '{count} 笔订单', { count: store.orderCount || 0 }) }}</span>
+                <span>{{
+                  t('member.storeStatsMembers', '{count} 名成员', { count: store.memberCount || 0 })
+                }}</span>
+                <span>{{
+                  t('member.storeStatsOrders', '{count} 笔订单', { count: store.orderCount || 0 })
+                }}</span>
               </div>
 
               <div
@@ -319,7 +353,9 @@
       <!-- 门店新建 / 编辑弹窗 -->
       <Modal
         v-model="showFormModal"
-        :title="editingStore ? t('member.storeEdit', '编辑门店') : t('member.storeCreate', '新建门店')"
+        :title="
+          editingStore ? t('member.storeEdit', '编辑门店') : t('member.storeCreate', '新建门店')
+        "
         size="md"
         :closable="!submitting"
         :close-on-backdrop="!submitting"
@@ -343,10 +379,7 @@
               :label="t('member.storeRegion', '所在区域')"
               :placeholder="t('member.storeRegionPlaceholder', '例如 浙江·杭州（选填）')"
             />
-            <AppInput
-              v-model="form.phone"
-              :label="t('member.storePhone', '联系电话')"
-            />
+            <AppInput v-model="form.phone" :label="t('member.storePhone', '联系电话')" />
           </div>
           <AppInput v-model="form.address" :label="t('member.storeAddress', '门店地址')" />
 
@@ -385,7 +418,9 @@
 
             <label v-if="editingStore" class="flex cursor-pointer items-center gap-2.5 pt-1">
               <AppCheckbox v-model="form.isActive" />
-              <span class="text-sm text-(--text-main)">{{ t('member.statusActive', '启用中') }}</span>
+              <span class="text-sm text-(--text-main)">{{
+                t('member.statusActive', '启用中')
+              }}</span>
             </label>
           </div>
 
@@ -436,6 +471,7 @@ import { useStores } from '@/composables/useStores';
 import { useStoreInventory } from '@/composables/useStoreInventory';
 import { useAccessControl } from '@/composables/useAccessControl';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
+import { useAIPageContext } from '@/composables/useAIPageContext';
 import { useI18n } from '@/composables/useI18n';
 import { ErrorCode } from '@/utils/error-codes';
 import ManagementListShell from '@/design-system/patterns/ManagementListShell.vue';
@@ -482,6 +518,22 @@ const currentPage = ref(1);
 const showInventoryModal = ref(false);
 const activeInventoryStore = ref(null);
 const showTransfersModal = ref(false);
+useAIPageContext({
+  path: '/admin/stores',
+  pageTitle: () => t('router.store_management', '门店管理'),
+  selectedId: () => {
+    if (showTransfersModal.value) return null;
+    if (showInventoryModal.value && activeInventoryStore.value?.id) {
+      return String(activeInventoryStore.value.id);
+    }
+    return null;
+  },
+  selectedType: () => {
+    if (showTransfersModal.value) return 'store_transfer';
+    if (showInventoryModal.value && activeInventoryStore.value?.id) return 'store';
+    return 'store';
+  },
+});
 let hasMountedOnce = false;
 let lastStoresVersion = getTopicVersion('stores');
 let stopStoresSubscription = null;
@@ -533,7 +585,13 @@ const tableColumns = computed(() => [
   { key: 'inventory', label: t('member.storeCrossViewLabel', '库存与跨店策略'), minWidth: '175px' },
   { key: 'stats', label: t('member.colActivity', '规模与订单'), minWidth: '190px' },
   { key: 'status', label: t('member.colStatus', '状态'), kind: 'status', minWidth: '96px' },
-  { key: 'actions', label: t('member.colActions', '操作'), align: 'right', nowrap: true, minWidth: '140px' },
+  {
+    key: 'actions',
+    label: t('member.colActions', '操作'),
+    align: 'right',
+    nowrap: true,
+    minWidth: '140px',
+  },
 ]);
 
 const crossViewOptions = computed(() => [

@@ -198,7 +198,16 @@ export class GoodsOverviewRepository {
     }
 
     const havingClause = shortageOnly ? 'HAVING shortage > 0' : 'HAVING total_demand > 0';
-    const sql = `
+    const paginated = filters.limit !== undefined || filters.page !== undefined;
+    const rawPage = Number.parseInt(String(filters.page ?? '1'), 10);
+    const rawLimit = Number.parseInt(String(filters.limit ?? '10'), 10);
+    const safePage = Number.isFinite(rawPage) && rawPage > 0 ? Math.min(50, rawPage) : 1;
+    const safeLimit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(GOODS_OVERVIEW_MAX_ROWS, rawLimit)
+        : GOODS_OVERVIEW_MAX_ROWS;
+    const offset = Math.min(GOODS_OVERVIEW_MAX_ROWS, (safePage - 1) * safeLimit);
+    const baseSelectSql = `
       WITH active_demand AS MATERIALIZED (
         SELECT *
         FROM variant_demand_projection
@@ -243,20 +252,44 @@ export class GoodsOverviewRepository {
       WHERE ${whereClause}
       GROUP BY vdp.variant_id
       ${havingClause}
-      ORDER BY ${orderBy}
-      LIMIT ?
     `;
 
-    const { results } = await this.db
-      .prepare(sql)
-      .bind(...bindParams, GOODS_OVERVIEW_MAX_ROWS)
-      .all();
-    if ((results || []).length >= GOODS_OVERVIEW_MAX_ROWS) {
-      console.warn(
-        `[GoodsOverview] result capped at ${GOODS_OVERVIEW_MAX_ROWS} rows — consider pagination`
-      );
+    if (!paginated) {
+      const { results } = await this.db
+        .prepare(`${baseSelectSql} ORDER BY ${orderBy} LIMIT ?`)
+        .bind(...bindParams, GOODS_OVERVIEW_MAX_ROWS)
+        .all();
+      if ((results || []).length >= GOODS_OVERVIEW_MAX_ROWS) {
+        console.warn(
+          `[GoodsOverview] result capped at ${GOODS_OVERVIEW_MAX_ROWS} rows — consider pagination`
+        );
+      }
+      return (results || []).map((row) => this._mapItem(row));
     }
-    return (results || []).map((row) => this._mapItem(row));
+
+    const effectiveLimit = Math.max(
+      1,
+      Math.min(safeLimit, GOODS_OVERVIEW_MAX_ROWS - offset || safeLimit)
+    );
+    const [countRow, { results = [] } = {}] = await Promise.all([
+      this.db
+        .prepare(`SELECT COUNT(*) AS total FROM (${baseSelectSql})`)
+        .bind(...bindParams)
+        .first(),
+      offset >= GOODS_OVERVIEW_MAX_ROWS
+        ? Promise.resolve({ results: [] })
+        : this.db
+            .prepare(`${baseSelectSql} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
+            .bind(...bindParams, effectiveLimit, offset)
+            .all(),
+    ]);
+
+    return {
+      items: (results || []).map((row) => this._mapItem(row)),
+      total: Number(countRow?.total || 0),
+      page: safePage,
+      limit: safeLimit,
+    };
   }
 
   async getAvailableFilters() {
@@ -389,9 +422,7 @@ export class GoodsOverviewRepository {
         )
         .bind()
         .all(),
-      statusOrderStmt?.bind
-        ? statusOrderStmt.bind().all()
-        : Promise.resolve({ results: null }),
+      statusOrderStmt?.bind ? statusOrderStmt.bind().all() : Promise.resolve({ results: null }),
     ]);
 
     const row = mainResult?.results?.[0] || {};

@@ -40,6 +40,66 @@ export class AlbumRepository {
   }
 
   /**
+   * AI 只读相册检索：分页 + 可选名称关键字，关联统计仅计 is_deleted = 0 文件
+   */
+  async searchForAI({ search = '', page = 1, limit = 10 } = {}) {
+    const safePage = Math.min(50, Math.max(1, Math.trunc(Number(page) || 1)));
+    const safeLimit = Math.min(20, Math.max(1, Math.trunc(Number(limit) || 10)));
+    const offset = (safePage - 1) * safeLimit;
+    const conditions = ['1=1'];
+    const bindings = [];
+
+    const trimmedSearch = String(search || '').trim();
+    if (trimmedSearch) {
+      const escaped = trimmedSearch.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      conditions.push(
+        `(a.name LIKE ? ESCAPE '\\' OR COALESCE(a.description, '') LIKE ? ESCAPE '\\')`
+      );
+      bindings.push(`%${escaped}%`, `%${escaped}%`);
+    }
+
+    const whereClause = ` WHERE ${conditions.join(' AND ')}`;
+    const [countRow, { results = [] } = {}] = await Promise.all([
+      this.db
+        .prepare(`SELECT COUNT(*) AS total FROM albums a${whereClause}`)
+        .bind(...bindings)
+        .first(),
+      this.db
+        .prepare(
+          `SELECT a.id, a.name, a.description, a.is_public, a.created_at, a.updated_at,
+                  COALESCE(af_agg.file_count, 0) AS file_count
+           FROM albums a
+           LEFT JOIN (
+             SELECT af.album_id, COUNT(*) AS file_count
+             FROM album_files af
+             JOIN files f ON f.id = af.file_id AND f.is_deleted = 0
+             GROUP BY af.album_id
+           ) af_agg ON af_agg.album_id = a.id
+           ${whereClause}
+           ORDER BY a.updated_at DESC, a.id DESC
+           LIMIT ? OFFSET ?`
+        )
+        .bind(...bindings, safeLimit, offset)
+        .all(),
+    ]);
+
+    return {
+      items: (results || []).map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description || null,
+        isPublic: Boolean(row.is_public),
+        fileCount: Number(row.file_count || 0),
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      })),
+      total: Number(countRow?.total || 0),
+      page: safePage,
+      limit: safeLimit,
+    };
+  }
+
+  /**
    * 获取相册列表（带 LIMIT 防护）
    */
   async findAll({ limit = DEFAULT_ALBUM_LIST_LIMIT } = {}) {
@@ -186,7 +246,9 @@ export class AlbumRepository {
 
     let baseSortOrder = 0;
     const maxOrderStmt = this.db
-      .prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM album_files WHERE album_id = ?')
+      .prepare(
+        'SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM album_files WHERE album_id = ?'
+      )
       .bind(albumId);
     if (typeof maxOrderStmt?.first === 'function') {
       const maxRow = await maxOrderStmt.first();
@@ -219,7 +281,9 @@ export class AlbumRepository {
     const uniqueIds = [...new Set((fileIds || []).filter(Boolean))];
     for (const fileIdChunk of chunkArray(uniqueIds, 90)) {
       await this.db
-        .prepare(`DELETE FROM album_files WHERE album_id = ? AND file_id IN ${inClause(fileIdChunk)}`)
+        .prepare(
+          `DELETE FROM album_files WHERE album_id = ? AND file_id IN ${inClause(fileIdChunk)}`
+        )
         .bind(albumId, ...fileIdChunk)
         .run();
     }

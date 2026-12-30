@@ -67,14 +67,17 @@ describe('executeAITool - variant aware tools', () => {
       { productRepo, authzUser: ADMIN_AUTHZ_USER }
     );
 
-    expect(productRepo.search).toHaveBeenCalledWith({
-      search: 'tee',
-      category: undefined,
-      brand: 'KK',
-      status: 'active',
-      limit: 20,
-      page: 1,
-    });
+    expect(productRepo.search).toHaveBeenCalledWith(
+      {
+        search: 'tee',
+        category: undefined,
+        brand: 'KK',
+        status: 'active',
+        limit: 20,
+        page: 1,
+      },
+      { includeFilters: false }
+    );
     expect(result.scope).toEqual(
       expect.objectContaining({
         status: 'active',
@@ -109,7 +112,9 @@ describe('executeAITool - variant aware tools', () => {
       brand: 'ACME',
       category: 'Shoes',
       status: 'active',
+      productId: undefined,
       limit: 20,
+      page: 1,
     });
     expect(result).toEqual(
       expect.objectContaining({
@@ -260,6 +265,8 @@ describe('executeAITool - variant aware tools', () => {
       brand: '',
       shortageOnly: true,
       sort: 'shortage',
+      limit: 2,
+      page: 1,
     });
   });
 

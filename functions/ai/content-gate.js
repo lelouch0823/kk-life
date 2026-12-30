@@ -6,7 +6,7 @@
  *
  * @module ai/content-gate
  */
-import { AI_TOOLS } from '../api/utils/ai-prompts.js';
+import { AI_TOOLS } from './tools/registry.js';
 
 export const DEFAULT_TOOL_NAMES = Object.freeze(
   Array.from(new Set(AI_TOOLS.map((tool) => tool?.function?.name).filter(Boolean)))

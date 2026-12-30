@@ -15,6 +15,19 @@ import { CustomerRepository } from '../repositories/CustomerRepository.js';
 import { GoodsOverviewRepository } from '../repositories/GoodsOverviewRepository.js';
 import { PurchaseOrderRepository } from '../repositories/PurchaseOrderRepository.js';
 import { PurchaseOrderService } from './PurchaseOrderService.js';
+import { InventoryDashboardRepository } from '../repositories/InventoryDashboardRepository.js';
+import { StocktakeService } from './StocktakeService.js';
+import { PaymentRepository } from '../repositories/PaymentRepository.js';
+import { StoreRepository } from '../repositories/StoreRepository.js';
+import { StoreInventoryService } from './StoreInventoryService.js';
+import { CategoryRepository } from '../repositories/CategoryRepository.js';
+import { PriceRuleRepository } from '../repositories/PriceRuleRepository.js';
+import { NotificationRepository } from '../repositories/NotificationRepository.js';
+import { SearchRepository } from '../repositories/SearchRepository.js';
+import { AuditLogRepository } from '../repositories/AuditLogRepository.js';
+import { FileRepository } from '../repositories/FileRepository.js';
+import { SpaceRepository } from '../repositories/SpaceRepository.js';
+import { AlbumRepository } from '../repositories/AlbumRepository.js';
 import { callAIStream, callAI, parseSSEChunk } from '../utils/ai-utils.js';
 import { runAIStreamEngine } from '../ai/stream-engine.js';
 import { createAIActionService } from '../ai/action-service.js';
@@ -86,11 +99,31 @@ export class AIService {
       goodsOverviewRepo: deps.goodsOverviewRepo || new GoodsOverviewRepository(db),
       purchaseOrderRepo: deps.purchaseOrderRepo || new PurchaseOrderRepository(db),
       purchaseOrderService: deps.purchaseOrderService || new PurchaseOrderService(db),
+      inventoryDashboardRepo: deps.inventoryDashboardRepo || new InventoryDashboardRepository(db),
+      stocktakeService: deps.stocktakeService || new StocktakeService(db),
+      paymentRepo: deps.paymentRepo || new PaymentRepository(db),
+      storeRepo: deps.storeRepo || new StoreRepository(db),
+      storeInventoryService: deps.storeInventoryService || new StoreInventoryService(db),
+      categoryRepo: deps.categoryRepo || new CategoryRepository(db),
+      priceRuleRepo: deps.priceRuleRepo || new PriceRuleRepository(db),
+      notificationRepo: deps.notificationRepo || new NotificationRepository(db),
+      searchRepo: deps.searchRepo || new SearchRepository(db),
+      auditLogRepo: deps.auditLogRepo || new AuditLogRepository(db),
+      fileRepo: deps.fileRepo || new FileRepository(db),
+      spaceRepo: deps.spaceRepo || new SpaceRepository(db),
+      albumRepo: deps.albumRepo || new AlbumRepository(db),
     };
   }
 
   /** @private 尝试处理 action */
-  async _tryHandleAction({ latestUserText, clientContext, actionSessionId = null, user, c, runtimeEnv }) {
+  async _tryHandleAction({
+    latestUserText,
+    clientContext,
+    actionSessionId = null,
+    user,
+    c,
+    runtimeEnv,
+  }) {
     const orderCreationService = new OrderCreationService(this.db);
     const actionService = createAIActionService();
     return actionService.handleTurn({
@@ -401,13 +434,31 @@ export class AIService {
         };
       }
 
-      // 常规 AI 调用
+      // 常规 AI 调用（复用请求准备阶段已按 RBAC 过滤的工具列表，保证 <capabilities> 与实际上下文工具 100% 一致）
       const tools =
-        visionFirst || safetyCheck.disableTools ? [] : await filterAIToolsForUser(AI_TOOLS, user);
+        visionFirst || safetyCheck.disableTools
+          ? []
+          : Array.isArray(ctx.availableTools)
+            ? ctx.availableTools
+            : await filterAIToolsForUser(AI_TOOLS, user);
       const allowedToolNames = new Set(tools.map((t) => t?.function?.name).filter(Boolean));
       const resolveToolActionScope = (action) => resolveActionScope(user, action);
       const maxToolRounds = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOL_ROUNDS, 3);
       const maxToolsPerRound = normalizePositiveLimit(runtimeEnv.AI_MAX_TOOLS_PER_ROUND, 8);
+      const toolRuntimeContext = {
+        ...this.repos,
+        db: this.db,
+        c,
+        env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
+        authzUser: user,
+        authzContext: {
+          user,
+          c,
+          env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
+          resolveActionScope: resolveToolActionScope,
+          allowedToolNames,
+        },
+      };
 
       let response = null;
       let totalRetries = 0;
@@ -448,23 +499,10 @@ export class AIService {
             ...assistantMessage,
             tool_calls: roundCalls,
           });
-          const orchestrated = await executeToolCalls(
-            messages,
-            roundCalls,
-            {
-              ...this.repos,
-              authzUser: user,
-              authzContext: {
-                user,
-                resolveActionScope: resolveToolActionScope,
-                allowedToolNames,
-              },
-            },
-            {
-              runtimeEnv: envWithSignal,
-              requestContext,
-            }
-          );
+          const orchestrated = await executeToolCalls(messages, roundCalls, toolRuntimeContext, {
+            runtimeEnv: envWithSignal,
+            requestContext,
+          });
           for (const toolName of orchestrated?.executedToolNames || []) {
             executedToolNameSet.add(toolName);
           }
@@ -658,14 +696,23 @@ export class AIService {
 
       // 常规流式调用
       const tools =
-        visionFirst || safetyCheck.disableTools ? [] : await filterAIToolsForUser(AI_TOOLS, user);
+        visionFirst || safetyCheck.disableTools
+          ? []
+          : Array.isArray(ctx.availableTools)
+            ? ctx.availableTools
+            : await filterAIToolsForUser(AI_TOOLS, user);
       const allowedToolNames = new Set(tools.map((t) => t?.function?.name).filter(Boolean));
       const resolveToolActionScope = (action) => resolveActionScope(user, action);
       const executeTool = createStreamToolExecutor({
         ...this.repos,
+        db: this.db,
+        c,
+        env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
         authzUser: user,
         authzContext: {
           user,
+          c,
+          env: { ...(c?.env || {}), ...envWithSignal, DB: this.db },
           resolveActionScope: resolveToolActionScope,
           allowedToolNames,
         },

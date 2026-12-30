@@ -57,7 +57,9 @@
 
         <template #main>
           <!-- 筛选 -->
-          <div class="mb-4 flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
+          <div
+            class="mb-4 flex items-center gap-2 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0"
+          >
             <AppButton
               v-for="f in statusFilters"
               :key="f.value"
@@ -368,6 +370,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onActivated, onDeactivated, onUnmounted } from 'vue';
 import { useI18n } from '@/composables/useI18n';
+import { useAIPageContext } from '@/composables/useAIPageContext';
 import { useToast } from '@/composables/useToast';
 import { useAuth } from '@/composables/useAuth';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
@@ -474,6 +477,12 @@ const detailColumns = computed(() => [
 // ─── 详情状态 ───────────────────────────────────────────
 
 const selectedStocktake = ref(null);
+useAIPageContext({
+  path: '/admin/stocktakes',
+  pageTitle: () => t('router.stocktakes', '库存盘点'),
+  selectedId: () => (selectedStocktake.value?.id ? String(selectedStocktake.value.id) : null),
+  selectedType: () => (selectedStocktake.value?.id ? 'stocktake' : null),
+});
 const isEditing = ref(false);
 const editValues = ref({});
 const saving = ref(false);
@@ -690,13 +699,20 @@ async function handleSaveItems() {
     if (items.length === 0) {
       // 全部为空时不能静默返回：退出编辑态并提示，否则像"点了没反应"
       isEditing.value = false;
-      addToast({ message: t('stocktake.toast.nothingCounted', '尚未填写任何实盘数量'), type: 'info' });
+      addToast({
+        message: t('stocktake.toast.nothingCounted', '尚未填写任何实盘数量'),
+        type: 'info',
+      });
       return;
     }
 
     const stocktakeId = selectedStocktake.value.id;
     // 后端单次上限 500 条：自动切片串行提交并按批次独立跟踪幂等键
-    for (let offset = 0, batchIndex = 0; offset < items.length; offset += STOCKTAKE_ITEM_BATCH_SIZE, batchIndex += 1) {
+    for (
+      let offset = 0, batchIndex = 0;
+      offset < items.length;
+      offset += STOCKTAKE_ITEM_BATCH_SIZE, batchIndex += 1
+    ) {
       const batchItems = items.slice(offset, offset + STOCKTAKE_ITEM_BATCH_SIZE);
       const tracker = getSaveBatchTracker(batchIndex);
       const idempotencyKey = tracker.resolve({
@@ -767,7 +783,10 @@ async function confirmAdjust() {
       adjustStocktakeIdem.reset();
     }
     // 透出后端业务错误（如"盘点调整正在执行中"），不能统一吞成固定文案
-    addToast({ message: extractErrorMessage(err, t('stocktake.toast.adjustFailed')), type: 'error' });
+    addToast({
+      message: extractErrorMessage(err, t('stocktake.toast.adjustFailed')),
+      type: 'error',
+    });
   } finally {
     adjusting.value = false;
   }
