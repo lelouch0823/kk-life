@@ -145,6 +145,22 @@
               </AppButton>
 
               <AppButton
+                variant="ghost"
+                size="sm"
+                icon-only
+                shape="pill"
+                data-testid="sales-ai-trigger-shell"
+                :aria-label="t('sales.ai.trigger')"
+                :title="t('sales.ai.trigger')"
+                class="sales-spring-press relative h-9 w-10 text-(--text-main)"
+                @click="openSalesAI"
+              >
+                <template #icon-left>
+                  <AppIcon name="sparkles" class="size-5" />
+                </template>
+              </AppButton>
+
+              <AppButton
                 v-if="isSpacesRoot"
                 variant="primary"
                 size="sm"
@@ -231,6 +247,8 @@
         <!-- 全局预订袋抽屉 -->
         <SalesPreorderBagDrawer />
 
+        <SalesAIChatDrawer v-if="aiDrawerLoaded" v-model:open="aiDrawerOpen" />
+
         <!-- 全局抛物线飞入预订袋动画叠加层 -->
         <SalesFlyToBagOverlay />
 
@@ -242,7 +260,17 @@
 </template>
 
 <script setup>
-import { ref, reactive, nextTick, onMounted, onUnmounted, computed, provide, watch } from 'vue';
+import {
+  ref,
+  reactive,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  computed,
+  provide,
+  watch,
+  defineAsyncComponent,
+} from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
 import { useAuth } from '@/composables/useAuth';
@@ -251,6 +279,10 @@ import { useModalStack } from '@/composables/useModalStack';
 import { usePushNotification } from '@/composables/usePushNotification';
 import { useSalesOrderApi } from '@/composables/sales/useSalesOrderApi';
 import { useSalesOrderPulse } from '@/composables/sales/useSalesOrderPulse';
+
+const SalesAIChatDrawer = defineAsyncComponent(
+  () => import('@/components/sales/SalesAIChatDrawer.vue')
+);
 import { useSalesOrderStateMachine } from '@/composables/sales/useSalesOrderStateMachine';
 import { useNotifications } from '@/composables/useNotifications';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
@@ -494,6 +526,13 @@ const bottomNavItems = computed(() => [
     active: isSpacesPage.value,
   },
 ]);
+
+const aiDrawerOpen = ref(false);
+const aiDrawerLoaded = ref(false);
+const openSalesAI = () => {
+  aiDrawerLoaded.value = true;
+  aiDrawerOpen.value = true;
+};
 
 let pendingBadgeRequestId = 0;
 let ordersRequestSeq = 0;

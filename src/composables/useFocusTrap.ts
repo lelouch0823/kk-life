@@ -127,11 +127,13 @@ export function useFocusTrap(options: UseFocusTrapOptions) {
     listenerAttached = false;
   };
 
+  let isUnmounted = false;
+
   const focusInitial = (): void => {
     const strategy = resolveAutoFocus();
     if (strategy === 'none') return;
     nextTick(() => {
-      if (!active.value) return;
+      if (isUnmounted || !active.value || typeof HTMLElement === 'undefined') return;
       const surface = getContainer();
       if (!surface) return;
       if (strategy === 'container') {
@@ -195,6 +197,7 @@ export function useFocusTrap(options: UseFocusTrapOptions) {
   );
 
   onUnmounted(() => {
+    isUnmounted = true;
     detach();
   });
 

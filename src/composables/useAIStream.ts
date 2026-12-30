@@ -210,7 +210,8 @@ export function reduceAIStreamEvent(
   return false;
 }
 
-export function useAIStream() {
+export function useAIStream(options: { endpoint?: string } = {}) {
+  const defaultEndpoint = options.endpoint || API_URLS.AI.STREAM;
   const { t } = useI18n();
   const { addToast } = useToast();
   const { requestAuth } = useRequestAdapters();
@@ -263,10 +264,13 @@ export function useAIStream() {
   const stream = async ({
     messages,
     context,
+    endpoint,
   }: {
     messages: unknown[];
     context: Record<string, unknown>;
+    endpoint?: string;
   }): Promise<void> => {
+    const targetEndpoint = endpoint || defaultEndpoint;
     const requestSeq = ++activeStreamSeq;
     stopActiveStreamHandles();
     const currentController = new AbortController();
@@ -412,7 +416,7 @@ export function useAIStream() {
     };
 
     try {
-      const response = await requestAuth(API_URLS.AI.STREAM, {
+      const response = await requestAuth(targetEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages, context }),

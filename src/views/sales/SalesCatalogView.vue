@@ -74,6 +74,22 @@
             </template>
           </AppButton>
 
+          <AppButton
+            variant="ghost"
+            size="sm"
+            icon-only
+            shape="pill"
+            data-testid="sales-ai-trigger-catalog"
+            :aria-label="t('sales.ai.trigger')"
+            :title="t('sales.ai.trigger')"
+            class="sales-spring-press relative h-9 w-10 text-(--text-main) hover:bg-(--bg-hover) after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']"
+            @click="openSalesAI"
+          >
+            <template #icon-left>
+              <AppIcon name="sparkles" class="size-[19px]" />
+            </template>
+          </AppButton>
+
           <span aria-hidden="true" class="mx-0.5 h-4 w-px shrink-0 bg-(--border-color)" />
 
           <router-link
@@ -499,6 +515,7 @@
       :preview-facets="previewDrawerFacetsFn"
       @apply="handleApplyFilters"
     />
+    <SalesAIChatDrawer v-if="aiDrawerLoaded" v-model:open="aiDrawerOpen" />
   </div>
 </template>
 
@@ -514,6 +531,7 @@ import {
   onDeactivated,
   onMounted,
   watch,
+  defineAsyncComponent,
 } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from '@/composables/useI18n';
@@ -546,6 +564,11 @@ import SalesProductCard from '@/design-system/composed/sales/SalesProductCard.vu
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 import SalesFilterDrawer from '@/components/sales/SalesFilterDrawer.vue';
 import SalesOrderPulseCard from '@/components/sales/SalesOrderPulseCard.vue';
+
+// AI 助手抽屉按需懒加载：仅在用户首次点击顶栏 AI 按钮后才下载与挂载
+const SalesAIChatDrawer = defineAsyncComponent(
+  () => import('@/components/sales/SalesAIChatDrawer.vue')
+);
 
 defineOptions({ name: 'SalesCatalogView' });
 
@@ -615,6 +638,12 @@ const { isScrolled } = useSalesScrollChrome({ stuckThreshold: 12 });
 const isRefetching = computed(() => loading.value && products.value.length > 0);
 
 const filterDrawerOpen = ref(false);
+const aiDrawerOpen = ref(false);
+const aiDrawerLoaded = ref(false);
+const openSalesAI = () => {
+  aiDrawerLoaded.value = true;
+  aiDrawerOpen.value = true;
+};
 const quickFilterStripRef = ref(null);
 const handlePulseBrowse = () => {
   const target = quickFilterStripRef.value;
