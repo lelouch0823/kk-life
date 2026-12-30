@@ -42,6 +42,48 @@ describe('reduceAIChatSessionEvent', () => {
     expect(next.streamPhase).toBe('idle');
   });
 
+  it.each([
+    ['action_cancelled', 'cancelled', '已取消当前创建操作。'],
+    ['action_denied', 'denied', '当前账号没有执行该 AI 写操作的权限。'],
+    ['action_conflict', 'conflict', '该操作正在提交中，请勿重复确认。'],
+  ])(
+    'handles terminal event %s by clearing card and appending assistant message',
+    (type, status, message) => {
+      const withCard = reduceAIChatSessionEvent(
+        { type: 'action_preview', data: { sessionId: 'act-9', summary: { name: 'x' } } },
+        createInitialAIChatSessionState()
+      );
+      const next = reduceAIChatSessionEvent(
+        { type, data: { sessionId: 'act-9', message, successMessage: message } },
+        withCard
+      );
+
+      expect(next.actionState.card).toBeNull();
+      expect(next.actionState.status).toBe(status);
+      expect(next.toolStatus).toBe('');
+      expect(next.fullContent).toBe(message);
+      expect(next.displayedContent).toBe(message);
+      expect(finalizeAIChatSessionState(next).finalAssistantContent).toBe(message);
+    }
+  );
+
+  it('falls back to successMessage for terminal action events and defaults for empty payloads', () => {
+    const denied = reduceAIChatSessionEvent(
+      { type: 'action_denied', data: { successMessage: '无权限执行该操作' } },
+      createInitialAIChatSessionState()
+    );
+    expect(denied.fullContent).toBe('无权限执行该操作');
+    expect(denied.actionState.card).toBeNull();
+
+    const fallbackConflict = reduceAIChatSessionEvent(
+      { type: 'action_conflict', data: {} },
+      createInitialAIChatSessionState()
+    );
+    expect(fallbackConflict.fullContent).toBe('');
+    expect(fallbackConflict.streamPhase).toBe('completed');
+    expect(fallbackConflict.actionState.status).toBe('conflict');
+  });
+
   it('finalizes the assistant draft with preserved content and completion status', () => {
     const state = {
       ...createInitialAIChatSessionState(),

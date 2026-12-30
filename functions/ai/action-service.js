@@ -589,6 +589,10 @@ export function createAIActionService(deps = {}) {
 
       if (actionResult.kind === 'action_denied') {
         const entityType = actionResult.payload?.entityType || 'entity';
+        const deniedActionType =
+          actionResult.payload?.actionType ||
+          getActionAdapter(entityType)?.actionType ||
+          `create_${entityType}`;
         if (auditCtx) {
           await scheduleAuditEvent(auditCtx, {
             domain: 'ai-action',
@@ -597,7 +601,7 @@ export function createAIActionService(deps = {}) {
             severity: 'high',
             targetType: entityType,
             targetId: actionResult.payload?.sessionId || sessionId,
-            summary: `Denied AI action create_${entityType}`,
+            summary: `Denied AI action ${deniedActionType}`,
             metadata: {
               sessionId: actionResult.payload?.sessionId || sessionId,
               entityType,

@@ -66,18 +66,22 @@ export class AlbumRepository {
         .first(),
       this.db
         .prepare(
-          `SELECT a.id, a.name, a.description, a.is_public, a.created_at, a.updated_at,
-                  COALESCE(af_agg.file_count, 0) AS file_count
-           FROM albums a
-           LEFT JOIN (
-             SELECT af.album_id, COUNT(*) AS file_count
-             FROM album_files af
-             JOIN files f ON f.id = af.file_id AND f.is_deleted = 0
-             GROUP BY af.album_id
-           ) af_agg ON af_agg.album_id = a.id
-           ${whereClause}
-           ORDER BY a.updated_at DESC, a.id DESC
-           LIMIT ? OFFSET ?`
+          `WITH paged_albums AS MATERIALIZED (
+             SELECT a.id, a.name, a.description, a.is_public, a.created_at, a.updated_at
+             FROM albums a
+             ${whereClause}
+             ORDER BY a.updated_at DESC, a.id DESC
+             LIMIT ? OFFSET ?
+           )
+           SELECT pa.id, pa.name, pa.description, pa.is_public, pa.created_at, pa.updated_at,
+                  (
+                    SELECT COUNT(*)
+                    FROM album_files af
+                    INNER JOIN files f ON f.id = af.file_id AND f.is_deleted = 0
+                    WHERE af.album_id = pa.id
+                  ) AS file_count
+           FROM paged_albums pa
+           ORDER BY pa.updated_at DESC, pa.id DESC`
         )
         .bind(...bindings, safeLimit, offset)
         .all(),

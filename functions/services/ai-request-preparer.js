@@ -11,41 +11,68 @@ import {
   prepareConversationRequest,
   hasImageInLatestUserTurn,
 } from '../ai/conversation-service.js';
-import { inferModelSupportsVisionTools } from '../ai/model-policy.js';
+import {
+  inferModelSupportsVisionTools,
+  isModelAvailable,
+  parseModels,
+  resolveModelOrder,
+} from '../ai/model-policy.js';
 import { createAIRequestContext } from '../ai/request-context.js';
 import { createAITelemetryWriter } from '../ai/telemetry-writer.js';
 import { validateAIRequest } from '../ai/input-validator.js';
 import { parseBooleanFlag, parseNumberValue } from '../ai/config-schema.js';
-import { getActionAdapter } from '../ai/action-registry.js';
+import { listActionAdapters } from '../ai/action-registry.js';
 import { resolveActionScope } from '../lib/hono/_shared/data-scope.js';
 import { evaluateActionPermission } from '../lib/authz/index.js';
 import { AI_MAX_MESSAGES } from '../lib/hono/schemas/ai.js';
 
-const ACTION_ENTITY_TYPES = ['customer', 'order', 'product', 'purchase_order', 'salesperson'];
-
 async function resolveAllowedActionsForUser(user) {
   if (!user || typeof user !== 'object') return [];
+  const adapters = typeof listActionAdapters === 'function' ? listActionAdapters() : [];
+  if (!Array.isArray(adapters) || adapters.length === 0) return [];
   const checks = await Promise.all(
-    ACTION_ENTITY_TYPES.map(async (entityType) => {
+    adapters.map(async (adapter) => {
       try {
-        const adapter = getActionAdapter(entityType);
-        if (!adapter?.requiredPermission) return null;
-        const scope = resolveActionScope(user, adapter.requiredPermission);
-        if (!scope || scope.mode === 'none') return null;
-        const resource =
-          adapter.actionType === 'create_salesperson' ? { target_roles: ['sales'] } : {};
-        const ok = await evaluateActionPermission({
-          user,
-          permission: adapter.requiredPermission,
-          resource,
-        });
-        return ok ? entityType : null;
+        const permissions = [
+          adapter?.requiredPermission,
+          ...(Array.isArray(adapter?.extraPermissions) ? adapter.extraPermissions : []),
+        ].filter(Boolean);
+        if (permissions.length === 0) return null;
+        for (const permission of permissions) {
+          const scope = resolveActionScope(user, permission);
+          if (!scope || scope.mode === 'none') return null;
+        }
+        for (const permission of permissions) {
+          const resource =
+            adapter.actionType === 'create_salesperson' && permission === adapter.requiredPermission
+              ? { target_roles: ['sales'] }
+              : {};
+          const ok = await evaluateActionPermission({
+            user,
+            permission,
+            resource,
+          });
+          if (!ok) return null;
+        }
+        return adapter.entityType || adapter.actionType || null;
       } catch {
         return null;
       }
     })
   );
-  return checks.filter(Boolean);
+  return [...new Set(checks.filter(Boolean))];
+}
+
+/**
+ * 解析当前请求实际首选可用模型（与 request-executor 的冻结顺序 + 冷却熔断跳过逻辑对齐），
+ * 同时兼容 AI_MODELS 列表与单模型 AI_MODEL 配置。
+ */
+export function resolveVisionToolsCandidateModel(env = {}) {
+  const fromModels = parseModels(env?.AI_MODELS);
+  const candidates = fromModels.length > 0 ? fromModels : parseModels(env?.AI_MODEL);
+  if (candidates.length === 0) return '';
+  const ordered = resolveModelOrder(candidates, env);
+  return ordered.find((model) => isModelAvailable(model)) || ordered[0] || '';
 }
 
 /**
@@ -118,14 +145,10 @@ export async function prepareAIRequest({
     resolveAvailableTools(),
   ]);
   const allowedToolNames = availableTools.map((tool) => tool?.function?.name).filter(Boolean);
-  const primaryModel =
-    String(envWithSignal.AI_MODELS || '')
-      .split(/[,，\s]+/)
-      .map((item) => item.trim())
-      .filter(Boolean)[0] || '';
+  const activeCandidateModel = resolveVisionToolsCandidateModel(envWithSignal);
   const visionToolsEnabled =
     hasImageInLatestUserTurn(Array.isArray(rawHistory) ? rawHistory : []) &&
-    inferModelSupportsVisionTools(primaryModel) &&
+    inferModelSupportsVisionTools(activeCandidateModel) &&
     allowedToolNames.length > 0;
   const prepared = await prepareConversationRequest({
     history: rawHistory,

@@ -466,6 +466,26 @@ describe('M1 新增只读工具矩阵', () => {
     expect(await canUseAITool('searchAuditLogs', ADMIN)).toBe(true);
     expect(await canUseAITool('searchAuditLogs', AUDITOR)).toBe(true);
 
+    // M3 防撤权口径：显式 assignments 为空（已撤权）时，绝不回退残存 user.role / user.type 放行 allowedRoles
+    expect(
+      await canUseAITool('searchAuditLogs', {
+        id: 'u-revoked',
+        role: 'auditor',
+        type: 'admin',
+        assignments: [],
+        permissions: ['audit:read'],
+      })
+    ).toBe(false);
+    // 显式 assignments 中已无 auditor 角色时同样拒绝
+    expect(
+      await canUseAITool('searchAuditLogs', {
+        id: 'u-demoted',
+        role: 'auditor',
+        assignments: [{ role: 'viewer', scope_type: 'global', scope_id: '*' }],
+        permissions: ['audit:read'],
+      })
+    ).toBe(false);
+
     const res = await executeAITool(
       'searchAuditLogs',
       { domain: 'ai', page: 2, limit: 5 },

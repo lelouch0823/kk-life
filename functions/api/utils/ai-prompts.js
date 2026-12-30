@@ -218,6 +218,10 @@ const ACTION_ENTITY_LABELS = Object.freeze({
   product: '商品主档',
   purchase_order: '采购单',
   salesperson: '销售员账号',
+  customer_communication: '客户沟通记录',
+  order_transition: '订单状态流转',
+  purchase_order_transition: '采购单状态流转',
+  store_transfer: '门店调拨单',
 });
 
 export const SYSTEM_PROMPT = (date, context = {}, options = {}) => {
@@ -242,7 +246,7 @@ export const SYSTEM_PROMPT = (date, context = {}, options = {}) => {
    - 单轮最多只生成一个写提案草稿；若工具返回“本轮已生成提案”或“提案被拒绝”，按提示引导用户处理当前提案或修正参数，不要反复调用多个提案工具。
    - 对于不在 \`propose_*\` 与只读工具范围内的操作（如删除、作废订单 void、备份恢复、角色提权、修改密钥/设置），坚决拒绝并建议用户前往对应管理页面人工操作。`
     : allowedActions.length > 0
-      ? `4. **受控写操作边界**: 当前账号可通过系统内置的两阶段确认流（信息收集 -> 预览 -> 用户显式确认）发起以下创建草稿：${allowedActions.join('、')}。除系统主动触发的受控创建确认流外，你不得自行声明已完成创建，也必须拒绝任何修改、删除或越权操作请求。`
+      ? `4. **受控写操作边界**: 当前账号可通过系统内置的两阶段确认流（信息收集 -> 预览 -> 用户显式确认）发起以下受控写草稿：${allowedActions.join('、')}。除系统主动触发的受控写确认流外，你不得自行声明已完成创建或修改，也必须拒绝任何超出上述范围的修改、删除或越权操作请求。`
       : `4. **拒绝执行非查询命令**: 如果用户要求修改、删除、创建记录，坚决拒绝并委婉告知当前账号的 AI 助手仅支持数据查询与辅助决策，不包含写权限。`;
 
   const capabilitiesBlock = buildCapabilitiesBlock(options?.allowedToolNames);

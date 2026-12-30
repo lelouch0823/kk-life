@@ -356,6 +356,9 @@ export default {
     },
 
     streamEmptyBody: '响应体为空，无法读取流数据',
+    actionCancelled: '已取消当前写操作。',
+    actionDenied: '当前账号没有执行该 AI 写操作的权限。',
+    actionConflict: '当前写操作存在并发或状态冲突，请稍后重试。',
     assistant: 'AI 助手',
     subtitle: '全能数据统计助手',
     placeholder: '询问订单、客户、销售、空间或文件统计...',

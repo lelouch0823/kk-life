@@ -9,6 +9,7 @@
  * @module ai/provider-client
  */
 import { parseNumberValue } from './config-schema.js';
+import { inferModelSupportsVisionTools } from './model-policy.js';
 import { executeAIRequest, getRateLimitStatus } from './request-executor.js';
 import { createStructuredAbortError } from './request-context.js';
 import { consumeSSEStream, parseSSEChunk } from './sse-parser.js';
@@ -19,6 +20,36 @@ import {
 } from '../lib/hono/_shared/url-security.js';
 
 export { getRateLimitStatus, parseSSEChunk };
+
+function messagesContainImage(messages = []) {
+  if (!Array.isArray(messages)) return false;
+  return messages.some((msg) => {
+    const content = msg?.content;
+    if (Array.isArray(content)) {
+      return content.some(
+        (part) =>
+          part?.type === 'image_url' ||
+          part?.type === 'input_image' ||
+          (part?.type === 'image' && Boolean(part?.source || part?.image_url || part?.data))
+      );
+    }
+    if (content && typeof content === 'object') {
+      return content.type === 'image_url' || content.type === 'input_image';
+    }
+    return false;
+  });
+}
+
+/**
+ * 出站前按当前实际命中的模型动态裁剪工具：
+ * 多模态对话若因熔断冷却或 429/5xx 故障切换到非 vision+tools 白名单备模，自动剥离 tools/tool_choice，
+ * 避免向上游不支持工具调用的多模态模型发送 tools 导致 400 失败。
+ */
+function resolveToolsForTargetModel(model, safeTools, messages) {
+  if (!Array.isArray(safeTools) || safeTools.length === 0) return [];
+  if (!messagesContainImage(messages)) return safeTools;
+  return inferModelSupportsVisionTools(model) ? safeTools : [];
+}
 
 const DEFAULT_AI_REQUEST_TIMEOUT_MS = 30000;
 const DEFAULT_AI_STREAM_TIMEOUT_MS = 60000;
@@ -58,7 +89,8 @@ function resolveCallOptions(optionsOrModelIndex, env) {
       signal: env?.AI_REQUEST_SIGNAL,
     };
   }
-  const opts = optionsOrModelIndex && typeof optionsOrModelIndex === 'object' ? optionsOrModelIndex : {};
+  const opts =
+    optionsOrModelIndex && typeof optionsOrModelIndex === 'object' ? optionsOrModelIndex : {};
   return {
     modelIndex: Number.isFinite(Number(opts.modelIndex)) ? Number(opts.modelIndex) : 0,
     signal: opts.requestContext?.signal || opts.signal || env?.AI_REQUEST_SIGNAL,
@@ -92,22 +124,24 @@ export async function callAI(messages, tools, env, optionsOrModelIndex = 0) {
     env,
     optionsOrModelIndex,
     async ({ model, apiKey, apiUrl, signal }) => {
-    const { targetUrl, fetchOptions } = buildAICompletionFetchOptions({
-      apiUrl,
-      apiKey,
-      payload: {
-        model,
-        messages,
-        tools: safeTools.length > 0 ? safeTools : undefined,
-        tool_choice: safeTools.length > 0 ? 'auto' : undefined,
-        // MiniMax M2.1 思考模型支持：分离推理内容
-        reasoning_split: true,
-      },
-      signal,
-      timeoutMs,
-    });
-    return fetch(targetUrl, fetchOptions);
-  });
+      const targetTools = resolveToolsForTargetModel(model, safeTools, messages);
+      const { targetUrl, fetchOptions } = buildAICompletionFetchOptions({
+        apiUrl,
+        apiKey,
+        payload: {
+          model,
+          messages,
+          tools: targetTools.length > 0 ? targetTools : undefined,
+          tool_choice: targetTools.length > 0 ? 'auto' : undefined,
+          // MiniMax M2.1 思考模型支持：分离推理内容
+          reasoning_split: true,
+        },
+        signal,
+        timeoutMs,
+      });
+      return fetch(targetUrl, fetchOptions);
+    }
+  );
 
   const data = await result.response.json();
 
@@ -144,23 +178,25 @@ export async function callAIStream(messages, tools, env, optionsOrModelIndex = 0
     env,
     optionsOrModelIndex,
     async ({ model, apiKey, apiUrl, signal }) => {
-    const { targetUrl, fetchOptions } = buildAICompletionFetchOptions({
-      apiUrl,
-      apiKey,
-      payload: {
-        model,
-        messages,
-        tools: safeTools.length > 0 ? safeTools : undefined,
-        tool_choice: safeTools.length > 0 ? 'auto' : undefined,
-        stream: true,
-        // MiniMax M2.1 思考模型支持：分离推理内容
-        reasoning_split: true,
-      },
-      signal,
-      timeoutMs,
-    });
-    return fetch(targetUrl, fetchOptions);
-  });
+      const targetTools = resolveToolsForTargetModel(model, safeTools, messages);
+      const { targetUrl, fetchOptions } = buildAICompletionFetchOptions({
+        apiUrl,
+        apiKey,
+        payload: {
+          model,
+          messages,
+          tools: targetTools.length > 0 ? targetTools : undefined,
+          tool_choice: targetTools.length > 0 ? 'auto' : undefined,
+          stream: true,
+          // MiniMax M2.1 思考模型支持：分离推理内容
+          reasoning_split: true,
+        },
+        signal,
+        timeoutMs,
+      });
+      return fetch(targetUrl, fetchOptions);
+    }
+  );
 
   return {
     body: result.response.body,

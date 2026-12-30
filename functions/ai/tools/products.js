@@ -26,6 +26,15 @@ import {
 
 const ALLOWED_PRICE_TYPES = new Set(['retail', 'wholesale', 'vip']);
 
+async function cancelBodyQuietly(body) {
+  if (!body || typeof body.cancel !== 'function') return;
+  try {
+    await body.cancel();
+  } catch {
+    // 已锁定或已关闭的流取消失败可忽略，绝不掩盖原始业务返回
+  }
+}
+
 export const productsTools = [
   {
     name: 'searchProducts',
@@ -266,7 +275,11 @@ export const productsTools = [
     async execute(args, ctx) {
       const env = ctx.env || ctx.c?.env || {};
       const config = resolveVisualSearchConfig(env);
-      const maxBytes = Number(config?.maxImageBytes || 4 * 1024 * 1024);
+      const parsedMaxBytes = Number(config?.maxImageBytes);
+      const maxBytes =
+        Number.isFinite(parsedMaxBytes) && parsedMaxBytes > 0
+          ? Math.min(Math.floor(parsedMaxBytes), 20 * 1024 * 1024)
+          : 4 * 1024 * 1024;
       const rawImageUrl = String(
         args.imageUrl || (Array.isArray(ctx.imageUrls) ? ctx.imageUrls[0] : '') || ''
       ).trim();
@@ -296,17 +309,72 @@ export const productsTools = [
             buildSafeExternalFetchOptions({ timeoutMs: 8000, method: 'GET' })
           );
           if (!response.ok) {
+            await cancelBodyQuietly(response.body);
             return unavailable(`图片拉取失败（HTTP ${response.status}），请重新上传图片。`);
           }
+          const contentType = String(response.headers.get('content-type') || '')
+            .trim()
+            .toLowerCase();
+          if (!contentType.startsWith('image/')) {
+            await cancelBodyQuietly(response.body);
+            return unavailable('图片链接返回的内容不是有效图片，请上传 JPG/PNG/WebP 图片。');
+          }
           const contentLength = Number(response.headers.get('content-length') || 0);
-          if (contentLength > maxBytes) {
+          if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+            await cancelBodyQuietly(response.body);
             return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
           }
-          const buf = await response.arrayBuffer();
-          if (buf.byteLength > maxBytes) {
-            return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
+          if (response.body && typeof response.body.getReader === 'function') {
+            const reader = response.body.getReader();
+            const chunks = [];
+            let totalBytes = 0;
+            let completedNormally = false;
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) {
+                  completedNormally = true;
+                  break;
+                }
+                if (!value || value.byteLength === 0) continue;
+                totalBytes += value.byteLength;
+                // 无 Content-Length 的 chunked 响应边读边累计，超限立即中止并 cancel，绝不全量入内存
+                if (totalBytes > maxBytes) {
+                  return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
+                }
+                chunks.push(value);
+              }
+            } finally {
+              if (!completedNormally) {
+                try {
+                  await reader.cancel();
+                } catch {
+                  // 忽略流已关闭或取消异常
+                }
+              }
+              try {
+                reader.releaseLock?.();
+              } catch {
+                // 忽略 releaseLock 异常
+              }
+            }
+            if (totalBytes === 0) {
+              return unavailable('图片内容为空，请重新上传。');
+            }
+            imageBytes = new Uint8Array(totalBytes);
+            let writeOffset = 0;
+            for (const chunk of chunks) {
+              imageBytes.set(chunk, writeOffset);
+              writeOffset += chunk.byteLength;
+            }
+          } else {
+            // 极端无 ReadableStream getReader 环境兜底：仍做硬体积校验
+            const buf = await response.arrayBuffer();
+            if (buf.byteLength > maxBytes) {
+              return unavailable(`图片体积超过上限 (${Math.round(maxBytes / 1024)} KB)`);
+            }
+            imageBytes = new Uint8Array(buf);
           }
-          imageBytes = new Uint8Array(buf);
         } else {
           return unavailable('仅支持本轮上传的图片（data:image）或安全的 https 图片链接。');
         }

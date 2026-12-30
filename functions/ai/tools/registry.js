@@ -92,9 +92,8 @@ export function getToolRequiredPermission(name) {
 function matchesAllowedRoles(user, allowedRoles) {
   if (!Array.isArray(allowedRoles) || allowedRoles.length === 0) return true;
   if (Array.isArray(user?.permissions) && user.permissions.includes('admin:full')) return true;
+  // 严格复用 normalizeUserAssignments 防撤权口径：显式加载 assignments（含空数组）时绝不回退旧 role/type
   const roles = new Set(normalizeUserAssignments(user).map((a) => a.role));
-  if (user?.role) roles.add(String(user.role));
-  if (user?.type === 'admin') roles.add('admin');
   return allowedRoles.some((role) => roles.has(role));
 }
 

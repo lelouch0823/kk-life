@@ -125,6 +125,7 @@ __pycache__/
 
 # Local AI agent settings
 .claude/settings.local.json
+.workbuddy/
 
 # Test files
 test-auth.json

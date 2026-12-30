@@ -67,11 +67,29 @@ export async function executeToolCalls(messages, toolCalls, repos, options = {})
         `chat.tool_result.${result.name}`,
         detectInjectionSignals(JSON.stringify(result.output))
       );
+      const output = result.output;
+      const isProposalOutput =
+        output &&
+        typeof output === 'object' &&
+        output.__aiActionProposal === true &&
+        (output.kind === 'action_preview' || output.kind === 'slot_request');
+      let toolMessageContent = JSON.stringify(output);
+      if (isProposalOutput) {
+        // 与非流式/流式引擎对齐：仅回传精简提案回执，内部控制标记与冗余信封不喂给模型
+        const eventPayload = output.payload || {};
+        toolMessageContent = JSON.stringify({
+          kind: output.kind,
+          sessionId: eventPayload.sessionId || null,
+          missingSlots: eventPayload.missingSlots || undefined,
+          summary: eventPayload.summary || undefined,
+          message: output.message,
+        });
+      }
       messages.push({
         tool_call_id: result.toolCallId,
         role: 'tool',
         name: result.name,
-        content: JSON.stringify(result.output),
+        content: toolMessageContent,
       });
       continue;
     }
@@ -93,9 +111,7 @@ export async function executeToolCalls(messages, toolCalls, repos, options = {})
         error: true,
         status: result.status,
         message:
-          result.status === 'timeout'
-            ? '工具调用超时，请稍后重试'
-            : '工具执行失败，请稍后重试',
+          result.status === 'timeout' ? '工具调用超时，请稍后重试' : '工具执行失败，请稍后重试',
       }),
     });
   }

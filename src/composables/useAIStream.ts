@@ -9,7 +9,9 @@ import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { useAppRefreshBus } from '@/composables/useAppRefreshBus';
 import { classifyStreamFailure } from '@/composables/ai/streamErrorState';
 import {
+  ACTION_TERMINAL_STATUS_BY_EVENT,
   createInitialAIChatSessionState,
+  extractActionEventMessage,
   finalizeAIChatSessionState,
   reduceAIChatSessionEvent,
 } from '@/composables/ai/chatSessionState';
@@ -46,12 +48,15 @@ interface ClassifiedStreamError {
   kind: string;
 }
 
-const ACTION_CARD_EVENT_TYPES = new Set([
+const ACTION_TERMINAL_MESSAGE_EVENT_TYPES = new Set(Object.keys(ACTION_TERMINAL_STATUS_BY_EVENT));
+
+const ACTION_SESSION_EVENT_TYPES = new Set([
   'slot_request',
   'action_preview',
   'action_submitted',
   'action_result',
   'action_error',
+  ...ACTION_TERMINAL_MESSAGE_EVENT_TYPES,
 ]);
 
 /**
@@ -188,8 +193,8 @@ export function reduceAIStreamEvent(
     },
   });
 
-  if (nextState.actionState.card) {
-    state.actionCard = nextState.actionState.card;
+  if (nextState.actionState.card || ACTION_TERMINAL_MESSAGE_EVENT_TYPES.has(event.type)) {
+    state.actionCard = nextState.actionState.card ?? null;
     if (Object.prototype.hasOwnProperty.call(state, 'toolStatus')) {
       state.toolStatus = nextState.toolStatus;
     }
@@ -300,9 +305,34 @@ export function useAIStream() {
           continue;
         }
 
-        // 单次 reducer 消费动作卡片事件（消除重复 reduce）
-        if (ACTION_CARD_EVENT_TYPES.has(event.type)) {
+        // 单次 reducer 消费动作卡片与终态事件（消除重复 reduce）
+        if (ACTION_SESSION_EVENT_TYPES.has(event.type)) {
           syncSessionState(reduceAIChatSessionEvent(event, sessionState.value));
+          if (ACTION_TERMINAL_MESSAGE_EVENT_TYPES.has(event.type)) {
+            const message =
+              extractActionEventMessage(event.data) ||
+              t(
+                event.type === 'action_cancelled'
+                  ? 'ai.actionCancelled'
+                  : event.type === 'action_denied'
+                    ? 'ai.actionDenied'
+                    : 'ai.actionConflict',
+                event.type === 'action_cancelled'
+                  ? '已取消当前写操作。'
+                  : event.type === 'action_denied'
+                    ? '当前账号没有执行该 AI 写操作的权限。'
+                    : '当前写操作存在并发或状态冲突，请稍后重试。'
+              );
+            // 同步推进打字机目标与显示缓冲，确保 finalizeAssistantDraft 不会将空草稿静默丢弃
+            pushToTypewriter(message);
+            finishTypewriter?.();
+            if (event.type === 'action_denied' || event.type === 'action_conflict') {
+              addToast({
+                message,
+                type: event.type === 'action_denied' ? 'error' : 'warning',
+              });
+            }
+          }
           continue;
         }
 
@@ -355,7 +385,10 @@ export function useAIStream() {
             });
           } else if (classified.isImageError) {
             addToast({
-              message: t('ai.modelImageNotSupported', '当前模型不支持识别图片，请移除图片或切换模型。'),
+              message: t(
+                'ai.modelImageNotSupported',
+                '当前模型不支持识别图片，请移除图片或切换模型。'
+              ),
               type: 'error',
             });
           } else {

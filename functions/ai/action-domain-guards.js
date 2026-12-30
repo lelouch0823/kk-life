@@ -337,20 +337,58 @@ export async function validateStoreTransferSlots(slots = {}, deps = {}) {
     throw preWriteError(new BadRequestError('调入门店未启用独立现货库存'));
   if (!variant) throw preWriteError(new BadRequestError('商品变体不存在'));
 
-  // 校验库存充足（绝不泄露非管辖他店的精确库存数字）
-  if (typeof storeInventoryService.getLocalStockBalance === 'function') {
-    const available = await storeInventoryService.getLocalStockBalance(
-      validated.fromStoreId,
-      validated.variantId
-    );
-    const fromInOwnScope = !scopedStoreIds || scopedStoreIds.includes(validated.fromStoreId);
-    if (available < validated.quantity) {
+  // 校验库存充足（绝不泄露非管辖他店的精确库存数字，亦不提供二分探测侧信道）
+  const fromInOwnScope = !scopedStoreIds || scopedStoreIds.includes(validated.fromStoreId);
+  if (fromInOwnScope) {
+    if (typeof storeInventoryService.getLocalStockBalance === 'function') {
+      const available = await storeInventoryService.getLocalStockBalance(
+        validated.fromStoreId,
+        validated.variantId
+      );
+      if (available < validated.quantity) {
+        throw preWriteError(
+          new BadRequestError(
+            `调出门店现货库存不足（当前现货 ${available}，需调出 ${validated.quantity}）`
+          )
+        );
+      }
+    }
+  } else {
+    // 非管辖调出仓：仅当跨店可见性策略明确授予「精确库存可见」时才允许按可见 onHand 预检；
+    // off / availability_only 下完全不读取、不判定对方余额（与 HTTP prepareCreateTransferBatch 一致，
+    // 由调出方在审批/发货环节核验真实库存），彻底消除按提案成败二分探测他店库存的侧信道。
+    let visibleExactOnHand = null;
+    if (typeof storeInventoryService.resolveVisibleStoreInventory === 'function') {
+      try {
+        const visibilityMap = await storeInventoryService.resolveVisibleStoreInventory(
+          [validated.variantId],
+          {
+            scope: actionScope,
+            viewerStoreIds: scopedStoreIds || [],
+            activeStoreId:
+              scopedStoreIds?.find(Boolean) ||
+              user?.primaryStoreId ||
+              user?.primary_store_id ||
+              null,
+            strictActiveStore: false,
+          }
+        );
+        const variantVisibility = visibilityMap?.[validated.variantId];
+        if (variantVisibility?.visibilityMode === 'exact_quantity') {
+          const peerEntry = Array.isArray(variantVisibility.peerStores)
+            ? variantVisibility.peerStores.find((item) => item?.storeId === validated.fromStoreId)
+            : null;
+          if (peerEntry && typeof peerEntry.onHand === 'number') {
+            visibleExactOnHand = peerEntry.onHand;
+          }
+        }
+      } catch {
+        visibleExactOnHand = null;
+      }
+    }
+    if (visibleExactOnHand !== null && visibleExactOnHand < validated.quantity) {
       throw preWriteError(
-        new BadRequestError(
-          fromInOwnScope
-            ? `调出门店现货库存不足（当前现货 ${available}，需调出 ${validated.quantity}）`
-            : '调出仓当前现货库存不足，请联系调出方确认库存后再发起调拨'
-        )
+        new BadRequestError('调出仓当前可见现货库存不足，请联系调出方确认库存后再发起调拨')
       );
     }
   }

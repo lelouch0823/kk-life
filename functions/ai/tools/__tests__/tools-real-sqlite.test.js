@@ -239,6 +239,69 @@ describe('M1 真实 SQLite 工具安全验证', () => {
     const albRes = await executeAITool('listAlbums', {}, { albumRepo, authzUser: viewerUser });
     expect(albRes.total).toBe(1);
     expect(albRes.items[0].name).toBe('夏季新品图集');
+    expect(albRes.items[0].fileCount).toBe(0);
+  });
+
+  it('M2 listAlbums：先分页再按页内相册聚合 file_count（排除软删文件，翻页不重不漏）', async () => {
+    const db = makeDb();
+    const baseTs = 1710000000000;
+    // 25 个相册，每个相册关联 2 个正常文件 + 1 个软删文件
+    for (let i = 1; i <= 25; i += 1) {
+      const id = `alb-pg-${String(i).padStart(2, '0')}`;
+      await db
+        .prepare(
+          `INSERT INTO albums (id, name, description, created_at, updated_at)
+           VALUES (?, ?, '春季画册', ?, ?)`
+        )
+        .bind(id, `画册-${String(i).padStart(2, '0')}`, baseTs, baseTs + i * 1000)
+        .run();
+      for (let j = 1; j <= 3; j += 1) {
+        const fileId = `f-${id}-${j}`;
+        await db
+          .prepare(
+            `INSERT INTO files (id, folder_id, name, original_name, size, mime_type, storage_key, is_deleted, created_at, updated_at)
+             VALUES (?, 'root', ?, 'a.png', 128, 'image/png', ?, ?, ?, ?)`
+          )
+          .bind(fileId, `img-${j}.png`, `key-${id}-${j}`, j === 3 ? 1 : 0, baseTs, baseTs)
+          .run();
+        await db
+          .prepare(`INSERT INTO album_files (album_id, file_id, sort_order) VALUES (?, ?, ?)`)
+          .bind(id, fileId, j)
+          .run();
+      }
+    }
+
+    const albumRepo = new AlbumRepository(db);
+    const page1 = await albumRepo.searchForAI({ search: '画册', page: 1, limit: 10 });
+    const page2 = await albumRepo.searchForAI({ search: '画册', page: 2, limit: 10 });
+    const page3 = await albumRepo.searchForAI({ search: '画册', page: 3, limit: 10 });
+
+    expect(page1.total).toBe(25);
+    expect(page1.items).toHaveLength(10);
+    expect(page2.items).toHaveLength(10);
+    expect(page3.items).toHaveLength(5);
+
+    // 按 updated_at DESC 排列：首项为最新第 25 号相册，软删文件不计入 fileCount
+    expect(page1.items[0].id).toBe('alb-pg-25');
+    expect(page1.items.every((a) => a.fileCount === 2)).toBe(true);
+    expect(page2.items.every((a) => a.fileCount === 2)).toBe(true);
+    expect(page3.items.every((a) => a.fileCount === 2)).toBe(true);
+
+    const allIds = [...page1.items, ...page2.items, ...page3.items].map((a) => a.id);
+    expect(new Set(allIds).size).toBe(25);
+    // 验证 EXPLAIN 命中主键索引扫描页内 album_id 子查询（保证 SQL 可执行且语义正确）
+    const planRows = (
+      await db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT COUNT(*) FROM album_files af
+           INNER JOIN files f ON f.id = af.file_id AND f.is_deleted = 0
+           WHERE af.album_id = ?`
+        )
+        .bind('alb-pg-25')
+        .all()
+    ).results;
+    expect(JSON.stringify(planRows)).toContain('sqlite_autoindex_album_files_1');
   });
 
   it('searchVariants 与 getGoodsOverviewList 分页 SQL 在真实迁移库执行正常', async () => {

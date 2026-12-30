@@ -358,6 +358,9 @@ export default {
     },
 
     streamEmptyBody: 'Empty response body; cannot read the stream',
+    actionCancelled: 'The current write action has been cancelled.',
+    actionDenied: 'Your account does not have permission to perform this AI write action.',
+    actionConflict: 'A concurrent or state conflict occurred. Please try again shortly.',
     assistant: 'AI Assistant',
     subtitle: 'Data Analytics Assistant',
     placeholder: 'Ask about orders, customers, or storage...',

@@ -6,6 +6,21 @@ const ACTION_STATUS_BY_EVENT: Record<string, string> = {
   action_error: 'failed',
 };
 
+export const ACTION_TERMINAL_STATUS_BY_EVENT: Record<string, string> = {
+  action_cancelled: 'cancelled',
+  action_denied: 'denied',
+  action_conflict: 'conflict',
+};
+
+export function extractActionEventMessage(
+  data: Record<string, unknown> | null | undefined
+): string {
+  if (!data || typeof data !== 'object') return '';
+  if (typeof data.message === 'string' && data.message.trim()) return data.message;
+  if (typeof data.successMessage === 'string') return data.successMessage;
+  return '';
+}
+
 interface AIActionCard {
   type: string;
   [key: string]: unknown;
@@ -56,7 +71,10 @@ export function createInitialAIChatSessionState(): AIChatSessionState {
   };
 }
 
-export function reduceAIChatSessionEvent(event: AIChatEvent, state: AIChatSessionState = createInitialAIChatSessionState()): AIChatSessionState {
+export function reduceAIChatSessionEvent(
+  event: AIChatEvent,
+  state: AIChatSessionState = createInitialAIChatSessionState()
+): AIChatSessionState {
   if (!event || typeof event !== 'object') return state;
 
   if (event.type === 'request_started') {
@@ -102,6 +120,20 @@ export function reduceAIChatSessionEvent(event: AIChatEvent, state: AIChatSessio
     return finalizeAIChatSessionState(state);
   }
 
+  if (Object.prototype.hasOwnProperty.call(ACTION_TERMINAL_STATUS_BY_EVENT, event.type)) {
+    const message = extractActionEventMessage(event.data);
+    const base: AIChatSessionState = {
+      ...state,
+      toolStatus: '',
+      actionState: {
+        status: ACTION_TERMINAL_STATUS_BY_EVENT[event.type],
+        card: null,
+        error: event.type === 'action_cancelled' ? null : event.data || null,
+      },
+    };
+    return message ? appendContent(base, message) : { ...base, streamPhase: 'completed' };
+  }
+
   if (Object.prototype.hasOwnProperty.call(ACTION_STATUS_BY_EVENT, event.type)) {
     return {
       ...state,
@@ -119,7 +151,9 @@ export function reduceAIChatSessionEvent(event: AIChatEvent, state: AIChatSessio
   return state;
 }
 
-export function finalizeAIChatSessionState(state: AIChatSessionState = createInitialAIChatSessionState()): AIChatSessionState {
+export function finalizeAIChatSessionState(
+  state: AIChatSessionState = createInitialAIChatSessionState()
+): AIChatSessionState {
   return {
     ...state,
     streamPhase: state.error ? 'failed' : 'completed',

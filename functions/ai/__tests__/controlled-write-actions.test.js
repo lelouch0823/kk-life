@@ -690,6 +690,117 @@ describe('M2 四项新受控写动作：确认提交、跨店隔离、并发 409
     ).rejects.toMatchObject({ statusCode: 409 });
   });
 
+  it('M1 跨店可见性 off / availability_only 下非管辖调出仓预检无二分探测侧信道', async () => {
+    const db = makeDb();
+    const env = { DB: db, ACTION_SLOT_ENCRYPTION_KEY: CRYPTO_KEY };
+
+    // 1) off 模式：不查询 getLocalStockBalance，提案与确认均不依赖他店库存数字
+    const sisOff = {
+      getLocalStockBalance: vi.fn().mockResolvedValue(0),
+      resolveVisibleStoreInventory: vi.fn().mockResolvedValue({
+        'var-1': { visibilityMode: 'off', ownStores: [], peerStores: [] },
+      }),
+      createTransfer: vi.fn().mockResolvedValue({
+        id: 'trf-peer-1',
+        transferNo: 'TRF-PEER-1',
+        status: 'requested',
+      }),
+    };
+    const reposOff = makeProposalRepos({ storeInventoryService: sisOff });
+    const propOff = await executeAITool(
+      'propose_create_store_transfer',
+      { fromStoreId: 'store-B', toStoreId: 'store-A', variantId: 'var-1', quantity: 10 },
+      { ...reposOff, env, authzUser: STORE_MANAGER_A }
+    );
+    expect(propOff.kind).toBe('action_preview');
+    expect(sisOff.getLocalStockBalance).not.toHaveBeenCalled();
+
+    const orchestrator = createActionOrchestrator({
+      env,
+      user: STORE_MANAGER_A,
+      repos: reposOff,
+    });
+    const subOff = await orchestrator.advance({
+      userId: STORE_MANAGER_A.id,
+      user: STORE_MANAGER_A,
+      text: '确认',
+      confirmation: true,
+      sessionId: propOff.payload.sessionId,
+    });
+    expect(subOff.kind).toBe('action_submitted');
+    expect(sisOff.createTransfer).toHaveBeenCalledTimes(1);
+
+    // 2) availability_only 模式：不同 quantity 的提案结果完全一致（不构成库存探测预言机），且不读精确余额
+    const sisAvail = {
+      getLocalStockBalance: vi.fn().mockResolvedValue(0),
+      resolveVisibleStoreInventory: vi.fn().mockResolvedValue({
+        'var-1': {
+          visibilityMode: 'availability_only',
+          ownStores: [],
+          peerStores: [{ storeId: 'store-B', inStock: true }],
+        },
+      }),
+      createTransfer: vi.fn(),
+    };
+    const reposAvail = makeProposalRepos({ storeInventoryService: sisAvail });
+    const r1 = await executeAITool(
+      'propose_create_store_transfer',
+      { fromStoreId: 'store-B', toStoreId: 'store-A', variantId: 'var-1', quantity: 1 },
+      { ...reposAvail, env, authzUser: STORE_MANAGER_A }
+    );
+    const rHuge = await executeAITool(
+      'propose_create_store_transfer',
+      { fromStoreId: 'store-B', toStoreId: 'store-A', variantId: 'var-1', quantity: 99999 },
+      { ...reposAvail, env, authzUser: STORE_MANAGER_A }
+    );
+    expect(r1.kind).toBe('action_preview');
+    expect(rHuge.kind).toBe('action_preview');
+    expect(sisAvail.getLocalStockBalance).not.toHaveBeenCalled();
+
+    // 3) exact_quantity 且策略确实返回该他店精确 onHand：允许按已可见的 onHand 给出友好预检提示（不泄露数字）
+    const sisExact = {
+      getLocalStockBalance: vi.fn().mockResolvedValue(2),
+      resolveVisibleStoreInventory: vi.fn().mockResolvedValue({
+        'var-1': {
+          visibilityMode: 'exact_quantity',
+          ownStores: [],
+          peerStores: [{ storeId: 'store-B', inStock: true, onHand: 2 }],
+        },
+      }),
+      createTransfer: vi.fn(),
+    };
+    const exactRes = await executeAITool(
+      'propose_create_store_transfer',
+      { fromStoreId: 'store-B', toStoreId: 'store-A', variantId: 'var-1', quantity: 10 },
+      {
+        ...makeProposalRepos({ storeInventoryService: sisExact }),
+        env,
+        authzUser: STORE_MANAGER_A,
+      }
+    );
+    expect(exactRes.error).toBe(true);
+    expect(exactRes.message).not.toContain('2');
+    expect(sisExact.getLocalStockBalance).not.toHaveBeenCalled();
+
+    // 4) 管辖内本店调出仍严格校验本店精确余额
+    const ownLowSis = {
+      getLocalStockBalance: vi.fn().mockResolvedValue(2),
+      createTransfer: vi.fn(),
+    };
+    const ownLow = await executeAITool(
+      'propose_create_store_transfer',
+      { fromStoreId: 'store-A', toStoreId: 'store-B', variantId: 'var-1', quantity: 10 },
+      {
+        ...makeProposalRepos({ storeInventoryService: ownLowSis }),
+        env,
+        authzUser: STORE_MANAGER_A,
+      }
+    );
+    expect(ownLow.error).toBe(true);
+    expect(ownLow.message).toContain('库存不足');
+    expect(ownLowSis.getLocalStockBalance).toHaveBeenCalledTimes(1);
+  });
+
   it('actor_scope_hash 变化时确认被拒绝并取消草稿，绝不落库', async () => {
     const db = makeDb();
     const env = { DB: db, ACTION_SLOT_ENCRYPTION_KEY: CRYPTO_KEY };
