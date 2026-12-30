@@ -531,3 +531,71 @@ describe('Phase2 复审回归：SALES_TOOLS OpenAI JSON Schema 契约与订单�
     expect(def.parameters.properties.status.description).toContain('completed');
   });
 });
+
+describe('Phase2 复审补充：executeSalesAITool 入参校验与异常兜底边界', () => {
+  it('Zod 参数校验失败时 Fail-Closed 返回固定文案，且绝不调用底层订单仓储', async () => {
+    const listBySalesperson = vi.fn();
+    const result = await executeSalesAITool(
+      'salesSearchMyOrders',
+      { page: 0 },
+      { salesperson: SALESPERSON, repos: { orderRepo: { listBySalesperson } } }
+    );
+    expect(result).toEqual({ error: true, message: '工具参数格式无效' });
+    expect(listBySalesperson).not.toHaveBeenCalled();
+  });
+
+  it('工具执行抛 4xx 领域异常（statusCode 或 status）时透传截断后的业务文案', async () => {
+    const forbiddenRepo = {
+      listBySalesperson: vi.fn(async () => {
+        throw Object.assign(new Error('超出可查询范围'), { statusCode: 403 });
+      }),
+    };
+    const forbidden = await executeSalesAITool(
+      'salesSearchMyOrders',
+      {},
+      { salesperson: SALESPERSON, repos: { orderRepo: forbiddenRepo } }
+    );
+    expect(forbidden).toEqual({ error: true, message: '超出可查询范围' });
+
+    const tooLongMsg = '频控提示'.repeat(100);
+    const rateLimitedRepo = {
+      listBySalesperson: vi.fn(async () => {
+        throw Object.assign(new Error(tooLongMsg), { status: 429 });
+      }),
+    };
+    const rateLimited = await executeSalesAITool(
+      'salesSearchMyOrders',
+      {},
+      { salesperson: SALESPERSON, repos: { orderRepo: rateLimitedRepo } }
+    );
+    expect(rateLimited.error).toBe(true);
+    expect(rateLimited.message).toBe(tooLongMsg.slice(0, 200));
+  });
+
+  it('工具执行抛 5xx / 未知异常时返回固定兜底文案，绝不泄露 SQL / 内部错误细节', async () => {
+    const brokenRepo = {
+      listBySalesperson: vi.fn(async () => {
+        throw new Error('SQLITE_ERROR: SELECT password_hash FROM salespersons near "..."');
+      }),
+    };
+    const serverError = await executeSalesAITool(
+      'salesSearchMyOrders',
+      {},
+      { salesperson: SALESPERSON, repos: { orderRepo: brokenRepo } }
+    );
+    expect(serverError).toEqual({ error: true, message: '查询失败，请稍后重试' });
+    expect(JSON.stringify(serverError)).not.toContain('password_hash');
+
+    const http500Repo = {
+      listBySalesperson: vi.fn(async () => {
+        throw Object.assign(new Error('internal upstream dsn'), { statusCode: 503 });
+      }),
+    };
+    const http500 = await executeSalesAITool(
+      'salesSearchMyOrders',
+      {},
+      { salesperson: SALESPERSON, repos: { orderRepo: http500Repo } }
+    );
+    expect(http500).toEqual({ error: true, message: '查询失败，请稍后重试' });
+  });
+});

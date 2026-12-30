@@ -101,4 +101,109 @@ describe('useSalesOrderPulse 跨账号会话清理（H2）', () => {
     expect(store.pulseData.value?.latestActionableOrder?.orderNo).toBe('ORD-BOB-001');
     expect(JSON.stringify(store.pulseData.value)).not.toContain('ALICE');
   });
+
+  it('stats 业务失败与网络抛错（含空 message 异常）时正确回填 error 且不残留 loading', async () => {
+    const store = useSalesOrderPulse();
+
+    mocks.stats.mockResolvedValueOnce({ ok: false, error: 'upstream_busy' });
+    const bizFail = await store.refresh({ force: true });
+    expect(bizFail).toEqual({ ok: false, error: 'upstream_busy' });
+    expect(store.pulseError.value).toBe('upstream_busy');
+    expect(store.pulseLoading.value).toBe(false);
+
+    mocks.stats.mockResolvedValueOnce({});
+    const fallbackFail = await store.refresh({ force: true });
+    expect(fallbackFail).toEqual({ ok: false, error: 'load_failed' });
+    expect(store.pulseError.value).toBe('load_failed');
+    expect(store.pulseLoading.value).toBe(false);
+
+    mocks.stats.mockRejectedValueOnce(new Error('socket hang up'));
+    const netFail = await store.refresh({ force: true });
+    expect(netFail).toEqual({ ok: false, error: 'socket hang up' });
+    expect(store.pulseError.value).toBe('socket hang up');
+    expect(store.pulseLoading.value).toBe(false);
+
+    mocks.stats.mockRejectedValueOnce(new Error(''));
+    const noMsgFail = await store.refresh({ force: true });
+    expect(noMsgFail).toEqual({ ok: false, error: 'network_error' });
+    expect(store.pulseError.value).toBe('network_error');
+    expect(store.pulseLoading.value).toBe(false);
+  });
+
+  it('在途请求在跨会话重置后 reject 时走 stale_session 分支，不污染新会话且不抢清新请求 loading', async () => {
+    let rejectOld!: (reason?: unknown) => void;
+    const slowRejectPromise = new Promise((_, reject) => {
+      rejectOld = reject;
+    });
+    mocks.stats.mockImplementationOnce(() => slowRejectPromise);
+
+    const store = useSalesOrderPulse();
+    const oldRefresh = store.refresh({ force: true });
+    expect(store.pulseLoading.value).toBe(true);
+
+    // 登出清理后旧请求仍在途，新会话紧接着发起新请求
+    runSessionCleanup();
+    let resolveCurrent!: (value: unknown) => void;
+    mocks.stats.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCurrent = resolve;
+        })
+    );
+    const currentRefresh = store.refresh({ force: true });
+    expect(store.pulseLoading.value).toBe(true);
+
+    // 旧请求以异常 reject：命中 catch 的 epoch 失配分支，绝不写 pulseError、不抢清新请求 loading
+    rejectOld(new Error('aborted by logout'));
+    const oldResult = await oldRefresh;
+    expect(oldResult).toEqual({ ok: false, stale: true, error: 'stale_session' });
+    expect(store.pulseError.value).toBe('');
+    expect(store.pulseLoading.value).toBe(true);
+
+    // 新会话请求随后正常完成：正常写入并重置 loading
+    resolveCurrent({ ok: true, data: accountBPayload });
+    const currentResult = await currentRefresh;
+    expect(currentResult.ok).toBe(true);
+    expect(store.pulseLoading.value).toBe(false);
+    expect(store.pulseData.value?.latestActionableOrder?.orderNo).toBe('ORD-BOB-001');
+  });
+
+  it('invalidate 使 15s TTL 内缓存立即失效，下次 refresh 重新拉取新数据', async () => {
+    mocks.stats.mockResolvedValueOnce({ ok: true, data: accountAPayload });
+    const store = useSalesOrderPulse();
+    await store.refresh();
+    expect(mocks.stats).toHaveBeenCalledTimes(1);
+
+    await store.refresh();
+    expect(mocks.stats).toHaveBeenCalledTimes(1);
+
+    store.invalidate();
+    mocks.stats.mockResolvedValueOnce({ ok: true, data: accountBPayload });
+    const result = await store.refresh();
+    expect(mocks.stats).toHaveBeenCalledTimes(2);
+    expect(result.cached).toBe(false);
+    expect(store.pulseData.value?.latestActionableOrder?.orderNo).toBe('ORD-BOB-001');
+  });
+
+  it('并发 refresh 共享同一 in-flight 请求（single-flight），底层 stats 只调用一次', async () => {
+    let resolveStats!: (value: unknown) => void;
+    mocks.stats.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStats = resolve;
+        })
+    );
+
+    const store = useSalesOrderPulse();
+    const first = store.refresh({ force: true });
+    const second = store.refresh({ force: true });
+    expect(mocks.stats).toHaveBeenCalledTimes(1);
+
+    resolveStats({ ok: true, data: accountAPayload });
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(r2.data?.latestActionableOrder?.orderNo).toBe('ORD-ALICE-SECRET');
+    expect(mocks.stats).toHaveBeenCalledTimes(1);
+  });
 });
