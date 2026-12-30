@@ -58,6 +58,7 @@ const props = defineProps({
   clickable: { type: Boolean, default: false },
   selected: { type: Boolean, default: false },
   padding: { type: String, default: 'p-4' },
+  bodyClass: { type: String, default: '' },
   headerClass: { type: String, default: '' },
   footerClass: { type: String, default: '' },
   activeBorder: { type: Boolean, default: false }, // Highlight border on active/selected
@@ -94,7 +95,7 @@ const indicatorClass = computed(() => {
 });
 
 const bodyClass = computed(() => {
-  return props.padding;
+  return props.bodyClass ? [props.padding, props.bodyClass] : props.padding;
 });
 
 const blobClass = computed(() => {
