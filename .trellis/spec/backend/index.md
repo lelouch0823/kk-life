@@ -16,7 +16,7 @@ For repository-wide architecture, command matrices, and cross-cutting red lines,
 | Guide | Description | Status |
 |-------|-------------|--------|
 | [Directory Structure](./directory-structure.md) | `functions/` layout, Hono primary routes vs. preserved file-based routes, layering, pure ESM `.js` boundary | Active |
-| [Database Guidelines](./database-guidelines.md) | D1 parameterization, batch/bind 100 limits, `executeBatchChunks` atomicity boundary, `changes()=1` assertions, migrations & B1 inventory ledger | Active |
+| [Database Guidelines](./database-guidelines.md) | D1 parameterization, batch/bind 100 limits, `executeBatchChunks` atomicity boundary, `changes()=1` assertions, migrations, B1 inventory ledger, [snapshot validation and failure recovery](./database-guidelines.md#snapshot-validation-and-failure-recovery) | Active |
 | [Error Handling](./error-handling.md) | Hono `AppError` hierarchy & `c.json()`, `malformed json` → 409 mapping, file-route `response.js`, `waitUntil` guards, SSRF/outbound timeouts & transient-error caching bans | Active |
 | [Quality Guidelines](./quality-guidelines.md) | Cross-layer security, product projection & cache ordering, external boundary & archive hardening, runtime JS module loading contracts | Active |
 | [Logging Guidelines](./logging-guidelines.md) | `traceIdMiddleware`, structured redaction (`maskSensitiveData` / `serializeLogSafe`), secret/PII bans, `scheduleAuditEvent` & `auditRouteDeclarations` contract | Active |

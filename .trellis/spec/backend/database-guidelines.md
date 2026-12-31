@@ -188,3 +188,59 @@ GROUP BY tv.vid;
 - On `product_variants`, suppress index selection on low-cardinality `status` with `+status = 'active'` when ranging on `sku` / `variant_code` / `supplier_sku`.
 - Never run leading-wildcard `%LIKE%` scans on `variant_upstream_codes` or `product_variants` for pure alphabetic/pinyin queries (e.g. `baici`, `tp`); restrict `%LIKE%` fallbacks to code-like tokens containing digits (`/\d/`) when the prefix range scan returns insufficient hits.
 - **Verification Gate**: Before merging any new search, snapshot, or high-frequency SQL, run `EXPLAIN QUERY PLAN` against `scripts/init-database.sql` in `node:sqlite` and verify the outer loop is NOT scanning `products`, `product_projection`, `product_variants`, or `variant_upstream_codes`.
+
+---
+
+## Snapshot validation and failure recovery
+
+### 1. Scope / Trigger
+
+Use this contract when changing order confirmation, stocktake posting, blob GC, disaster recovery or Outbox dispatch. A successful local write is not proof that its input snapshot, physical object or downstream delivery is still valid.
+
+### 2. Signatures
+
+- `functions/repositories/order/line-prefetch.js`: `prefetchOrderLineSnapshots(db, orderIds)` returns `{ states, linesByOrderId }`; `order/mutations.js` builds `buildOrderDemandGuard(lines, order)` from that snapshot.
+- `StocktakeRepository.findVariantBaselines(itemIds)` returns a map keyed by **stocktake item ID**, not variant ID. `buildMarkItemAdjustedStatement` and `buildBaselineGuardStatements` must stay in the same atomic item group.
+- `functions/api/cron/outbox.js`: `runDelayedBlobGc(db, env, nowTs, options)`; `BlobRepository.releaseBlobGcLease(contentHash, gcToken)` releases ownership, not the tombstone.
+- `scripts/restore.js`: `runRestoreCli({ args, ... })` accepts `--clear-first` for full restore, `--dry-run` for planning; `generateInsertSql(table, row, allowedColumns, { strict })` selects conflict handling.
+- `DomainOutboxDispatchService.deferJob(job, availableAt, nowTs, workerId, leaseEpoch)` and `OutboxDeferredError(message, nextRetryAt)` distinguish scheduling from failure.
+
+### 3. Contracts
+
+- Single, batch and composite status changes must compute demand from the same rows checked by the guarded `UPDATE orders`. Compare row count and per-line identity, binding, quantities and progress, not only totals or `updated_at`. For legacy orders with no rows, guard absence plus header variant and quantity. Keep one JSON snapshot bind per populated order, not one statement per line.
+- Read inventory and post-count ledger movements together. Other stocktakes' nonzero corrections at or after `counted_at` require a recount; genuine post-count movements still count. Even zero-delta items need a baseline guard. A variant-only baseline is invalid if a balance row appears.
+- After an uncertain R2 delete or failed D1 finalization, retain `deleting`. Reclaim expired leases idempotently; same-content uploads must use a new physical key. Budget skips must not revive a previously claimed tombstone.
+- Full restore uses empty DDL, strict inserts and target row counts. Defer triggers that would overwrite supplied projections. Supply missing reserved parent folders before children, include them in expected counts, and fill missing setting keys after verification. An explicitly empty categories table is not a missing table. Incremental import keeps existing values.
+- Defer only a currently owned `processing` job using `leased_by` **and** `lease_epoch`. Clear its lease, set `pending` with a future `available_at`, and preserve the failure count. Durable webhook endpoint retries use their own budgets. Ordinary failures and crashed workers still consume parent attempts.
+
+### 4. Validation & Error Matrix
+
+| Condition | Required outcome |
+|---|---|
+| Stale order demand or stock baseline | Roll back the affected atomic batch and report `409`; recompute on retry |
+| Overlapping correction | `409` requiring fresh counts, not a blind repost |
+| R2 result unknown or metadata finalization failed | No instant reuse of the old key |
+| Full restore encounters invalid data, duplicate key or count mismatch | Nonzero exit, never success based only on submitted row count |
+| Unstarted job within 5 seconds of lease expiry | Defer without charging an attempt; stale owner changes zero rows |
+| Endpoint waiting for retry | Schedule earliest pending wake; manual replay must not mark incomplete work published |
+
+### 5. Good / Base / Bad Cases
+
+- Good: a link commits before a prepared confirmation; confirmation rolls back and a new confirmation reserves the linked quantity once.
+- Base: an uncontested zero-delta stocktake completes without an inventory event.
+- Bad: treating `INSERT OR IGNORE` as proof that a full backup replaced an existing default.
+
+### 6. Tests Required
+
+Use the real SQLite fixture for `PreorderVisualTriageService.sqlite.test.js` (both commit orders), `StocktakeService.test.js` (overlap, receipts, reversal and retry), cron `outbox.test.js` (GC re-upload), and `OutboxDeferral.sqlite.test.js` (20 fast attempts, slow endpoint still runs; near-expiry skip vs crash). In `scripts/__tests__/restore.test.js`, assert restored values, parent ordering and failed-count detection against an in-memory target.
+
+### 7. Wrong vs Correct
+
+```js
+// Wrong: any retry timestamp exempts real failures from the parent limit.
+if (error.nextRetryAt) return this.deferJob(job, error.nextRetryAt, nowTs);
+// Correct: only the explicit scheduling signal is exempt.
+if (error instanceof OutboxDeferredError && Number.isFinite(error.nextRetryAt)) {
+  return this.deferJob(job, error.nextRetryAt, nowTs, resolvedWorkerId, resolvedLeaseEpoch);
+}
+```
