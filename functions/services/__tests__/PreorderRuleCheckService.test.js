@@ -428,6 +428,73 @@ describe('PreorderRuleCheckService MOQ and deadline rules', () => {
   });
 });
 
+describe('PreorderRuleCheckService 非活跃变体与非卖品隔离', () => {
+  it('archived variants skip MOQ and transfer suggestions without producing summary warnings', async () => {
+    const suffix = uid('arch');
+    const stA = `store-arch-${suffix}`;
+    const stB = `store-arch-peer-${suffix}`;
+    await seedStore({ id: stA, name: '归档本店', hasLocal: 1 });
+    await seedStore({ id: stB, name: '归档他店', hasLocal: 1 });
+    const pid = `prod-arch-${suffix}`;
+    const vid = `var-arch-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid, moq: 20, orderStep: 10, packSize: 20 });
+    await setStoreStock(stB, vid, 50);
+    await db.prepare("UPDATE product_variants SET status = 'archived' WHERE id = ?").bind(vid).run();
+
+    const res = await service.evaluateLines({
+      lines: [{ key: 'a1', variantId: vid, productId: pid, quantity: 3, deadline: '2027-01-20' }],
+      storeId: stA,
+      deadline: '2027-01-20',
+      scope: { mode: 'global' },
+    });
+    const line = res.lines[0];
+    expect(line.quantityRule.status).toBe('skipped');
+    expect(line.quantityRule.reasonCode).toBe('VARIANT_NOT_FOUND');
+    expect(line.quantityRule.suggestedQuantity).toBeNull();
+    expect(line.transfer.status).toBe('not_applicable');
+    expect(line.transfer.stores).toEqual([]);
+    expect(res.summary.moqWarningCount).toBe(0);
+    expect(res.summary.warningCount).toBe(0);
+    expect(res.summary.transferableLineCount).toBe(0);
+    expect(res.summary.checkedLines).toBe(0);
+  });
+
+  it('non-sellable category or is_boutique_vm flagged products are treated as non-linkable variants', async () => {
+    const suffix = uid('ns');
+    const stA = `store-ns-${suffix}`;
+    await seedStore({ id: stA, name: '非卖本店', hasLocal: 1 });
+    const pCat = `prod-ns-cat-${suffix}`;
+    const vCat = `var-ns-cat-${suffix}`;
+    await seedVariant({ productId: pCat, variantId: vCat, moq: 12 });
+    await db.prepare('UPDATE products SET category = ? WHERE id = ?').bind('专柜物料与试用装', pCat).run();
+
+    const pVm = `prod-ns-vm-${suffix}`;
+    const vVm = `var-ns-vm-${suffix}`;
+    await seedVariant({ productId: pVm, variantId: vVm, moq: 12 });
+    await db
+      .prepare(
+        'INSERT INTO product_projection (product_id, active_variant_count, is_boutique_vm, updated_at) VALUES (?, 1, 1, ?)'
+      )
+      .bind(pVm, FIXED_NOW)
+      .run();
+
+    const res = await service.evaluateLines({
+      lines: [
+        { key: 'cat', variantId: vCat, productId: pCat, quantity: 2 },
+        { key: 'vm', variantId: vVm, productId: pVm, quantity: 2 },
+      ],
+      storeId: stA,
+      scope: { mode: 'global' },
+    });
+    expect(res.lines.map((l) => l.quantityRule.reasonCode)).toEqual([
+      'VARIANT_NOT_FOUND',
+      'VARIANT_NOT_FOUND',
+    ]);
+    expect(res.lines.every((l) => l.quantityRule.status === 'skipped')).toBe(true);
+    expect(res.summary.warningCount).toBe(0);
+  });
+});
+
 describe('预审降级错误码白名单与双语词典契约', () => {
   it('keeps backend reason code whitelist exactly equal to zh-CN and en errorReason keys', async () => {
     const { PREORDER_TRIAGE_ERROR_REASON_CODES } =

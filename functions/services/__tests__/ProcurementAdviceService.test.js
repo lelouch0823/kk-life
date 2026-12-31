@@ -936,6 +936,9 @@ describe('客户端断开 signal 透传取消 LLM', () => {
         expect(res.intel.intelStatus).toBe('unavailable');
         expect(res.intel.reasonCode).toBe('LLM_REQUEST_FAILED');
         expect(res.baseline).toBeDefined();
+        // 外部取消绝不写 KV（既不写负缓存也不写 cooldown）
+        expect(svcHolder.svc.kv.put).not.toHaveBeenCalled();
+        expect(svcHolder.svc.kv.store.size).toBe(0);
       } finally {
         clearTimeout(timer);
       }
@@ -943,5 +946,332 @@ describe('客户端断开 signal 透传取消 LLM', () => {
       db = prevDb;
       localDb.close?.();
     }
+  });
+});
+
+describe('P1-B4 动销 SQL 索引锁定 EXPLAIN QUERY PLAN', () => {
+  it('uses idx_inventory_events_variant_occurred_at instead of event_type index for global & store velocity SQL', async () => {
+    const sfx = uid('expl');
+    const st = `st-${sfx}`;
+    await seedStore(st, '索引店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, st);
+    const pId = `p-${sfx}`;
+    const vId = `v-${sfx}`;
+    await seedProductAndVariant({ productId: pId, variantId: vId });
+    const oId = `o-${sfx}`;
+    await seedOrderHeader(oId, spId, st);
+    await insertShipmentEvent({ variantId: vId, qty: 3, occurredAt: NOW - 5 * DAY_MS, sourceId: oId });
+
+    const captured = [];
+    const originalPrepare = db.prepare;
+    db.prepare = (sql) => {
+      const stmt = originalPrepare(sql);
+      if (!String(sql).includes('inventory_events ie')) return stmt;
+      const originalBind = stmt.bind;
+      stmt.bind = (...params) => {
+        const bound = originalBind(...params);
+        captured.push({ sql: String(sql), params });
+        return bound;
+      };
+      return stmt;
+    };
+
+    try {
+      const svc = new ProcurementAdviceService(db, {
+        now: () => NOW,
+        env: { PROCUREMENT_INTEL_SEARCH_PROVIDER: 'none' },
+      });
+      await svc._collectBaselineData(
+        {
+          productId: pId,
+          variantId: vId,
+          variantIds: [vId],
+          category: '大衣',
+          productName: '测试',
+          brand: 'B',
+          moq: 1,
+          orderStep: 1,
+          packSize: 1,
+        },
+        st
+      );
+    } finally {
+      db.prepare = originalPrepare;
+    }
+
+    const velocitySqls = captured.filter((c) => c.sql.includes('sold30'));
+    expect(velocitySqls).toHaveLength(2); // 全站 + 门店各一条
+    expect(captured.every((c) => c.sql.includes('INDEXED BY idx_inventory_events_variant_occurred_at'))).toBe(true);
+
+    for (const { sql, params } of velocitySqls) {
+      const { results } = await db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .bind(...params)
+        .all();
+      const details = results.map((r) => String(r.detail || '')).join('\n');
+      expect(details).toContain('idx_inventory_events_variant_occurred_at');
+      expect(details).not.toContain('idx_inventory_events_event_type_occurred_at');
+      // 对 inventory_events 的访问必须为索引 SEARCH，不允许全表 SCAN ie
+      expect(details).not.toMatch(/SCAN\s+(ie|inventory_events)\b/);
+    }
+  });
+});
+
+describe('P1-B5 / P2-7 / P3 缓存、优先级与候选上限', () => {
+  function aiEnv() {
+    return {
+      AI_API_KEY: 'key',
+      AI_API_URL: 'https://api.llm.example.com/v1',
+      AI_MODEL: 'm1',
+    };
+  }
+
+  async function seedProductWithSources(sourceRows) {
+    const sfx = uid('p3');
+    const pId = `p-${sfx}`;
+    const vId = `v-${sfx}`;
+    const brand = `Brand-${sfx}`;
+    await seedProductAndVariant({ productId: pId, variantId: vId, brand });
+    let i = 0;
+    for (const row of sourceRows) {
+      i += 1;
+      await db
+        .prepare(
+          `INSERT INTO procurement_intel_sources (id, product_id, brand, name, url, language, is_enabled, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+        )
+        .bind(
+          `src-${sfx}-${i}`,
+          row.productId !== undefined ? row.productId : null,
+          row.productId ? null : row.brand !== undefined ? row.brand : brand,
+          row.name || `源${i}`,
+          row.url,
+          row.language || 'en',
+          row.sortOrder ?? 0,
+          row.createdAt ?? NOW,
+          NOW
+        )
+        .run();
+    }
+    return { pId, vId, brand };
+  }
+
+  it('external abort after KV read during page fetch never writes negative cache or cooldown and preserves existing cache', async () => {
+    const url = 'https://abort-fetch.example.com/page';
+    const { vId } = await seedProductWithSources([{ url, name: '可取消源' }]);
+    const kv = createMemoryKv();
+    const external = new AbortController();
+    let clock = NOW;
+
+    const svc = new ProcurementAdviceService(db, {
+      now: () => clock,
+      fetchImpl: async (reqUrl, init) => {
+        // 模拟 fetch 阶段客户端断开：fetchImpl 收到合并后的 signal
+        external.abort();
+        expect(init.signal.aborted).toBe(true);
+        throw new Error('network error after abort');
+      },
+      kv,
+      resolveAiRuntimeEnv: async () => aiEnv(),
+    });
+
+    const res = await svc.getAdvice({
+      variantId: vId,
+      refresh: true,
+      signal: external.signal,
+      env: {},
+    });
+    expect(res.intel.intelStatus).toBe('unavailable');
+    expect(kv.put).not.toHaveBeenCalled();
+    expect(kv.store.size).toBe(0);
+
+    // 预置一条有效正缓存后，在 kv.get 之后外部取消，也绝不覆盖已有缓存
+    kv.store.set('seed-existing', JSON.stringify({ intelStatus: 'ok', items: [{ title: '保留' }] }));
+    const kv2 = createMemoryKv();
+    const beforeExisting = new Map(kv2.store);
+    const svc2 = new ProcurementAdviceService(db, {
+      now: () => clock,
+      fetchImpl: async () => {
+        external.abort();
+        return new Response('down', { status: 503 });
+      },
+      kv: kv2,
+      resolveAiRuntimeEnv: async () => aiEnv(),
+    });
+    await svc2.getAdvice({ variantId: vId, refresh: true, signal: external.signal, env: {} });
+    expect(kv2.put).not.toHaveBeenCalled();
+    expect(kv2.store.size).toBe(beforeExisting.size);
+    expect(clock).toBeGreaterThan(0);
+  });
+
+  it('refresh failure keeps existing positive hot cache in KV while returning degraded result to caller', async () => {
+    const url = 'https://refresh-keep.example.com/p';
+    const { vId } = await seedProductWithSources([{ url, name: '刷新保留源' }]);
+    const kv = createMemoryKv();
+    let clockMs = NOW;
+    let healthy = true;
+    const fetchSpy = vi.fn(async () =>
+      healthy
+        ? new Response('<p>Healthy brand info</p>', { headers: { 'content-type': 'text/html' } })
+        : new Response('down', { status: 503 })
+    );
+    const aiCaller = vi.fn(async () => ({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify([
+              { title: '健康情报', summary: '官网正常上新', sourceUrl: url },
+            ]),
+          },
+        },
+      ],
+    }));
+    const svc = new ProcurementAdviceService(db, {
+      now: () => clockMs,
+      fetchImpl: fetchSpy,
+      aiCaller,
+      kv,
+      resolveAiRuntimeEnv: async () => aiEnv(),
+    });
+
+    const first = await svc.getAdvice({ variantId: vId, env: {} });
+    expect(first.intel.intelStatus).toBe('ok');
+    const mainCacheKey = [...kv.store.keys()].find((k) => !k.endsWith(':cooldown'));
+    expect(mainCacheKey).toBeTruthy();
+    const cachedBefore = kv.store.get(mainCacheKey);
+
+    // 推进 31s 避开冷却，强制 refresh 但外部全挂
+    clockMs = NOW + 31_000;
+    healthy = false;
+    kv.put.mockClear();
+    const refreshed = await svc.getAdvice({ variantId: vId, refresh: true, env: {} });
+    expect(refreshed.intel.intelStatus).toBe('unavailable');
+    expect(refreshed.intel.reasonCode).toBe('ALL_SOURCES_UNREACHABLE');
+
+    // 主缓存未被负缓存覆盖；冷却标记正常写入避免连点打爆外部源
+    expect(kv.store.get(mainCacheKey)).toBe(cachedBefore);
+    expect(kv.put).toHaveBeenCalledTimes(1);
+    expect(String(kv.put.mock.calls[0][0])).toBe(`${mainCacheKey}:cooldown`);
+
+    // 下次普通非 refresh 请求仍读到原有效热缓存（0 次新抓取）
+    fetchSpy.mockClear();
+    const nextNormal = await svc.getAdvice({ variantId: vId, env: {} });
+    expect(nextNormal.intel.cacheHit).toBe(true);
+    expect(nextNormal.intel.intelStatus).toBe('ok');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('prioritizes exact product whitelist source over low sort_order generic sources within MAX_WHITELIST_SOURCES', async () => {
+    const exactUrl = 'https://exact-product.example.com/item';
+    const { vId } = await seedProductWithSources([
+      { url: 'https://gen1.example.com/', sortOrder: 1 },
+      { url: 'https://gen2.example.com/', sortOrder: 2 },
+      { url: 'https://gen3.example.com/', sortOrder: 3 },
+      { url: 'https://gen4.example.com/', sortOrder: 4 },
+      { url: exactUrl, productId: null, sortOrder: 99, createdAt: NOW - 999999 }, // 占位
+    ]);
+    // 上面最后一条是品牌级；再补一条真正的精确商品源（product_id = 当前商品），sort_order=100 最高数值
+    const pRow = await db
+      .prepare('SELECT product_id AS pid FROM product_variants WHERE id = ?')
+      .bind(vId)
+      .first();
+    const exactPUrl = 'https://exact-product-priority.example.com/p';
+    await db
+      .prepare(
+        `INSERT INTO procurement_intel_sources (id, product_id, brand, name, url, language, is_enabled, sort_order, created_at, updated_at)
+         VALUES (?, ?, NULL, '精确商品源', ?, 'en', 1, 100, ?, ?)`
+      )
+      .bind(uid('exact-p'), pRow.pid, exactPUrl, NOW - 999999, NOW)
+      .run();
+
+    const fetchSpy = htmlFetchStub(
+      Object.fromEntries(
+        ['https://gen1.example.com/', 'https://gen2.example.com/', 'https://gen3.example.com/', exactPUrl].map(
+          (u) => [u, `<p>info ${u}</p>`]
+        )
+      )
+    );
+    const aiCaller = vi.fn(async () => ({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify([{ title: '精确源情报', summary: '来自精确商品源', sourceUrl: exactPUrl }]),
+          },
+        },
+      ],
+    }));
+    const kv = createMemoryKv();
+    const svc = new ProcurementAdviceService(db, {
+      now: () => NOW,
+      fetchImpl: fetchSpy,
+      aiCaller,
+      kv,
+      resolveAiRuntimeEnv: async () => aiEnv(),
+    });
+
+    const res = await svc.getAdvice({ variantId: vId, env: {} });
+    expect(res.intel.intelStatus).toBe('ok');
+    const fetchedUrls = fetchSpy.mock.calls.map((c) => String(c[0]));
+    expect(fetchedUrls).toContain(exactPUrl);
+    expect(res.intel.items[0].sourceUrl).toBe(exactPUrl);
+  });
+
+  it('skips external search when whitelist candidates fill MAX_FETCH_URLS_PER_REQUEST', async () => {
+    const urls = [
+      'https://w1.example.com/a',
+      'https://w2.example.com/a',
+      'https://w3.example.com/a',
+      'https://w4.example.com/a',
+    ];
+    const { vId } = await seedProductWithSources(urls.map((url, idx) => ({ url, sortOrder: idx })));
+    const searchMock = vi.fn(async () => ({ ok: true, urls: ['https://extra.example.com/x'] }));
+    const fetchSpy = htmlFetchStub(
+      Object.fromEntries(urls.map((u) => [u, `<p>page ${u}</p>`]))
+    );
+    const svc = new ProcurementAdviceService(db, {
+      now: () => NOW,
+      fetchImpl: fetchSpy,
+      searchProvider: {
+        isConfigured: () => true,
+        getProviderName: () => 'mock-search',
+        search: searchMock,
+      },
+      aiCaller: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify([{ title: '情报', summary: '摘要', sourceUrl: urls[0] }]),
+            },
+          },
+        ],
+      }),
+      kv: createMemoryKv(),
+      resolveAiRuntimeEnv: async () => aiEnv(),
+    });
+
+    const res = await svc.getAdvice({ variantId: vId, env: {} });
+    expect(res.intel.intelStatus).toBe('ok'); // 无 searchDegraded 标记
+    expect(res.intel.reasonCode).toBeNull();
+    expect(searchMock).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+
+    // 对照：仅 2 个白名单候选时仍正常调用外部搜索补充
+    const two = await seedProductWithSources(
+      urls.slice(0, 2).map((u, idx) => ({ url: `https://only${idx}.example.com/`, sortOrder: idx }))
+    );
+    const twoSearch = vi.fn(async () => ({ ok: true, urls: ['https://extra2.example.com/'] }));
+    const svc2 = new ProcurementAdviceService(db, {
+      now: () => NOW,
+      fetchImpl: htmlFetchStub({}),
+      searchProvider: {
+        isConfigured: () => true,
+        getProviderName: () => 'mock-search',
+        search: twoSearch,
+      },
+      resolveAiRuntimeEnv: async () => ({}),
+    });
+    await svc2.getAdvice({ variantId: two.vId, env: {} });
+    expect(twoSearch).toHaveBeenCalledTimes(1);
   });
 });

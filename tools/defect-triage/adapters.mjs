@@ -98,6 +98,12 @@ export function adaptWebhookPayload({
     }
     if (payload.action === 'labeled') {
       const label = String(payload.label?.name || '');
+      // GitHub labeled 事件通常无顶层时间戳，兜底用服务端接收时刻 nowMs；若事件显式携带则优先采用
+      const rawEventTime =
+        payload.labeled_at || payload.label?.labeled_at || payload.event?.created_at || null;
+      const parsedEventTime = rawEventTime ? Date.parse(String(rawEventTime)) : NaN;
+      const eventLabelTime =
+        Number.isFinite(parsedEventTime) && parsedEventTime > 0 ? parsedEventTime : nowMs;
       return {
         kind: 'label_event',
         label,
@@ -105,7 +111,7 @@ export function adaptWebhookPayload({
         actor: String(payload.sender?.login || ''),
         labels: ticket.labels,
         ticket,
-        labelAppliedAt: nowMs,
+        labelAppliedAt: eventLabelTime,
       };
     }
     return { kind: 'ignored', reasonCode: 'IGNORED_GITHUB_ACTION' };

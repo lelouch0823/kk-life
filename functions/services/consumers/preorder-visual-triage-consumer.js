@@ -9,8 +9,8 @@
 
 import { PreorderVisualTriageService } from '../PreorderVisualTriageService.js';
 
-export async function preorderVisualTriageOutboxEvent({ db, env, event }) {
+export async function preorderVisualTriageOutboxEvent({ db, env, event, executionCtx = undefined }) {
   if (!db || !env) return { skipped: true, reason: 'missing_runtime_context' };
   const service = new PreorderVisualTriageService(db);
-  return service.processOutboxEvent({ env, event });
+  return service.processOutboxEvent({ env, event, executionCtx });
 }

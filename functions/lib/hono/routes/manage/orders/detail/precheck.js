@@ -80,10 +80,10 @@ app.get('/:id/precheck', async (c) => {
   if (canViewTriage) {
     const triageService = new PreorderVisualTriageService(env.DB);
     visualTriage = await triageService.listByOrderId(id);
-    // 统计当前仍无标且带有效 R2 图片的订单行中，尚未拥有 pending/ready 预审卡片的行数（透明提示单次预算裁剪）
+    // 统计当前仍无标且带有效 R2 图片的订单行中，尚未拥有任何预审卡片的行数（透明提示单次预算裁剪）；
+    // sourcing_confirmed 等已存在预审卡的行不算被预算裁剪（linked 行有 variant_id 上方已跳过）
     const activeTriageLineIds = new Set(
       (Array.isArray(visualTriage) ? visualTriage : [])
-        .filter((item) => item.status === 'pending' || item.status === 'ready')
         .map((item) => item.orderLineId)
         .filter(Boolean)
     );

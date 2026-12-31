@@ -903,10 +903,14 @@ describe('安全审查加固：createdAt 强校验、参数注入防护与 realp
     expect(git(repoDir, ['status', '--porcelain']).trim()).toBe('');
   });
 
-  it('bot 审批者前缀变体与 remote_pr_failed 时不自动合并', () => {
-    expect(isBotActor('bot_automation')).toBe(true);
+  it('bot 审批者明确后缀识别（不误伤 botan 等人类用户名）', () => {
+    expect(isBotActor('bot_automation')).toBe(false);
+    expect(isBotActor('botan')).toBe(false);
+    expect(isBotActor('bot')).toBe(true);
+    expect(isBotActor('ops-bot')).toBe(true);
     expect(isBotActor('renovate[bot]')).toBe(true);
     expect(isBotActor('dependabot[bot]')).toBe(true);
+    expect(isBotActor('github-actions')).toBe(true);
     expect(isBotActor('   ')).toBe(true);
     expect(isBotActor('  ZhangSan  ')).toBe(false);
   });

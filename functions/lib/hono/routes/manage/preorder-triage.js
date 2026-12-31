@@ -19,6 +19,7 @@ import { runIdempotentCommand, buildRequestFingerprint } from '../_shared/comman
 import { scheduleOutboxProcessing } from '../_shared/outbox-helpers.js';
 import { isPreviousWriteAssertionError } from '../../../../lib/db/errors.js';
 import { PreorderVisualTriageService } from '../../../../services/PreorderVisualTriageService.js';
+import { normalizeInventoryWriteError } from '../../../../services/_shared/inventory-write-statements.js';
 import {
   PreorderTriageListQuerySchema,
   PreorderTriageConfirmSchema,
@@ -83,6 +84,12 @@ async function assertResultOrderInScope(c, resultId) {
 }
 
 function mapBatchError(error, fallbackMessage) {
+  // 库存余额/行预留台账 CHECK 越限及 changes() 断言统一规范化为 409 ConflictError，其余错误保持原语义
+  const normalized = normalizeInventoryWriteError(
+    error,
+    fallbackMessage || '库存预留冲突或预审状态已变化'
+  );
+  if (normalized !== error) throw normalized;
   if (isPreviousWriteAssertionError(error)) {
     throw new ConflictError(fallbackMessage || '预审记录已被并发修改，请刷新后重试');
   }
@@ -101,7 +108,7 @@ app.get(
     let storeIds = null;
     if (orderId) {
       const orderRow = await c.env.DB.prepare(
-        'SELECT store_id FROM orders WHERE id = ? LIMIT 1'
+        'SELECT store_id FROM orders WHERE id = ? AND archived_at IS NULL LIMIT 1'
       )
         .bind(orderId)
         .first();
@@ -251,11 +258,11 @@ app.post(
         mapBatchError(error, prepared?.conflictMessage || '预审记录状态已变化');
       },
       onSuccess: async (responseBody) => {
+        // 幂等短路（已是 sourcing_confirmed，prepare 未生成写入语句）时不重复发 Outbox 与重复写审计
+        if (!prepared?.statements?.length) return;
         const data = responseBody?.data || {};
         const orderId = data.orderId || orderScope.order_id;
-        if (prepared?.statements?.length > 0) {
-          scheduleOutboxProcessing(c, `preorder-triage-sourcing:${orderId}`);
-        }
+        scheduleOutboxProcessing(c, `preorder-triage-sourcing:${orderId}`);
         scheduleAuditEvent(c, {
           domain: 'preorder-triage',
           action: 'order.preorder_triage.sourcing',

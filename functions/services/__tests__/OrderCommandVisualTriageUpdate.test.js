@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRealSqliteD1 } from '../../../test/helpers/real-sqlite-d1.js';
 import { OrderCommandService } from '../OrderCommandService.js';
 import { OrderRepository } from '../../repositories/OrderRepository.js';
+import { buildOrderUpdateVisualTriageStatements } from '../preorder-triage/preorder-triage-events.js';
 
 const NOW = Date.UTC(2026, 11, 20, 8, 0, 0);
 let db;
@@ -271,7 +272,187 @@ describe('OrderCommandService 显式行重写的视觉预审保留与重建', ()
       .all();
     expect(events.results.length).toBe(1);
   });
+
+  it('非显式传入 normalizedVariantId 绑定规格时清理非 linked 预审卡且不重建占位', async () => {
+    const lineId = uid('nvLine');
+    const { orderId, fileId } = await seedOrderFixture({
+      lineSpecs: [{ id: lineId, variantId: null, name: '待换标行', quantity: 2 }],
+    });
+    await insertTriageRow({
+      resultId: uid('triNv'),
+      orderId,
+      lineId,
+      imageFileId: fileId,
+      status: 'ready',
+    });
+    const pId = uid('prodNv');
+    const vId = uid('varNv');
+    await db
+      .prepare('INSERT INTO products (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .bind(pId, '换标商品', NOW, NOW)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, status, created_at, updated_at) VALUES (?, ?, 'SKU-NV', 600, 'active', ?, ?)"
+      )
+      .bind(vId, pId, NOW, NOW)
+      .run();
+
+    const orderRepo = new OrderRepository(db);
+    const order = await orderRepo.findById(orderId);
+    const cmdSvc = new OrderCommandService(db);
+    const prepared = await cmdSvc.prepareManagedOrderUpdateBatch({
+      order,
+      finalUpdates: {},
+      payloadProductId: pId,
+      normalizedVariantId: vId,
+      allowedFields: [],
+      actor: { type: 'admin', id: 'admin-1', name: 'Admin' },
+      extraStatementSlots: 2,
+    });
+    expect(prepared.compositeMeta.hasExplicitLines).toBe(false);
+    expect(prepared.statements.length + 2).toBeLessThanOrEqual(100);
+    await db.batch(prepared.statements);
+
+    const lineAfter = await db
+      .prepare('SELECT variant_id FROM order_lines WHERE id = ?')
+      .bind(lineId)
+      .first();
+    expect(lineAfter.variant_id).toBe(vId);
+    const tri = await db
+      .prepare('SELECT id FROM preorder_visual_triage_results WHERE order_line_id = ?')
+      .bind(lineId)
+      .all();
+    expect(tri.results).toHaveLength(0);
+  });
+
+  it('非显式换附件图重建 pending 卡且不再为未变化卡重复发 Outbox 事件', async () => {
+    const lineId = uid('chImgLine');
+    const { orderId, fileId: fileA } = await seedOrderFixture({
+      lineSpecs: [{ id: lineId, variantId: null, name: '换图无标行', quantity: 2 }],
+    });
+    const resultId = uid('triImg');
+    await insertTriageRow({
+      resultId,
+      orderId,
+      lineId,
+      imageFileId: fileA,
+      status: 'ready',
+    });
+    const fileB = uid('fileB');
+    await db
+      .prepare(
+        "INSERT INTO files (id, name, size, mime_type, storage_key, created_at, is_deleted) VALUES (?, 'b.jpg', 120, 'image/jpeg', ?, ?, 0)"
+      )
+      .bind(fileB, `files/${fileB}.jpg`, NOW)
+      .run();
+
+    const orderRepo = new OrderRepository(db);
+    const cmdSvc = new OrderCommandService(db);
+    const order1 = await orderRepo.findById(orderId);
+    const p1 = await cmdSvc.prepareManagedOrderUpdateBatch({
+      order: order1,
+      finalUpdates: {},
+      fileIds: [fileB],
+      allowedFields: [],
+      actor: { type: 'admin', id: 'admin-1', name: 'Admin' },
+      extraStatementSlots: 2,
+    });
+    expect(p1.statements.length + 2).toBeLessThanOrEqual(100);
+    await db.batch(p1.statements);
+
+    const rebuilt = await db
+      .prepare('SELECT id, status, image_file_id FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(orderId)
+      .all();
+    expect(rebuilt.results).toHaveLength(1);
+    expect(rebuilt.results[0]).toMatchObject({ status: 'pending', image_file_id: fileB });
+    expect(rebuilt.results[0].id).not.toBe(resultId); // 旧卡已删除并重建占位
+
+    const events1 = await db
+      .prepare(
+        "SELECT id FROM domain_outbox WHERE aggregate_id = ? AND event_type = 'preorder_visual_triage_requested'"
+      )
+      .bind(orderId)
+      .all();
+    expect(events1.results).toHaveLength(1);
+
+    // 第二次仅改备注，不改图片也不改行：已有 pending 卡保留且不重复发 Outbox
+    const order2 = await orderRepo.findById(orderId);
+    const p2 = await cmdSvc.prepareManagedOrderUpdateBatch({
+      order: order2,
+      finalUpdates: { remark: '只改备注不换图' },
+      allowedFields: ['remark'],
+      actor: { type: 'admin', id: 'admin-1', name: 'Admin' },
+      extraStatementSlots: 2,
+    });
+    await db.batch(p2.statements);
+    const afterSecond = await db
+      .prepare('SELECT id, status, image_file_id FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(orderId)
+      .all();
+    expect(afterSecond.results).toEqual(rebuilt.results);
+    const events2 = await db
+      .prepare(
+        "SELECT id FROM domain_outbox WHERE aggregate_id = ? AND event_type = 'preorder_visual_triage_requested'"
+      )
+      .bind(orderId)
+      .all();
+    expect(events2.results).toHaveLength(1);
+  });
+
+  it('buildOrderUpdateVisualTriageStatements 保留换图的 linked 卡且严格服从预算裁剪', async () => {
+    const lineLinked = uid('lLink');
+    const lineNew = uid('lNew');
+    const { orderId, fileId: fileA } = await seedOrderFixture({
+      lineSpecs: [
+        { id: lineLinked, variantId: null, name: '行1', quantity: 1 },
+        { id: lineNew, variantId: null, name: '行2', quantity: 1 },
+      ],
+    });
+    await insertTriageRow({
+      resultId: uid('triL1'),
+      orderId,
+      lineId: lineLinked,
+      imageFileId: fileA,
+      status: 'linked',
+    });
+    const fileB = uid('fileB2');
+    await db
+      .prepare(
+        "INSERT INTO files (id, name, size, mime_type, storage_key, created_at, is_deleted) VALUES (?, 'b2.jpg', 120, 'image/jpeg', ?, ?, 0)"
+      )
+      .bind(fileB, `files/${fileB}.jpg`, NOW)
+      .run();
+
+    const lines = [
+      { id: lineLinked, variantId: null, mainImageId: fileB },
+      { id: lineNew, variantId: null, mainImageId: fileB },
+    ];
+    // linked 卡即使换图也保留，但新行需要新建 -> 只有 1 个 targetsToCreate
+    const sync1 = await buildOrderUpdateVisualTriageStatements(db, {
+      orderId,
+      normalizedLines: lines,
+      headerImageId: fileB,
+      maxStatementBudget: 20,
+      extraStatementSlots: 2,
+    });
+    expect(sync1.statements).toHaveLength(1); // 仅 1 条新行占位 INSERT（无清理语句）
+    expect(sync1.outboxStatements).toHaveLength(2); // outbox 事件 + consumer job
+
+    // 预算不足时连占位+Outbox(3条)都放不下 -> 全部省略且不产生 Outbox
+    const sync2 = await buildOrderUpdateVisualTriageStatements(db, {
+      orderId,
+      normalizedLines: lines,
+      headerImageId: fileB,
+      maxStatementBudget: 4,
+      extraStatementSlots: 2,
+    });
+    expect(sync2.statements).toHaveLength(0);
+    expect(sync2.outboxStatements).toHaveLength(0);
+  });
 });
+
 
 describe('更新订单行主键防伪造与创建 Schema 隔离', () => {
   it('OrderLineSchema 创建不接受客户端主键，OrderUpdateLineSchema 更新接受可选 id', async () => {

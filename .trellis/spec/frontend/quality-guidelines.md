@@ -410,3 +410,13 @@ emit('submit', { name: form.name, assignments, isActive: form.isActive });
 - Verify `Members.vue` refreshes `currentUser` and effective OPA permissions via `checkAuth()` + `loadPermissions({ force: true })` immediately after ownership transfer.
 - Keep `zh-CN` and `en` locale keys symmetric (`pnpm qa:check-i18n`).
 - Add focused component tests for `MemberFormModal.vue` (Owner vs ordinary `admin` role options, template + custom direct `permissions` emission, and `isSelf` lock).
+
+---
+
+## E2E Isolation And Destructive-Seed Guardrails (`e2e/new-features/`)
+
+- Default `pnpm test:e2e` (`playwright.config.ts`, `testDir: './e2e'`) MUST carry `testIgnore: ['**/new-features/**']` and only run `e2e/smoke`. Never let suites that run `seed-local.mjs` in `beforeAll`/`globalSetup` be swept into default smoke runs.
+- Run the new-features suites exclusively via **`pnpm test:e2e:new-features`** (`run-e2e-features.mjs` + `playwright.e2e-features.config.ts`), which uses its own port (default `18788`, never a developer server on `8787`), its own persist directory (`.wrangler/state-e2e` via `--persist-to`), explicit test-only secrets (`e2e-env.mjs`, never requiring `.dev.vars` or hardcoding a mismatched `CRON_SECRET`), and a self-restoring temporary `wrangler.toml` `[ai]` adjustment that is restored only after workerd exits.
+- `seed-local.mjs` MUST fail closed unless `ALLOW_DESTRUCTIVE_E2E_SEED === '1'` AND refuse `.wrangler/state` (default developer D1); it automatically applies local migrations to `E2E_PERSIST_DIR`, inserts seed users with `is_owner = 0` (never collides with `idx_users_single_owner`), and cleans temp SQL/PNG directories in `try/finally`.
+- `drainOutbox` retry loops must re-issue HTTP requests on retry (never re-parse `res.clone()` inside a loop whose branches both `break`) and read `CRON_SECRET` from shared E2E env. `bootstrap-auth` cookie `domain`/`secure` derive from `BASE_URL`; storageState files persist cookies only (`origins: []`).
+- E2E assertions must never hardcode wall-clock calendar months (`month: 12`, `factor: 1.38` — read `SEASONAL_CATEGORY_PROFILES` for current CN month), must assert freshly computed variables after retries (not pre-retry snapshots), must mock only valid backend enums (`signalType` in `new_arrival | promotion | stockout | price_anchor | trend | other`, never fake enums masked by title keywords), and must poll audit rows for all expected action types rather than breaking early at count `>= 2`.

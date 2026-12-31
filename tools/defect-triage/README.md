@@ -39,6 +39,14 @@ usage_inquiry  feature_request   suspected_bug
                     • **任何模式下都绝不自动合并 PR**（由人类在 GitHub 手动合并）
 ```
 
+### 1.1 纵深安全加固要点
+
+- **根因卡评论防走私**：`encodeCardComment` 首行固定唯一标记，展示正文所有插值经 `sanitizeBotText` 全角化 `<`/`>` 并清理控制字符；`decodeCardFromCommentBody` fail-closed 要求全文仅 1 个标记、严格位于第一行且其余正文无任何 HTML 注释/marker 字样。咨询回复与需求标题写入 Bot 评论前同样经 `sanitizeBotText`。
+- **卡片路径二次校验与权限核验**：`github-context` / `fix` 对恢复根因卡的 `candidateFiles` 与 `recommendedFixScope` 复核非保护路径、非 `..`/绝对路径/`-` 参数段、无 realpath 逃逸且候选文件真实存在；GitHub 打标审批人经 `/collaborators/{user}/permission` 实时核验仓库 `write`/`maintain`/`admin` 权限与 `User` 类型，read/triage/非 2xx 一律拒绝。分页拉满仍满页时抛错防止截断误判。
+- **保护路径与 patch 终检**：保护规则大小写不敏感（含 `.npmrc`、`pnpmfile.cjs`、`tools/defect-triage/`、`functions/lib/authz/` 等），拒绝任何以 `-` 开头的路径段；测试文件参数用 `./` 前缀（实测 vitest 3 中 `--` 会使位置过滤失效）；导出 patch 使用 `core.quotePath=false` + `--no-renames`，不可解析 diff 头、删除文件、符号链接（120000）与子模块（160000）一律拒绝。
+- **同 UID 子进程隔离与无 token 阶段拆分**：`runCommand` 支持外部 `AbortSignal` 并清理整个进程组；Linux 沙箱自动探测 `sudo -n -u nobody` 并以 `sudo -n -u nobody -- /usr/bin/env <白名单KV> ...` 运行测试/门禁子进程（专用可写 `HOME`/`TMPDIR`、每次运行 `finally` 收回 worktree 属主），同时审计主仓 tracked 文件与 `.git/config` 零篡改。GitHub Actions `approved_fix` 拆成「带 token 的上下文与权限恢复 → 无 `GITHUB_TOKEN` 的纯本地 patch 沙箱 → 主仓 `git status/diff` 干净审计后才导入模块、复检并 `git apply`、用单次进程 env credential helper 推送与建 PR」三阶段；第三方 Action 固定 40 位真实 commit SHA。
+- **其余纵深项**：`safeTicketId` 超 80 字符追加原始 ID 的 sha256 前 16 位防碰撞；通用 HMAC webhook 可选校验 `x-defect-timestamp`（±5 分钟）；AI 端点拒绝 CGNAT/site-local/benchmark 等私网段，响应先读 `text()`（4MB 上限、受超时约束）再 JSON 解析；Issue 标题/正文/标签在进入模型 prompt 前限长。
+
 ## 2. 模块一览
 
 | 文件 | 职责 |

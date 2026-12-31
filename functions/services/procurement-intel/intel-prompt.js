@@ -27,6 +27,17 @@ function escapeXmlAttribute(value) {
 }
 
 /**
+ * URL 属性最小转义：URL 已经过规范化序列化，保留字面 `&`，
+ * 使模型逐字符复制 url 属性值即得到真实 URL（不会带 `&amp;`）。
+ */
+function escapeUrlAttribute(value) {
+  return String(value || '')
+    .replace(/"/g, '%22')
+    .replace(/</g, '%3C')
+    .replace(/>/g, '%3E');
+}
+
+/**
  * 构建跨语种提炼 messages（仅传公开目录信息，不传内部成本与供应商底价）。
  */
 export function buildIntelExtractionMessages({ target = {}, pages = [] } = {}) {
@@ -42,7 +53,7 @@ export function buildIntelExtractionMessages({ target = {}, pages = [] } = {}) {
   const sourceBlocks = (Array.isArray(pages) ? pages : [])
     .map(
       (page, idx) =>
-        `<SOURCE index="${idx + 1}" url="${escapeXmlAttribute(page.url)}" language="${escapeXmlAttribute(page.language || 'en')}" name="${escapeXmlAttribute(page.sourceName || '')}">\n${String(page.text || '').replace(/</g, '＜').replace(/>/g, '＞')}\n</SOURCE>`
+        `<SOURCE index="${idx + 1}" url="${escapeUrlAttribute(page.url)}" language="${escapeXmlAttribute(page.language || 'en')}" name="${escapeXmlAttribute(page.sourceName || '')}">\n${String(page.text || '').replace(/</g, '＜').replace(/>/g, '＞')}\n</SOURCE>`
     )
     .join('\n\n');
 

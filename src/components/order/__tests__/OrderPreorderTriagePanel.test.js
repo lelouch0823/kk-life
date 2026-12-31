@@ -637,4 +637,213 @@ describe('OrderPreorderTriagePanel', () => {
     await vi.advanceTimersByTimeAsync(10000);
     expect(mocks.requestAuth.mock.calls.length).toBe(3);
   });
+
+  it('stops polling and aborts in-flight request when deactivated in keep-alive, and resumes on activated', async () => {
+    vi.useFakeTimers();
+    const { defineComponent, ref, KeepAlive } = await import('vue');
+    const Host = defineComponent({
+      components: { OrderPreorderTriagePanel, KeepAlive },
+      setup() {
+        const show = ref(true);
+        return { show };
+      },
+      template: '<KeepAlive><OrderPreorderTriagePanel v-if="show" order-id="order-1" can-manage /></KeepAlive>',
+    });
+
+    let pendingSignal = null;
+    mocks.requestAuth.mockImplementation(
+      (_url, options) =>
+        new Promise((_resolve, reject) => {
+          pendingSignal = options?.signal || null;
+          options?.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        })
+    );
+
+    const host = trackWrapper(mount(Host));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+    expect(pendingSignal).not.toBeNull();
+
+    // 切离路由：仅 deactivated，不 unmount；在途请求被 abort 且后台不再打接口
+    host.vm.show = false;
+    await host.vm.$nextTick();
+    expect(pendingSignal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+
+    // 切回路由：恢复并刷新一次，之后继续每 5s 轮询
+    mocks.requestAuth.mockImplementation(async () =>
+      jsonResponse(makePrecheckData([makeItem({ status: 'pending', candidates: [] })]))
+    );
+    host.vm.show = true;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth.mock.calls.length).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth.mock.calls.length).toBe(3);
+  });
+
+  it('backs off consecutive silent poll failures (5s -> 10s -> 20s) and resets to 5s after success', async () => {
+    vi.useFakeTimers();
+    const pendingData = makePrecheckData([makeItem({ status: 'pending', candidates: [] })]);
+    let shouldFail = false;
+    mocks.requestAuth.mockImplementation(async () => {
+      if (shouldFail) throw new Error('network down');
+      return jsonResponse(pendingData);
+    });
+
+    const wrapper = mountPanel();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+
+    // 第一次 5s 正常触发，但失败 → 下次间隔退避为 10s
+    shouldFail = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(2); // 5s 时还未到 10s 退避点
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(3); // 第 10s 第二次失败
+
+    // 再退避到 20s
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(3);
+    shouldFail = false;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(4); // 第 20s 成功，重置退避
+
+    // 成功后恢复正常 5s 轮询
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(5);
+    wrapper.unmount();
+  });
+
+  it('does not let scheduled poll preempt an in-flight non-silent load and releases loading afterwards', async () => {
+    vi.useFakeTimers();
+    let resolveNextPage = null;
+    let nextPageStarted = 0;
+    mocks.requestAuth.mockImplementation((url) => {
+      const parsed = new URL(url, 'http://localhost');
+      if (parsed.searchParams.get('page') === '2') {
+        nextPageStarted += 1;
+        return new Promise((resolve) => {
+          resolveNextPage = resolve;
+        });
+      }
+      return Promise.resolve(jsonResponse({ items: [makeItem({ status: 'pending', candidates: [] })], total: 50 }));
+    });
+
+    const wrapper = mountPanel({ orderId: '' });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // 翻到第 2 页（非静默加载，挂起不返回）
+    await wrapper.get('[data-testid="triage-queue-next"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(nextPageStarted).toBe(1);
+    expect(wrapper.get('[data-testid="triage-queue-next"]').attributes('disabled')).toBeDefined();
+
+    // 5s 定时器触发时 loading=true，不发起抢占的静默轮询
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth.mock.calls.length).toBe(2);
+
+    // 非静默请求返回后 loading 释放，分页恢复可用
+    resolveNextPage(jsonResponse({ items: [makeItem({ status: 'pending', candidates: [] })], total: 50 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wrapper.get('[data-testid="triage-queue-next"]').attributes('disabled')).toBeUndefined();
+  });
+
+  it('clears loading even when a programmatic silent load preempts an in-flight non-silent load', async () => {
+    const resolvers = [];
+    mocks.requestAuth.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        })
+    );
+
+    const wrapper = mountPanel();
+    await flushPromises();
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-testid="order-preorder-triage-panel-loading"]').exists()).toBe(true);
+
+    // 首次 load 尚未返回时通过 vm 触发静默加载抢占（模拟内部并发调用）
+    const silentPromise = wrapper.vm.load({ silent: true });
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(2);
+
+    // 先让被抢占的旧请求晚返回（忽略），再让最新静默请求返回
+    resolvers[0](jsonResponse(makePrecheckData([makeItem()])));
+    resolvers[1](jsonResponse(makePrecheckData([makeItem()])));
+    await silentPromise;
+    await flushPromises();
+
+    expect(wrapper.vm.loading).toBe(false);
+    expect(wrapper.find('[data-testid="order-preorder-triage-panel"]').exists()).toBe(true);
+    expect(wrapper.get('[aria-label="刷新预审"]').attributes('aria-busy')).toBeUndefined();
+  });
+
+  it('clears stale context data and selected variants when orderId changes', async () => {
+    mocks.requestAuth.mockImplementation(async (url) => {
+      if (String(url).includes('order-1')) {
+        return jsonResponse(makePrecheckData([makeItem({ id: 'order-a-item' })]));
+      }
+      return new Promise(() => {});
+    });
+
+    const wrapper = mountPanel({ orderId: 'order-1' });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="triage-item-order-a-item"]').exists()).toBe(true);
+
+    await wrapper.setProps({ orderId: 'order-2' });
+    await wrapper.vm.$nextTick();
+
+    expect(wrapper.find('[data-testid="triage-item-order-a-item"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="triage-variant-select-order-a-item-prod-1"]').exists()).toBe(
+      false
+    );
+  });
+
+  it('reuses Idempotency-Key across retries on network/5xx failure and rotates after success', async () => {
+    const postKeys = [];
+    let failCount = 0;
+    mocks.requestAuth.mockImplementation(async (url, options) => {
+      if (options?.method === 'POST') {
+        postKeys.push(options.headers['Idempotency-Key']);
+        failCount += 1;
+        if (failCount <= 2) {
+          const err = new Error('server error');
+          err.status = 500;
+          throw err;
+        }
+        return jsonResponse({ resultId: 'res-1', status: 'linked' });
+      }
+      return jsonResponse(makePrecheckData([makeItem()]));
+    });
+
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    // 连续两次网络失败：幂等键保持一致
+    await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
+    await flushPromises();
+    expect(postKeys).toHaveLength(2);
+    expect(postKeys[0]).toBeTruthy();
+    expect(postKeys[1]).toBe(postKeys[0]);
+
+    // 第三次成功（仍复用本次操作键）→ 成功后再发起相同动作必须生成新 key
+    await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
+    await flushPromises();
+    expect(postKeys[2]).toBe(postKeys[0]);
+
+    await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
+    await flushPromises();
+    expect(postKeys[3]).toBeTruthy();
+    expect(postKeys[3]).not.toBe(postKeys[0]);
+  });
 });

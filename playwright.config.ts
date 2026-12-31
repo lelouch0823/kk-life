@@ -6,6 +6,8 @@ import { defineConfig, devices } from '@playwright/test';
  */
 export default defineConfig({
   testDir: './e2e',
+  // 新功能本地全量套件依赖独立持久化目录/独立种子，统一由 playwright.e2e-features.config.ts 运行，绝不并入默认 test:e2e
+  testIgnore: ['**/new-features/**'],
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,

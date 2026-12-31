@@ -246,13 +246,30 @@ export function validateIntelProvenance(
       recordDrop('MISSING_SOURCE_URL');
       continue;
     }
-    const normUrl = normalizeProvenanceUrl(rawSourceUrl);
+    let normUrl = normalizeProvenanceUrl(rawSourceUrl);
     if (!normUrl) {
       droppedCount += 1;
       recordDrop('INVALID_SOURCE_URL');
       continue;
     }
-    if (!allowedNormSet.has(normUrl)) {
+    let matchedNormUrl = allowedNormSet.has(normUrl) ? normUrl : null;
+    if (!matchedNormUrl) {
+      // 兼容模型原样复制 XML/HTML 属性中的 &amp; 实体：仅在直接白名单未命中时回退解码一次，
+      // 且回退结果仍必须精确命中白名单规范化集合，绝不放宽域名/协议或做模糊匹配
+      const entityDecodedUrl = rawSourceUrl
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>');
+      if (entityDecodedUrl !== rawSourceUrl) {
+        const decodedNormUrl = normalizeProvenanceUrl(entityDecodedUrl);
+        if (decodedNormUrl && allowedNormSet.has(decodedNormUrl)) {
+          matchedNormUrl = decodedNormUrl;
+          normUrl = decodedNormUrl;
+        }
+      }
+    }
+    if (!matchedNormUrl) {
       droppedCount += 1;
       recordDrop('UNVERIFIED_SOURCE_URL');
       continue;

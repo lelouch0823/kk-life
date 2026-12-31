@@ -242,12 +242,15 @@ describe('Gate 1 根因卡来源防伪与分页恢复', () => {
     ];
     const mkFetch = (secondPage) =>
       vi.fn(async (url) => {
-        if (url.includes('/timeline')) {
-          return jsonResponse(
-            new URL(url).searchParams.get('page') === '1' ? firstPage : secondPage
-          );
-        }
-        return jsonResponse({ labels: [{ name: 'hitl:approved-fix' }] });
+      if (url.includes('/timeline')) {
+        return jsonResponse(
+          new URL(url).searchParams.get('page') === '1' ? firstPage : secondPage
+        );
+      }
+      if (url.includes('/permission')) {
+        return jsonResponse({ permission: 'write', role_name: 'write' });
+      }
+      return jsonResponse({ labels: [{ name: 'hitl:approved-fix' }] });
       });
 
     const audit1 = await fetchIssueLabelsAndApprovalAudit({
@@ -303,6 +306,9 @@ describe('Gate 1 根因卡来源防伪与分页恢复', () => {
             created_at: T_LABEL,
           },
         ]);
+      }
+      if (u.pathname.includes('/collaborators/') && u.pathname.endsWith('/permission')) {
+        return jsonResponse({ permission: 'admin', role_name: 'admin' });
       }
       if (u.pathname.endsWith('/comments')) {
         return jsonResponse([

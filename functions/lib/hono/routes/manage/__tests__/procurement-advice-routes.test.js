@@ -185,10 +185,19 @@ describe('/api/manage/procurement-advice RBAC via real OPA', () => {
     expect(rNoUser.res.status).toBe(401);
   });
 
-  it('enforces store scope on storeId parameter (stores scope allowed/denied and missing scope fail-closed)', async () => {
+  it('enforces action store scope on storeId parameter (stores scope allowed/denied and missing storeId fail-closed)', async () => {
+    // 门店级 buyer 作用域主体（持有 products:manage 但 assignments 限定门店 store-pa-a）
+    const storeBuyer = {
+      id: 'u-pa-store-buyer',
+      name: 'StoreBuyer',
+      type: 'user',
+      role: 'buyer',
+      permissions: [],
+      assignments: [{ role: 'buyer', scope_type: 'store', scope_id: 'store-pa-a' }],
+    };
     const storesScope = { mode: 'stores', storeIds: ['store-pa-a'] };
     const inScope = await requestAs(
-      USERS.buyer,
+      storeBuyer,
       'GET',
       `/api/manage/procurement-advice?variantId=${V_ID}&storeId=store-pa-a`,
       undefined,
@@ -197,7 +206,7 @@ describe('/api/manage/procurement-advice RBAC via real OPA', () => {
     expect(inScope.res.status).toBe(200);
 
     const outScope = await requestAs(
-      USERS.buyer,
+      storeBuyer,
       'GET',
       `/api/manage/procurement-advice?variantId=${V_ID}&storeId=store-pa-other`,
       undefined,
@@ -205,14 +214,14 @@ describe('/api/manage/procurement-advice RBAC via real OPA', () => {
     );
     expect(outScope.res.status).toBe(403);
 
-    const missingScope = await requestAs(
-      USERS.buyer,
+    const missingStoreId = await requestAs(
+      storeBuyer,
       'GET',
-      `/api/manage/procurement-advice?variantId=${V_ID}&storeId=store-pa-a`,
+      `/api/manage/procurement-advice?variantId=${V_ID}`,
       undefined,
-      null
+      storesScope
     );
-    expect(missingScope.res.status).toBe(403);
+    expect(missingStoreId.res.status).toBe(403);
   });
 
   it('GET / runs end-to-end through real callAI gateway with sourceUrl verification and never 5xx on external outage', async () => {
@@ -310,25 +319,107 @@ describe('/api/manage/procurement-advice RBAC via real OPA', () => {
     expect(badRes.res.status).toBe(400);
   });
 
-  it('rejects non-global dataScope without storeId (403) and allows authorized storeId', async () => {
-    const scopedBuyer = { mode: 'stores', storeIds: ['store-pa-a'], canViewCost: true };
-    const missingStore = await requestAs(
-      USERS.buyer,
-      'GET',
-      `/api/manage/procurement-advice?variantId=${V_ID}`,
-      undefined,
-      scopedBuyer
-    );
+  it('uses action scope rather than dataScope for GET / and rejects non-global scope without storeId (403)', async () => {
+    const storeBuyer = {
+      id: 'u-pa-store-buyer-2',
+      name: 'StoreBuyer2',
+      type: 'user',
+      role: 'buyer',
+      permissions: [],
+      assignments: [{ role: 'buyer', scope_type: 'store', scope_id: 'store-pa-a' }],
+    };
+    const missingStore = await requestAs(storeBuyer, 'GET', `/api/manage/procurement-advice?variantId=${V_ID}`);
     expect(missingStore.res.status).toBe(403);
 
     const withStore = await requestAs(
-      USERS.buyer,
+      storeBuyer,
       'GET',
-      `/api/manage/procurement-advice?variantId=${V_ID}&storeId=store-pa-a`,
-      undefined,
-      scopedBuyer
+      `/api/manage/procurement-advice?variantId=${V_ID}&storeId=store-pa-a`
     );
     expect(withStore.res.status).toBe(200);
+
+    // 组合角色 buyer(global) + store_manager(store)：即使默认 dataScope 为 stores mode，
+    // GET / 无 storeId 仍按 products:manage 动作级 global 作用域放行
+    const dualRoleBuyer = {
+      id: 'u-pa-dual-buyer',
+      name: 'DualBuyer',
+      type: 'user',
+      role: 'buyer',
+      permissions: [],
+      assignments: [
+        { role: 'buyer', scope_type: 'global', scope_id: '*' },
+        { role: 'store_manager', scope_type: 'store', scope_id: 'store-pa-a' },
+      ],
+    };
+    const dualNoStore = await requestAs(
+      dualRoleBuyer,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${V_ID}`,
+      undefined,
+      { mode: 'stores', storeIds: ['store-pa-a'] }
+    );
+    expect(dualNoStore.res.status).toBe(200);
+
+    // 门店级 buyer 带越权 storeId 仍 403（即使 dataScope 显示 global）
+    const crossStore = await requestAs(
+      storeBuyer,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${V_ID}&storeId=store-pa-other`,
+      undefined,
+      { mode: 'global', storeIds: null }
+    );
+    expect(crossStore.res.status).toBe(403);
+  });
+
+  it('guards all /sources CRUD endpoints with global products:manage scope', async () => {
+    const storeBuyer = {
+      id: 'u-pa-store-buyer-3',
+      name: 'StoreBuyer3',
+      type: 'user',
+      role: 'buyer',
+      permissions: [],
+      assignments: [{ role: 'buyer', scope_type: 'store', scope_id: 'store-pa-a' }],
+    };
+    const validBody = { name: '门店越权源', url: 'https://store-guard.example.com/new' };
+
+    const storeCases = [
+      await requestAs(storeBuyer, 'GET', '/api/manage/procurement-advice/sources'),
+      await requestAs(storeBuyer, 'POST', '/api/manage/procurement-advice/sources', validBody),
+      await requestAs(storeBuyer, 'PUT', '/api/manage/procurement-advice/sources/non-existent', { name: '改名' }),
+      await requestAs(storeBuyer, 'DELETE', '/api/manage/procurement-advice/sources/non-existent'),
+    ];
+    for (const { res } of storeCases) {
+      expect(res.status).toBe(403);
+    }
+
+    // 店长（store/none 作用域）同样全部 403
+    const smCases = [
+      await requestAs(USERS.storeManager, 'GET', '/api/manage/procurement-advice/sources'),
+      await requestAs(USERS.storeManager, 'POST', '/api/manage/procurement-advice/sources', validBody),
+      await requestAs(USERS.storeManager, 'PUT', '/api/manage/procurement-advice/sources/non-existent', { name: '改名' }),
+      await requestAs(USERS.storeManager, 'DELETE', '/api/manage/procurement-advice/sources/non-existent'),
+    ];
+    for (const { res } of smCases) {
+      expect(res.status).toBe(403);
+    }
+
+    // 组合角色 buyer(global)+store_manager(store) 在 dataScope=stores 下仍可访问 /sources
+    const dualRoleBuyer = {
+      ...USERS.buyer,
+      id: 'u-pa-dual-sources',
+      assignments: [
+        { role: 'buyer', scope_type: 'global', scope_id: '*' },
+        { role: 'store_manager', scope_type: 'store', scope_id: 'store-pa-a' },
+      ],
+    };
+    const globalList = await requestAs(
+      dualRoleBuyer,
+      'GET',
+      '/api/manage/procurement-advice/sources',
+      undefined,
+      { mode: 'stores', storeIds: ['store-pa-a'] }
+    );
+    expect(globalList.res.status).toBe(200);
   });
 
   it('serves second non-refresh request from memory KV cache without calling external fetch or LLM again', async () => {

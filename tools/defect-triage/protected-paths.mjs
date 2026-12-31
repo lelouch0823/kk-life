@@ -47,6 +47,36 @@ export const PROTECTED_DIR_PREFIXES = Object.freeze([
   'test/helpers/',
 ]);
 
+const EXTRA_PROTECTED_BASENAMES = Object.freeze([
+  '.npmrc',
+  '.pnpmfile.cjs',
+  'pnpmfile.cjs',
+  '.gitmodules',
+  '.gitattributes',
+  'agents.md',
+  '.dev.vars',
+]);
+
+const EXTRA_PROTECTED_DIR_PREFIXES = Object.freeze([
+  'functions/lib/authz/',
+  'tools/defect-triage/',
+  '.trellis/',
+  '.agent/',
+  '.agents/',
+  '.claude/',
+  '.codex/',
+]);
+
+// 内部统一小写查找表，保留上方导出常量原值以兼容外部引用
+const LOWER_PROTECTED_BASENAMES = new Set(
+  [...PROTECTED_BASENAMES, ...EXTRA_PROTECTED_BASENAMES].map((s) => s.toLowerCase())
+);
+const LOWER_PROTECTED_DIR_PREFIXES = [
+  ...new Set(
+    [...PROTECTED_DIR_PREFIXES, ...EXTRA_PROTECTED_DIR_PREFIXES].map((s) => s.toLowerCase())
+  ),
+];
+
 export const DEFAULT_MAX_CHANGED_FILES = 12;
 export const DEFAULT_MAX_PATCH_BYTES = 200 * 1024;
 
@@ -54,49 +84,60 @@ export function normalizeRelPath(input) {
   const raw = String(input ?? '')
     .replace(/\\/g, '/')
     .trim();
-  if (!raw) return '';
-  let p = raw.replace(/^\.\//, '');
+  if (!raw || raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) return '';
+  // 先检查原始分段：任何 '..' 段直接 fail-closed，不允许 normalize 把 a/../b 洗白
+  if (raw.split('/').includes('..')) return '';
+  let p = raw;
   while (p.startsWith('./')) p = p.slice(2);
-  return p;
+  const normalized = path.posix.normalize(p);
+  if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../')) {
+    return '';
+  }
+  return normalized;
 }
 
 /**
- * 判断相对路径是否命中写保护或非法路径（绝对路径、`..` 穿越、`.git`、保护目录/文件）。
+ * 判断相对路径是否命中写保护或非法路径（绝对路径、`..` 穿越、`-` 参数注入段、`.git`、保护目录/文件）。
+ * 全部保护规则大小写不敏感（兼容 macOS/Windows 大小写不敏感文件系统）。
  */
 export function isProtectedPath(input) {
   const raw = String(input ?? '');
-  if (!raw || raw.includes('\0')) return true;
+  if (!raw || raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) return true;
   const normalized = normalizeRelPath(raw);
   if (!normalized) return true;
 
-  if (normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized) || normalized.startsWith('~')) {
+  const lower = normalized.toLowerCase();
+  if (lower.startsWith('/') || /^[a-z]:\//.test(lower) || lower.startsWith('~')) {
     return true;
   }
 
-  const segments = normalized.split('/');
-  if (segments.includes('..') || segments.includes('.git')) return true;
+  const segments = lower.split('/');
+  if (segments.some((seg) => seg === '..' || seg === '.git' || seg.startsWith('-'))) {
+    return true;
+  }
 
-  for (const prefix of PROTECTED_DIR_PREFIXES) {
-    if (normalized.startsWith(prefix)) return true;
+  for (const prefix of LOWER_PROTECTED_DIR_PREFIXES) {
+    if (lower.startsWith(prefix)) return true;
   }
 
   const base = segments[segments.length - 1];
-  if (PROTECTED_BASENAMES.has(base)) return true;
-  if (/^wrangler\..+\.toml$/i.test(base)) return true;
-  if (base === '.env' || base.startsWith('.env.')) return true;
-  if (/^tsconfig(\..+)?\.json$/i.test(base)) return true;
-  if (/^(?:vitest|eslint|vite)\.config\.[cm]?[jt]s$/i.test(base)) return true;
-  if (/^playwright\.config\.[cm]?[jt]s$/i.test(base)) return true;
+  if (LOWER_PROTECTED_BASENAMES.has(base)) return true;
+  if (/^wrangler\..+\.toml$/.test(base)) return true;
+  if (base === '.env' || base.startsWith('.env.') || base.startsWith('.dev.vars.')) return true;
+  if (/^tsconfig(\..+)?\.json$/.test(base)) return true;
+  if (/^(?:vitest|eslint|vite)\.config\.[cm]?[jt]s$/.test(base)) return true;
+  if (/^playwright\.config\.[cm]?[jt]s$/.test(base)) return true;
 
   return false;
 }
 
 /**
- * 判断是否为可独立编写的测试文件路径（仅限 *.test.* / *.spec.*，不含共享 helpers/setup）。
+ * 判断是否为可独立编写的测试文件路径（仅限 *.test.* / *.spec.*，不含共享 helpers/setup 与 '-' 参数段）。
  */
 export function isTestFilePath(input) {
   const p = normalizeRelPath(input);
   if (!p || isProtectedPath(p)) return false;
+  if (p.startsWith('-') || p.split('/').some((seg) => !seg || seg.startsWith('-'))) return false;
   return /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p);
 }
 

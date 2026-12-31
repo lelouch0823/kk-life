@@ -330,7 +330,7 @@ export class ProcurementAdviceService {
                 COALESCE(SUM(CASE WHEN ie.occurred_at >= ? THEN ABS(ie.quantity_delta) ELSE 0 END), 0) AS sold30,
                 COALESCE(SUM(ABS(ie.quantity_delta)), 0) AS sold60
          FROM tv
-         CROSS JOIN inventory_events ie ON ie.variant_id = tv.vid
+         CROSS JOIN inventory_events ie INDEXED BY idx_inventory_events_variant_occurred_at ON ie.variant_id = tv.vid
          WHERE ie.event_type = 'order_shipment' AND ie.quantity_delta < 0 AND ie.occurred_at >= ?
          GROUP BY tv.vid`,
         [jsonChunk, cutoff30, cutoff60]
@@ -346,7 +346,7 @@ export class ProcurementAdviceService {
                     COALESCE(SUM(CASE WHEN ie.occurred_at >= ? THEN ABS(ie.quantity_delta) ELSE 0 END), 0) AS sold30,
                     COALESCE(SUM(ABS(ie.quantity_delta)), 0) AS sold60
              FROM tv
-             CROSS JOIN inventory_events ie ON ie.variant_id = tv.vid
+             CROSS JOIN inventory_events ie INDEXED BY idx_inventory_events_variant_occurred_at ON ie.variant_id = tv.vid
              CROSS JOIN orders o ON o.id = ie.source_id
              WHERE ie.event_type = 'order_shipment'
                AND ie.quantity_delta < 0
@@ -458,6 +458,7 @@ export class ProcurementAdviceService {
       15000
     );
     const kv = this._resolveKv(effectiveEnv);
+    const externalSignal = optionsSignal;
 
     // 1. 白名单启用源匹配（缺表最小 mock 降级为空列表，不抛错）
     let whitelistSources = [];
@@ -469,6 +470,8 @@ export class ProcurementAdviceService {
       whitelistSources = [...(rows || [])]
         .sort(
           (a, b) =>
+            // 精确商品源优先（对齐仓储 CASE WHEN product_id IS NOT NULL THEN 0 ELSE 1 END）
+            Number(Boolean(b.product_id)) - Number(Boolean(a.product_id)) ||
             Number(a.sort_order || 0) - Number(b.sort_order || 0) ||
             Number(b.created_at || 0) - Number(a.created_at || 0)
         )
@@ -550,26 +553,59 @@ export class ProcurementAdviceService {
     let cooldownRecorded = false;
     const persistResult = async (result, extraMeta = {}) => {
       const finalResult = refreshThrottled ? { ...result, refreshThrottled: true } : result;
+      // 客户端已断开：绝不写负缓存或冷却标记，也不覆盖已有缓存
+      if (externalSignal?.aborted) return finalResult;
       if (kv && typeof kv.put === 'function') {
         const isNegative = result.intelStatus === 'unavailable';
-        const record = {
-          ...result,
-          ...extraMeta,
-          ...(isNegative
-            ? { negative: true, cacheTtlSeconds: NEGATIVE_INTEL_CACHE_TTL_SECONDS }
-            : {}),
-          cachedAt: timestamp,
-        };
-        try {
-          await kv.put(cacheKey, JSON.stringify(record), {
-            expirationTtl: isNegative
-              ? NEGATIVE_INTEL_CACHE_TTL_SECONDS
-              : cacheTtlSeconds,
-          });
-        } catch {
-          // KV 写失败不影响返回结果
+        let shouldWriteCacheRecord = true;
+
+        // refresh 强制刷新失败产生负缓存时：若已有有效正缓存则保留不覆盖，仍写冷却标记防连点
+        if (isNegative && Boolean(refresh) && typeof kv.get === 'function') {
+          try {
+            const rawExisting = await kv.get(cacheKey);
+            if (rawExisting) {
+              const parsedExisting = JSON.parse(rawExisting);
+              const existingPositive = this._revalidateCachedIntel(
+                parsedExisting,
+                cacheTtlSeconds
+              );
+              if (
+                existingPositive &&
+                (existingPositive.intelStatus === 'ok' ||
+                  existingPositive.intelStatus === 'degraded')
+              ) {
+                shouldWriteCacheRecord = false;
+              }
+            }
+          } catch {
+            // 读取旧缓存失败不阻断负缓存逻辑
+          }
         }
-        if (shouldWriteCooldown && !cooldownRecorded) {
+
+        if (shouldWriteCacheRecord && !externalSignal?.aborted) {
+          const record = {
+            ...result,
+            ...extraMeta,
+            ...(isNegative
+              ? { negative: true, cacheTtlSeconds: NEGATIVE_INTEL_CACHE_TTL_SECONDS }
+              : {}),
+            cachedAt: timestamp,
+          };
+          try {
+            await kv.put(cacheKey, JSON.stringify(record), {
+              expirationTtl: isNegative
+                ? NEGATIVE_INTEL_CACHE_TTL_SECONDS
+                : cacheTtlSeconds,
+            });
+          } catch {
+            // KV 写失败不影响返回结果
+          }
+        }
+        if (
+          shouldWriteCooldown &&
+          !cooldownRecorded &&
+          !externalSignal?.aborted
+        ) {
           cooldownRecorded = true;
           try {
             await kv.put(cooldownKey, String(timestamp), { expirationTtl: 60 });
@@ -622,13 +658,19 @@ export class ProcurementAdviceService {
     }
 
     let searchDegraded = false;
-    if (typeof searchProvider.isConfigured === 'function' && searchProvider.isConfigured()) {
+    // 白名单候选已推满抓取上限时跳过外部搜索，避免无意义外部调用与失败降级标记
+    if (
+      candidates.length < MAX_FETCH_URLS_PER_REQUEST &&
+      typeof searchProvider.isConfigured === 'function' &&
+      searchProvider.isConfigured()
+    ) {
       try {
         const queryText = `${target.brand || ''} ${target.productName || ''} new arrivals sale`.trim();
         const searchRes = await searchProvider.search({
           query: queryText || 'new arrivals',
           language: 'en',
           limit: 3,
+          signal: externalSignal || undefined,
         });
         if (!searchRes || searchRes.ok !== true) {
           searchDegraded = true;
@@ -666,6 +708,7 @@ export class ProcurementAdviceService {
           language: c.language,
           timeoutMs: fetchTimeoutMs,
           fetchImpl: this.fetchImpl,
+          externalSignal,
         }).catch(() => ({ ok: false, url: c.url, reasonCode: 'FETCH_FAILED' }))
       )
     );
@@ -731,7 +774,6 @@ export class ProcurementAdviceService {
       AI_RETRY_MAX_RETRIES: '0',
     };
     const controller = new AbortController();
-    const externalSignal = optionsSignal;
     const onExternalAbort = () => {
       try {
         controller.abort('client-disconnected');

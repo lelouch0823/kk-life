@@ -128,6 +128,20 @@ rebuilds the entire page on any query change (`?id=`, `?edit=`, `?salesperson=`)
 needed). Also: **no HTML comments inside `<keep-alive>`** — the compiler counts
 them as children and throws `expects exactly one child component`.
 
+**Timers / polling inside keep-alive views**: any component mounted inside a
+cached page (e.g. `OrderPreorderTriagePanel` inside `PurchaseOrders.vue`) MUST
+handle `onDeactivated` (clear timer and abort in-flight requests) and
+`onActivated` (resume timer / refresh), not rely only on `onBeforeUnmount`.
+Prefer self-rescheduling `setTimeout` over `setInterval` so polling can back off
+on consecutive errors (5s normal, up to 60s) and never starts when `loading` is
+already true; in async `finally`, release `loading` for the latest `seq` regardless
+of whether the latest request was `silent` (a silent load superseding a non-silent
+one must never leave `loading === true` stuck). For cross-item preview state (sales
+precheck, procurement advice card), never display stale results under a new
+product's name — track the submitted payload signature (`resultSignature`) and
+only render when it matches the current target, and clear cached data when
+`currentItem` changes while collapsed.
+
 ---
 
 ## Accessibility Minimums (audit-enforced)

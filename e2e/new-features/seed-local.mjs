@@ -1,42 +1,37 @@
 #!/usr/bin/env node
 /**
- * 本地全场景种子数据脚本（新功能E2E/API验证专用，幂等可重复执行）
+ * 本地全场景种子数据脚本（新功能 E2E/API 验证专用，隔离库幂等可重复执行）
  *
- * 用法:
- *   node e2e/new-features/seed-local.mjs
+ * 安全红线：
+ *   - 必须显式传入环境变量 `ALLOW_DESTRUCTIVE_E2E_SEED=1`（由 `pnpm test:e2e:new-features` 自动注入）；
+ *   - 只写入独立持久化目录（默认 `.wrangler/state-e2e`），硬拒绝写入开发者默认 `.wrangler/state`；
+ *   - 自动对目标隔离目录执行本地 D1 迁移，不依赖 `.dev.vars`（密码胡椒默认取 e2e-env.mjs）。
  *
- * 前置:
- *   - 已执行 `pnpm db:migrate:local`（全新本地库）
- *   - `.dev.vars` 提供 PASSWORD_PEPPER
- * 行为:
- *   1. 清理固定 seed- 前缀数据后重新灌入；
- *   2. 生成测试 PNG 并上传到本地 R2（kk-life-storage-dev，persist 到 .wrangler/state/v3）；
- *   3. 通过 wrangler d1 execute DB --local 执行种子 SQL。
+ * 用法（推荐）：`pnpm test:e2e:new-features`；或 `ALLOW_DESTRUCTIVE_E2E_SEED=1 node e2e/new-features/seed-local.mjs`。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { hashPassword } from '../../functions/api/utils/id.js';
 import { USERS, STORES, IDS, FIELD_KEYS } from './fixtures.mjs';
+import {
+  PASSWORD_PEPPER,
+  PERSIST_DIR,
+  ROOT,
+  assertIsolatedPersistDir,
+  runWrangler,
+} from './e2e-env.mjs';
 
-const ROOT = path.resolve(import.meta.dirname, '../..');
-process.chdir(ROOT);
-
-function readDevVars() {
-  const file = path.join(ROOT, '.dev.vars');
-  if (!fs.existsSync(file)) throw new Error('.dev.vars not found; run local setup first');
-  const out = {};
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"?(.*?)"?\s*$/);
-    if (m) out[m[1]] = m[2];
-  }
-  return out;
+if (process.env.ALLOW_DESTRUCTIVE_E2E_SEED !== '1') {
+  throw new Error(
+    '拒绝执行破坏性 E2E 种子：必须显式设置 ALLOW_DESTRUCTIVE_E2E_SEED=1。推荐通过 `pnpm test:e2e:new-features` 运行（自动隔离持久化目录）。'
+  );
 }
 
-const devVars = readDevVars();
-const PEPPER = devVars.PASSWORD_PEPPER || devVars.JWT_SECRET;
-if (!PEPPER) throw new Error('PASSWORD_PEPPER missing in .dev.vars');
+assertIsolatedPersistDir(PERSIST_DIR);
+process.chdir(ROOT);
+
+const PEPPER = PASSWORD_PEPPER;
 
 const NOW = Date.now();
 const DAY = 86400 * 1000;
@@ -143,7 +138,7 @@ for (const u of Object.values(USERS)) {
   const hash = await hashPassword(u.password, PEPPER);
   push(
     `INSERT INTO users (id, username, password_hash, name, role, permissions, created_at, updated_at, token_version, is_active, must_change_password, primary_store_id, is_owner)
-     VALUES (${q(u.id)}, ${q(u.username)}, ${q(hash)}, ${q(u.name)}, ${q(u.role)}, ${jq(u.directPermissions || [])}, ${q(NOW)}, ${q(NOW)}, 1, 1, 0, ${q(u.storeId || null)}, ${u.role === 'admin' ? 1 : 0})
+     VALUES (${q(u.id)}, ${q(u.username)}, ${q(hash)}, ${q(u.name)}, ${q(u.role)}, ${jq(u.directPermissions || [])}, ${q(NOW)}, ${q(NOW)}, 1, 1, 0, ${q(u.storeId || null)}, 0)
      ON CONFLICT(id) DO UPDATE SET
        username = excluded.username,
        password_hash = excluded.password_hash,
@@ -1733,45 +1728,65 @@ push(
 
 push('PRAGMA foreign_keys = ON;');
 
-// ── 输出并执行 SQL ──
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kk-e2e-'));
-const sqlPath = path.join(tmpDir, 'seed.sql');
-fs.writeFileSync(sqlPath, lines.join('\n') + '\n', 'utf8');
-console.log(`[seed] sql rows: ${lines.length}, file: ${sqlPath}`);
-
-// 生成最小 PNG 并上传 R2（4 个对象被所有文件复用）
-const pngBytes = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC',
-  'base64'
-);
-const pngPath = path.join(tmpDir, 'seed-image.png');
-fs.writeFileSync(pngPath, pngBytes);
-const r2Keys = ['seed/vision-1.png', 'seed/vision-2.png', 'seed/vision-3.png', 'seed/vision-4.png'];
-for (const key of r2Keys) {
-  execFileSync(
-    'npx',
-    [
-      'wrangler',
-      'r2',
-      'object',
-      'put',
-      `kk-life-storage-dev/${key}`,
-      '--local',
-      '--persist-to',
-      '.wrangler/state',
-      '--file',
-      pngPath,
-      '--content-type',
-      'image/png',
-    ],
-    { stdio: ['ignore', 'ignore', 'pipe'] }
-  );
+// ── 隔离目录迁移（按 persist 标记只首次执行）+ 种子 SQL（每次重置）──
+const v3Dir = path.join(PERSIST_DIR, 'v3');
+fs.mkdirSync(v3Dir, { recursive: true });
+const migrationsMarker = path.join(v3Dir, '.e2e-migrations-complete');
+if (!fs.existsSync(migrationsMarker) || !fs.existsSync(path.join(v3Dir, 'd1'))) {
+  runWrangler(['d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', PERSIST_DIR], {
+    stdio: ['ignore', 'inherit', 'inherit'],
+    timeout: 180_000,
+  });
+  fs.writeFileSync(migrationsMarker, String(Date.now()), 'utf8');
 }
-console.log(`[seed] uploaded ${r2Keys.length} R2 objects (${pngBytes.byteLength} bytes each)`);
 
-execFileSync('npx', ['wrangler', 'd1', 'execute', 'DB', '--local', '--file', sqlPath], {
-  stdio: ['ignore', 'inherit', 'inherit'],
-});
-console.log('[seed] done');
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kk-e2e-'));
+try {
+  const sqlPath = path.join(tmpDir, 'seed.sql');
+  fs.writeFileSync(sqlPath, lines.join('\n') + '\n', 'utf8');
+  console.log(`[seed] persist=${PERSIST_DIR}, sql rows: ${lines.length}`);
 
-fs.rmSync(tmpDir, { recursive: true, force: true });
+  // 生成最小 PNG 并上传隔离 R2（固定测试对象按 persist 标记只首次上传）
+  const r2Marker = path.join(v3Dir, '.e2e-r2-uploaded');
+  if (!fs.existsSync(r2Marker) || !fs.existsSync(path.join(v3Dir, 'r2'))) {
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC',
+      'base64'
+    );
+    const pngPath = path.join(tmpDir, 'seed-image.png');
+    fs.writeFileSync(pngPath, pngBytes);
+    const r2Keys = [
+      'seed/vision-1.png',
+      'seed/vision-2.png',
+      'seed/vision-3.png',
+      'seed/vision-4.png',
+    ];
+    for (const key of r2Keys) {
+      runWrangler(
+        [
+          'r2',
+          'object',
+          'put',
+          `kk-life-storage-dev/${key}`,
+          '--local',
+          '--persist-to',
+          PERSIST_DIR,
+          '--file',
+          pngPath,
+          '--content-type',
+          'image/png',
+        ],
+        { stdio: ['ignore', 'ignore', 'pipe'] }
+      );
+    }
+    fs.writeFileSync(r2Marker, String(Date.now()), 'utf8');
+    console.log(`[seed] uploaded ${r2Keys.length} R2 objects (${pngBytes.byteLength} bytes each)`);
+  }
+
+  runWrangler(['d1', 'execute', 'DB', '--local', '--persist-to', PERSIST_DIR, '--file', sqlPath], {
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  console.log('[seed] done');
+} finally {
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+}

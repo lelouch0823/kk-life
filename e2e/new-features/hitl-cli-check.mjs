@@ -175,15 +175,15 @@ assert(
   bugRepeat.json?.rootCauseCard?.rootCauseHash === hash1,
   'same content rerun keeps identical rootCauseHash'
 );
+const statusRepeat = runCli(['status', ...baseArgs, '--ticket-id', 'e2e-bug-1']);
 assert(
-  statusAfterConfigError.json?.ticket?.status !== 'awaiting_gate1_approval',
-  'approved ticket status not downgraded by same-content rerun'
+  statusRepeat.json?.ticket?.status !== 'awaiting_gate1_approval',
+  'approved ticket status not downgraded by same-content rerun (post-rerun state)'
 );
 assert(
   bugRepeat.json?.status !== 'awaiting_gate1_approval',
   'rerun result does not force re-approval'
 );
-const statusRepeat = runCli(['status', ...baseArgs, '--ticket-id', 'e2e-bug-1']);
 assert(
   statusRepeat.json?.gate?.approved === true,
   'approval remains valid after same-content rerun'
@@ -348,7 +348,28 @@ try {
   );
   assert(j6.result?.lane === 'feature_request', 'WeCom ticket triaged to feature_request');
 } finally {
-  serveChild.kill('SIGTERM');
+  if (serveChild && serveChild.exitCode === null && serveChild.signalCode === null) {
+    await new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        try {
+          serveChild.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        done();
+      }, 3000);
+      serveChild.once('exit', done);
+      try {
+        serveChild.kill('SIGTERM');
+      } catch {
+        done();
+      }
+    });
+  }
   fs.rmSync(tmpState, { recursive: true, force: true });
 }
 

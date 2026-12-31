@@ -6,6 +6,42 @@ const isAbortError = (err) =>
   Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
 
 /**
+ * 计算预检请求 payload 的身份签名（含门店与各行商品/规格/数量/交期）。
+ * 只有当前表单与最近成功返回的预检签名完全一致时，才允许展示/采纳该结果。
+ */
+export function signatureOfPrecheckPayload(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  const rawLines = Array.isArray(payload.lines) ? payload.lines : [];
+  return JSON.stringify({
+    storeId: payload.storeId || null,
+    lines: rawLines.map((line) => ({
+      key: line?.key ?? line?.lineKey ?? '',
+      productId: line?.productId || null,
+      variantId: line?.variantId || null,
+      quantity: line?.quantity ?? null,
+      deadline: line?.deadline || '',
+    })),
+  });
+}
+
+/**
+ * 纯函数：仅当结果签名与当前 payload 签名一致时返回可用于展示/采纳的结果。
+ * 不一致时返回 null（杜绝切商品/改数量防抖窗口内把旧建议挂到新商品名下）。
+ */
+export function computePrecheckDisplayResult(result, resultSig, currentSig, resolveName) {
+  if (!result || !resultSig || resultSig !== currentSig) return null;
+  const list = Array.isArray(result.lines) ? result.lines : [];
+  return {
+    ...result,
+    lines: list.map((line) => ({
+      ...line,
+      name:
+        (typeof resolveName === 'function' && resolveName(line.lineKey)) || line.name,
+    })),
+  };
+}
+
+/**
  * 预订单阶段一规则预检 composable（销售端纯 JS）
  * - 防抖 + AbortController 取消上一次未完成请求 + 单调递增请求序号丢弃乱序旧响应
  * - 失败静默降级，绝不弹阻断错误、不抛未捕获异常，下单流程不受预检失败影响
@@ -13,6 +49,7 @@ const isAbortError = (err) =>
  */
 export function usePreorderPrecheck(options = {}) {
   const result = ref(null);
+  const resultSignature = ref('');
   const loading = ref(false);
   const error = ref('');
 
@@ -36,6 +73,7 @@ export function usePreorderPrecheck(options = {}) {
     }
     requestSeq += 1;
     result.value = null;
+    resultSignature.value = '';
     loading.value = false;
     error.value = '';
   };
@@ -55,6 +93,7 @@ export function usePreorderPrecheck(options = {}) {
       return clearPrecheck();
     }
 
+    const payloadSignature = signatureOfPrecheckPayload(payload);
     if (controller) controller.abort();
     const currentController = new AbortController();
     controller = currentController;
@@ -83,6 +122,7 @@ export function usePreorderPrecheck(options = {}) {
       }
 
       result.value = json.data || null;
+      resultSignature.value = payloadSignature;
       error.value = '';
       return result.value;
     } catch (err) {
@@ -120,6 +160,7 @@ export function usePreorderPrecheck(options = {}) {
 
   return {
     result,
+    resultSignature,
     loading,
     error,
     schedulePrecheck,

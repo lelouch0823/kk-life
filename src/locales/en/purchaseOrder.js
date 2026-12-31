@@ -267,6 +267,7 @@ export default {
     baselineTitle: 'Deterministic Replenishment Baseline',
     baselineBadge: 'Pure code · Zero LLM',
     suggestedBaseline: 'Suggested Baseline',
+    infeasibleBaseline: 'No feasible quantity under MOQ/pack constraints',
     unit: 'pcs',
     rawAlignedNote: 'Raw {raw} · aligned to MOQ/pack',
     safetyStock: 'Safety Stock',
@@ -309,6 +310,8 @@ export default {
         'Effective supply: {available} available + {inTransit} in transit = {supply} units; velocity net replenishment need {need} units',
       constraints:
         'Constraint alignment: MOQ {moq} · step {step} · pack {pack}, raw {raw} aligned to suggested {qty} units',
+      constraintsInfeasible:
+        'Infeasible quantity constraints: no feasible suggested quantity for MOQ {moq} · step {step} · pack {pack}; review MOQ or pack size manually',
     },
     intelTitle: 'Overseas First-hand Intel (Provenance Verified)',
     cacheBadge: 'Cached',

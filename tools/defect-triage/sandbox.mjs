@@ -31,7 +31,7 @@ import {
   DEFAULT_MAX_PATCH_BYTES,
 } from './protected-paths.mjs';
 import { verifyGate1Approval, assertRemotePrGate, isSafeSandboxBranchName } from './hitl-gates.mjs';
-import { createGithubPullRequestViaApi } from './github-bridge.mjs';
+import { createGithubPullRequestViaApi, sanitizeBotText } from './github-bridge.mjs';
 import { buildSandboxChildEnv, NULL_GIT_HOOKS_DEVICE } from './sandbox-env.mjs';
 import { TICKET_STATUS } from './ticket-status.mjs';
 
@@ -70,9 +70,15 @@ export async function runCommand(
     timeoutMs = DEFAULT_COMMAND_TIMEOUT_MS,
     env = undefined,
     maxOutputBytes = 2 * 1024 * 1024,
+    signal = null,
+    allowEnvKeys = [],
   } = {}
 ) {
   return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({ code: 1, stdout: '', stderr: 'aborted before spawn', timedOut: false });
+      return;
+    }
     let child;
     let timedOut = false;
     let stdout = '';
@@ -83,6 +89,19 @@ export async function runCommand(
     let timer = null;
 
     const childEnv = buildSandboxChildEnv(env ?? process.env);
+    // 仅明确声明的 allowEnvKeys（如单次 push 专用 token 键）允许在白名单后注入，杜绝 argv 泄露
+    for (const key of allowEnvKeys || []) {
+      if (
+        /^[A-Za-z_][A-Za-z0-9_]*$/.test(String(key)) &&
+        key !== 'NODE_OPTIONS' &&
+        env &&
+        env[key] !== undefined &&
+        env[key] !== null
+      ) {
+        childEnv[key] = String(env[key]);
+      }
+    }
+    let onAbort = null;
     const killGroup = () => {
       if (!child?.pid) return;
       try {
@@ -117,9 +136,12 @@ export async function runCommand(
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      if (onAbort && signal) signal.removeEventListener('abort', onAbort);
       resolve(result);
     };
 
+    onAbort = () => killGroup();
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => {
       timedOut = true;
       killGroup();
@@ -168,6 +190,225 @@ export async function runCommand(
       });
     });
   });
+}
+
+
+function prepareWorktreeWritableForUnprivileged(worktreePath, mainRepoRoot = null) {
+  const resolvedWt = path.resolve(worktreePath);
+  // 确保 nobody 可穿越 worktree 的各级祖先目录（只加 execute 位不加写权限，且不触碰主仓与系统根目录）
+  const stopDir = path.resolve(os.tmpdir());
+  let ancestor = path.dirname(resolvedWt);
+  let guard = 0;
+  while (guard < 12 && ancestor !== path.dirname(ancestor) && guard >= 0) {
+    if (ancestor === stopDir || ancestor === path.parse(ancestor).root) break;
+    const mainAbs = mainRepoRoot ? path.resolve(mainRepoRoot) : null;
+    const isMainOrParentOfMain = mainAbs && (isInsideOrEqual(mainAbs, ancestor));
+    if (!isMainOrParentOfMain) {
+      try {
+        const st = fs.statSync(ancestor);
+        if (st.isDirectory() && (st.mode & 0o011) !== 0o011) {
+          fs.chmodSync(ancestor, (st.mode & 0o777) | 0o011);
+        }
+      } catch {
+        // ignore ancestor chmod failure
+      }
+    }
+    ancestor = path.dirname(ancestor);
+    guard += 1;
+  }
+  const stack = [resolvedWt];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let stat;
+    try {
+      stat = fs.lstatSync(dir);
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink()) continue;
+    try {
+      fs.chmodSync(dir, 0o777);
+    } catch {
+      // 单条目权限调整失败不中断；后续命令与审计 fail-closed
+    }
+    if (!stat.isDirectory()) continue;
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      const full = path.join(dir, name);
+      try {
+        const lst = fs.lstatSync(full);
+        if (lst.isSymbolicLink()) continue;
+        if (lst.isDirectory()) {
+          stack.push(full);
+        } else {
+          fs.chmodSync(full, 0o666);
+        }
+      } catch {
+        // ignore vanished temporary files
+      }
+    }
+  }
+}
+
+/**
+ * 构造 Linux 下以非特权用户运行不可信命令的包装参数：
+ * `sudo -n -u nobody -- /usr/bin/env KEY=VAL... <cmd> <args...>`。
+ * 只传入 buildSandboxChildEnv 白名单变量并剔除敏感命名，确保无任何 TOKEN/KEY 明文进入子进程。
+ */
+export function buildUnprivilegedChildCommand({
+  command,
+  args = [],
+  childEnv = {},
+  childUser = 'nobody',
+  homeDir,
+  tmpDir,
+  envBinary = '/usr/bin/env',
+}) {
+  const safeEnv = buildSandboxChildEnv(childEnv);
+  const pathParts = [
+    path.dirname(process.execPath),
+    '/usr/local/bin',
+    safeEnv.PATH || '',
+    '/usr/bin',
+    '/bin',
+  ].filter(Boolean);
+  safeEnv.PATH = [...new Set(pathParts.join(':').split(':').filter(Boolean))].join(':');
+  if (homeDir) safeEnv.HOME = homeDir;
+  if (tmpDir) {
+    safeEnv.TMPDIR = tmpDir;
+    safeEnv.TMP = tmpDir;
+    safeEnv.TEMP = tmpDir;
+  }
+  const assignments = Object.entries(safeEnv)
+    .filter(([k]) => !/TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH/i.test(k) && k !== 'NODE_OPTIONS')
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${String(v)}`);
+  return {
+    command: 'sudo',
+    args: [
+      '-n',
+      '-u',
+      String(childUser),
+      '--',
+      String(envBinary),
+      ...assignments,
+      String(command),
+      ...(args || []).map(String),
+    ],
+  };
+}
+
+/**
+ * 非特权子命令运行后收回 worktree 属主（在 git reset / 写文件 / 导出 patch / 清理前调用）。
+ */
+export async function restoreSandboxOwnership({ worktreePath, runner = runCommand } = {}) {
+  if (!worktreePath || !path.isAbsolute(worktreePath)) {
+    throw new Error('restoreSandboxOwnership requires absolute worktree path');
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 1000;
+  const gid = typeof process.getgid === 'function' ? process.getgid() : 1000;
+  const owner = `${uid}:${gid}`;
+  const chownRes = await runner('sudo', ['-n', 'chown', '-R', owner, worktreePath], {
+    timeoutMs: 60_000,
+  });
+  if (chownRes?.code === 0) return { restored: true, method: 'chown' };
+  const chmodRes = await runner('sudo', ['-n', 'chmod', '-R', 'u+rwX,go+rwX', worktreePath], {
+    timeoutMs: 60_000,
+  });
+  if (chmodRes?.code === 0) return { restored: true, method: 'chmod-fallback' };
+  throw new Error('Failed to restore sandbox worktree ownership after unprivileged run');
+}
+
+let cachedNobodyProbe = null;
+
+/**
+ * 子进程隔离上下文：Linux 且 sudo -n -u nobody 可用时以 nobody 运行测试/门禁命令，其余平台退化为 env 白名单隔离。
+ */
+export async function createChildIsolation({
+  options = {},
+  runner = runCommand,
+  platform = process.platform,
+} = {}) {
+  const enabledOption = options.enableUnprivilegedChild;
+  const childUser = String(options.childUser || 'nobody');
+  let enabled = false;
+  if (platform === 'linux' && enabledOption !== false) {
+    if (enabledOption === true) {
+      enabled = true;
+    } else {
+      if (!cachedNobodyProbe) {
+        cachedNobodyProbe = runCommand('sudo', ['-n', '-u', childUser, 'true'], {
+          timeoutMs: 10_000,
+        })
+          .then((r) => r.code === 0)
+          .catch(() => false);
+      }
+      enabled = await cachedNobodyProbe;
+    }
+  }
+  const mode = enabled ? 'unprivileged-user' : 'env-only';
+  let homeDir = null;
+  let tmpDir = null;
+  if (enabled) {
+    homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-nobody-home-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-nobody-tmp-'));
+    fs.chmodSync(homeDir, 0o777);
+    fs.chmodSync(tmpDir, 0o777);
+  }
+
+  const restore = async (worktreePath) => {
+    if (!enabled || !worktreePath || !fs.existsSync(worktreePath)) return { restored: false };
+    return restoreSandboxOwnership({ worktreePath, runner });
+  };
+
+  const run = async (command, args, { cwd, timeoutMs, env, signal } = {}) => {
+    if (!enabled) {
+      return runner(String(command), (args || []).map(String), {
+        cwd,
+        timeoutMs,
+        signal,
+        ...(env ? { env } : {}),
+      });
+    }
+    prepareWorktreeWritableForUnprivileged(cwd, options.repoRoot || null);
+    const cleanEnv = buildSandboxChildEnv(env || process.env);
+    const wrapped = buildUnprivilegedChildCommand({
+      command,
+      args,
+      childEnv: cleanEnv,
+      childUser,
+      homeDir,
+      tmpDir,
+    });
+    try {
+      return await runner(wrapped.command, wrapped.args, {
+        cwd,
+        timeoutMs,
+        signal,
+        env: cleanEnv,
+      });
+    } finally {
+      await restore(cwd);
+    }
+  };
+
+  const dispose = () => {
+    for (const dir of [homeDir, tmpDir]) {
+      if (!dir) continue;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup residue in os.tmpdir()
+      }
+    }
+  };
+
+  return { enabled, mode, childUser, run, restore, dispose };
 }
 
 function sanitizeBranchToken(ticketId) {
@@ -597,33 +838,107 @@ function snapshotsEqual(before, after) {
   return true;
 }
 
-function parseDiffHeaderPaths(line) {
-  if (!line.startsWith('diff --git ')) return null;
-  const body = line.slice('diff --git '.length);
-  const splitIdx = body.lastIndexOf(' b/');
-  if (!body.startsWith('a/') || splitIdx < 2) return null;
-  const clean = (p) => String(p).replace(/^"|"$/g, '');
-  return { oldPath: clean(body.slice(2, splitIdx)), newPath: clean(body.slice(splitIdx + 3)) };
+function unescapeGitQuotedPath(raw, startIndex) {
+  let out = '';
+  let i = startIndex + 1;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === '"') return { value: out, end: i + 1 };
+    if (ch !== '\\') {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    const next = raw[i + 1];
+    if (next === undefined) return null;
+    if (next === '"' || next === '\\') {
+      out += next;
+      i += 2;
+    } else if (next === 't') {
+      out += '\t';
+      i += 2;
+    } else if (/[0-7]/.test(next)) {
+      let oct = '';
+      let j = i + 1;
+      while (j < raw.length && oct.length < 3 && /[0-7]/.test(raw[j])) {
+        oct += raw[j];
+        j += 1;
+      }
+      out += String.fromCharCode(parseInt(oct, 8));
+      i = j;
+    } else {
+      return null;
+    }
+  }
+  return null;
 }
 
-function validateExportedPatch(patchText, allowedPaths) {
+function stripGitPrefix(token, prefix) {
+  return token.startsWith(prefix) && token.length > prefix.length
+    ? token.slice(prefix.length)
+    : null;
+}
+
+export function parseDiffHeaderPaths(line) {
+  if (!line.startsWith('diff --git ')) return null;
+  const body = line.slice('diff --git '.length);
+  if (!body) return null;
+  if (body.startsWith('"')) {
+    const first = unescapeGitQuotedPath(body, 0);
+    if (!first || body[first.end] !== ' ') return null;
+    const pos = first.end + 1;
+    if (body[pos] !== '"') return null;
+    const second = unescapeGitQuotedPath(body, pos);
+    if (!second || second.end !== body.length) return null;
+    const oldPath = stripGitPrefix(first.value, 'a/');
+    const newPath = stripGitPrefix(second.value, 'b/');
+    if (!oldPath || !newPath) return null;
+    return { oldPath, newPath };
+  }
+  const splitIdx = body.lastIndexOf(' b/');
+  if (splitIdx < 2) return null;
+  const rawA = body.slice(0, splitIdx);
+  const rawB = body.slice(splitIdx + 1);
+  if (rawA.includes('"') || rawB.includes('"') || !rawB.startsWith('b/')) return null;
+  const oldPath = stripGitPrefix(rawA, 'a/');
+  const newPath = stripGitPrefix(rawB, 'b/');
+  if (!oldPath || !newPath) return null;
+  return { oldPath, newPath };
+}
+
+export function validateExportedPatch(patchText, allowedPaths) {
   if (!String(patchText || '').trim()) {
     return { ok: false, reasonCode: 'EMPTY_PATCH_EXPORTED' };
   }
+  let sawDiffHeader = false;
   for (const line of String(patchText).split('\n')) {
     if (line.startsWith('deleted file mode ')) {
       return { ok: false, reasonCode: 'PATCH_DELETION_FORBIDDEN' };
     }
-    const paths = parseDiffHeaderPaths(line);
-    if (paths) {
+    if (
+      /^(?:new file mode|old mode|new mode|mode)\s+(?:120000|160000)\s*$/.test(line) ||
+      line.includes('Subproject commit')
+    ) {
+      return { ok: false, reasonCode: 'PATCH_LINK_OR_SUBMODULE_FORBIDDEN' };
+    }
+    if (line.startsWith('diff --git ')) {
+      sawDiffHeader = true;
+      const paths = parseDiffHeaderPaths(line);
+      // 任何无法解析的 diff 头一律 fail-closed，绝不跳过
+      if (!paths) return { ok: false, reasonCode: 'UNPARSEABLE_DIFF_HEADER' };
       for (const p of [paths.oldPath, paths.newPath]) {
         if (isProtectedPath(p)) return { ok: false, reasonCode: `PATCH_PROTECTED_PATH(${p})` };
-        if (allowedPaths && !allowedPaths.has(p)) {
+        if (
+          allowedPaths &&
+          !allowedPaths.has(p) &&
+          !allowedPaths.has(normalizeRelPath(p))
+        ) {
           return { ok: false, reasonCode: `PATCH_UNAPPROVED_FILE(${p})` };
         }
       }
     }
   }
+  if (!sawDiffHeader) return { ok: false, reasonCode: 'UNPARSEABLE_DIFF_HEADER' };
   return { ok: true };
 }
 
@@ -633,14 +948,14 @@ function buildPrBody({ ticket, rootCauseCard, redProof, gateResults, diffStat })
     '## AI 缺陷修复（HITL 双卡点产出）',
     '',
     '### 1. 根因卡摘要（Gate 1 已人工审批）',
-    `- 工单：${ticket?.title || rootCauseCard.ticketId}`,
+    `- 工单：${sanitizeBotText(ticket?.title || rootCauseCard.ticketId, 300)}`,
     `- 根因哈希：\`${rootCauseCard.rootCauseHash}\``,
     `- 风险等级：${rootCauseCard.riskLevel || 'medium'}`,
-    `- 复现假设：${rootCauseCard.reproductionHypothesis || ''}`,
-    `- 候选定位文件：${(rootCauseCard.candidateFiles || []).map((f) => `\`${f}\``).join(', ')}`,
+    `- 复现假设：${sanitizeBotText(rootCauseCard.reproductionHypothesis || '')}`,
+    `- 候选定位文件：${(rootCauseCard.candidateFiles || []).map((f) => `\`${sanitizeBotText(f, 300)}\``).join(', ')}`,
     '',
     '### 2. 先红后绿 TDD 证据',
-    `- 复现测试文件：${(redProof?.testFiles || []).map((f) => `\`${f}\``).join(', ')}`,
+    `- 复现测试文件：${(redProof?.testFiles || []).map((f) => `\`${sanitizeBotText(f, 300)}\``).join(', ')}`,
     `- 未修复代码上的失败退出码：\`${redProof?.exitCode}\`（红灯硬断言通过）`,
     '```text',
     redSummary || '（无标准输出）',
@@ -874,10 +1189,18 @@ async function runGreenAndGateCommands(
     commandTimeoutMs,
     signal,
     redTestSet,
+    childIsolation,
   },
   { runner, runTestsFn }
 ) {
-  const greenRun = await runTestsFn({ worktreeDir: worktreePath, testFiles: redProof.testFiles });
+  const runCmd = (cmd, args, opts) =>
+    childIsolation
+      ? childIsolation.run(cmd, args, opts)
+      : runner(String(cmd), (args || []).map(String), opts);
+  const greenRun = await runTestsFn({
+    worktreeDir: worktreePath,
+    testFiles: redProof.testFiles.map(normalizeRelPath).filter(isTestFilePath),
+  });
   if (isAbortRequested(signal)) return attemptCancelled();
   if (greenRun.code !== 0 || greenRun.timedOut) {
     return attemptFail(
@@ -889,10 +1212,10 @@ async function runGreenAndGateCommands(
   }
 
   if (Array.isArray(relatedTestCommand) && relatedTestCommand.length > 0) {
-    const relRun = await runner(
+    const relRun = await runCmd(
       String(relatedTestCommand[0]),
       relatedTestCommand.slice(1).map(String),
-      { cwd: worktreePath, timeoutMs: commandTimeoutMs }
+      { cwd: worktreePath, timeoutMs: commandTimeoutMs, signal }
     );
     if (relRun.code !== 0) {
       return attemptFail(
@@ -911,13 +1234,13 @@ async function runGreenAndGateCommands(
           p &&
           !redTestSet.has(normalizeRelPath(p)) &&
           isTestFilePath(p) &&
-          fs.existsSync(path.resolve(worktreePath, p))
+          fs.existsSync(path.resolve(worktreePath, normalizeRelPath(p)))
       )
       .slice(0, 3);
     if (relatedExisting.length > 0) {
       const relRun = await runTestsFn({
         worktreeDir: worktreePath,
-        testFiles: relatedExisting.map(normalizeRelPath),
+        testFiles: relatedExisting.map(normalizeRelPath).filter(isTestFilePath),
       });
       if (relRun.code !== 0) {
         return attemptFail(
@@ -934,9 +1257,10 @@ async function runGreenAndGateCommands(
   for (const cmdArr of gateCommands) {
     if (!Array.isArray(cmdArr) || cmdArr.length === 0) continue;
     const cmdName = cmdArr.join(' ');
-    const gateRes = await runner(String(cmdArr[0]), cmdArr.slice(1).map(String), {
+    const gateRes = await runCmd(String(cmdArr[0]), cmdArr.slice(1).map(String), {
       cwd: worktreePath,
       timeoutMs: commandTimeoutMs,
+      signal,
     });
     const item = {
       command: cmdName,
@@ -1001,11 +1325,11 @@ async function commitAndExportVerifiedPatch(
     );
   }
 
-  const patchRes = await runner('git', ['diff', '--binary', baseSha, 'HEAD'], {
+  const patchRes = await runner('git', ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--binary', baseSha, 'HEAD'], {
     cwd: worktreePath,
     timeoutMs: 30_000,
   });
-  const statRes = await runner('git', ['diff', '--stat', baseSha, 'HEAD'], {
+  const statRes = await runner('git', ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--stat', baseSha, 'HEAD'], {
     cwd: worktreePath,
     timeoutMs: 30_000,
   });
@@ -1054,6 +1378,8 @@ async function runSingleFixAttempt(
     relatedTestCommand,
     gateCommands,
     commandTimeoutMs,
+    childIsolation,
+    guardMainRepoUntouched,
   }
 ) {
   if (isAbortRequested(signal)) return attemptCancelled();
@@ -1138,9 +1464,11 @@ async function runSingleFixAttempt(
       commandTimeoutMs,
       signal,
       redTestSet,
+      childIsolation,
     },
     { runner, runTestsFn }
   );
+  if (typeof guardMainRepoUntouched === 'function') await guardMainRepoUntouched();
   if (green.cancelled) return attemptCancelled(green.gateResults);
   if (!green.ok) return green;
 
@@ -1177,6 +1505,7 @@ function buildSandboxOutcomeReport(outcome, ctx) {
     worktreeCleaned: ctx.worktreeRemoved,
     autoMerged: false,
     createdAt: Date.now(),
+    childIsolation: ctx.childIsolationMode || 'env-only',
   };
   switch (outcome) {
     case 'fused':
@@ -1250,7 +1579,7 @@ function buildSandboxOutcomeReport(outcome, ctx) {
   }
 }
 
-function buildDefaultPushBranch({ runner, env, commandTimeoutMs }) {
+export function buildDefaultPushBranch({ runner, env, commandTimeoutMs }) {
   return async ({ branch, remote: targetRemote, repoRoot: cwdRoot }) => {
     if (!isSafeSandboxBranchName(branch)) throw new Error('Unsafe branch for git push');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,64}$/.test(targetRemote)) {
@@ -1272,18 +1601,25 @@ function buildDefaultPushBranch({ runner, env, commandTimeoutMs }) {
       }
     }
 
-    // 仅在双开关通过且即将 push 的这一刻读取 token；只作为该 git 进程的 -c 参数，不进子进程 env/日志
+    // 仅在双开关通过且即将 push 的这一刻读取 token；经 credential helper 从单次 git 进程 env 读取，绝不进 argv
     const pushToken = env?.GITHUB_TOKEN || env?.GH_TOKEN || process.env.GITHUB_TOKEN || '';
-    const gitArgs = ['-c', `core.hooksPath=${NULL_GIT_HOOKS_DEVICE}`];
+    const tokenEnvKey = 'DEFECT_TRIAGE_PUSH_TOKEN';
+    const gitArgs = ['-c', `core.hooksPath=${NULL_GIT_HOOKS_DEVICE}`, '-c', 'credential.helper='];
     if (pushToken) {
-      gitArgs.push('-c', `http.https://github.com/.extraheader=AUTHORIZATION: bearer ${pushToken}`);
+      gitArgs.push(
+        '-c',
+        'credential.helper=!f() { echo username=x-access-token; echo "password=$DEFECT_TRIAGE_PUSH_TOKEN"; }; f'
+      );
     }
     gitArgs.push('push', '-u', '--', targetRemote, branch);
 
+    const pushEnv = { ...buildSandboxChildEnv(env) };
+    if (pushToken) pushEnv[tokenEnvKey] = pushToken;
     const r = await runner('git', gitArgs, {
       cwd: cwdRoot,
       timeoutMs: commandTimeoutMs,
-      env: buildSandboxChildEnv(env),
+      env: pushEnv,
+      allowEnvKeys: pushToken ? [tokenEnvKey] : [],
     });
     if (r.code !== 0) {
       let errSummary = summarizeOutput(r.stderr, 400);
@@ -1298,16 +1634,44 @@ function buildDefaultPushBranch({ runner, env, commandTimeoutMs }) {
  * 主入口：执行带双卡点 HITL 的隔离沙箱 TDD 修复。
  * options.signal 支持外部取消；取消时不导出 patch、不推远端并清理 worktree 与临时分支。
  */
-function resolveRunTestExecutor({ deps, testCommand, repoRoot, runner, commandTimeoutMs }) {
+export function resolveRunTestExecutor({
+  deps,
+  testCommand,
+  repoRoot,
+  runner,
+  commandTimeoutMs,
+  signal = null,
+  childIsolation = null,
+}) {
+  const runSubprocess = (cmd, args, opts) =>
+    childIsolation
+      ? childIsolation.run(cmd, args, opts)
+      : runner(String(cmd), (args || []).map(String), opts);
   return async ({ worktreeDir, testFiles }) => {
+    const inputFiles = Array.isArray(testFiles) ? testFiles : [];
+    // 所有测试文件参数必须过 isTestFilePath；任一非法即失败关闭，绝不把 '-' 参数透传给 vitest/node
+    const normalizedFiles = inputFiles.map((p) => normalizeRelPath(p));
+    if (
+      inputFiles.length === 0 ||
+      normalizedFiles.some((p) => !p || !isTestFilePath(p))
+    ) {
+      return {
+        code: 1,
+        stdout: '',
+        stderr: 'INVALID_TEST_FILE_PATHS (fail-closed)',
+        timedOut: false,
+      };
+    }
+    const safeArgs = normalizedFiles.map((p) => `./${p}`);
     if (typeof deps.runTests === 'function') {
-      return deps.runTests({ worktreeDir, testFiles });
+      return deps.runTests({ worktreeDir, testFiles: normalizedFiles });
     }
     if (Array.isArray(testCommand) && testCommand.length > 0) {
-      return runner(String(testCommand[0]), [...testCommand.slice(1).map(String), ...testFiles], {
-        cwd: worktreeDir,
-        timeoutMs: commandTimeoutMs,
-      });
+      return runSubprocess(
+        String(testCommand[0]),
+        [...testCommand.slice(1).map(String), ...safeArgs],
+        { cwd: worktreeDir, timeoutMs: commandTimeoutMs, signal }
+      );
     }
     const vitestBin = findVitestBin(worktreeDir, repoRoot);
     if (!vitestBin) {
@@ -1317,11 +1681,53 @@ function resolveRunTestExecutor({ deps, testCommand, repoRoot, runner, commandTi
         stderr: 'vitest binary not found in worktree or repo node_modules',
       };
     }
-    return runner(process.execPath, [vitestBin, 'run', '--root', worktreeDir, ...testFiles], {
-      cwd: worktreeDir,
-      timeoutMs: commandTimeoutMs,
-    });
+    // 实测 vitest 3.2.7 中 '--' 会让位置文件过滤器失效（退化为全量跑测试）；
+    // 这里用 isTestFilePath 严格过滤 + './' 前缀确保参数不以 '-' 开头且作为文件过滤器精确匹配。
+    return runSubprocess(
+      process.execPath,
+      [vitestBin, 'run', '--root', worktreeDir, ...safeArgs],
+      {
+        cwd: worktreeDir,
+        timeoutMs: commandTimeoutMs,
+        signal,
+      }
+    );
   };
+}
+
+async function readMainRepoTrackedFingerprint(repoRoot, runner, stateStore = null) {
+  const st = await runner(
+    'git',
+    ['-c', `core.hooksPath=${NULL_GIT_HOOKS_DEVICE}`, 'status', '--porcelain=v1', '--untracked-files=all'],
+    { cwd: repoRoot, timeoutMs: 20_000 }
+  );
+  if (st.code !== 0) return null;
+  const diff = await runner(
+    'git',
+    ['-c', 'core.quotePath=false', '-c', `core.hooksPath=${NULL_GIT_HOOKS_DEVICE}`, 'diff', 'HEAD'],
+    { cwd: repoRoot, timeoutMs: 20_000 }
+  );
+  if (diff.code !== 0) return null;
+  const stateRel = stateStore?.stateDir
+    ? normalizeRelPath(path.relative(path.resolve(repoRoot), path.resolve(stateStore.stateDir)).split(path.sep).join('/'))
+    : '';
+  const isExcludedPath = (rel) => {
+    const clean = String(rel || '').replace(/^"|"$/g, '');
+    if (clean === '.defect-triage' || clean.startsWith('.defect-triage/')) return true;
+    return Boolean(stateRel && (clean === stateRel || clean.startsWith(stateRel + '/')));
+  };
+  const filteredStatus = String(st.stdout || '')
+    .split('\n')
+    .filter((line) => line && !isExcludedPath(line.slice(3)))
+    .join('\n');
+  const gitConfigPath = path.join(repoRoot, '.git', 'config');
+  const configHash = fs.existsSync(gitConfigPath)
+    ? crypto.createHash('sha256').update(fs.readFileSync(gitConfigPath)).digest('hex')
+    : 'NO_CONFIG';
+  return crypto
+    .createHash('sha256')
+    .update(filteredStatus + '\n---\n' + (diff.stdout || '') + '\n---\n' + configHash)
+    .digest('hex');
 }
 
 /**
@@ -1345,6 +1751,7 @@ async function runSandboxWorktreeLoop(ctx, runTestsFn) {
     signal,
     genTests,
     genFix,
+    childIsolation,
   } = ctx;
 
   let worktreeInfo = null;
@@ -1379,6 +1786,21 @@ async function runSandboxWorktreeLoop(ctx, runTestsFn) {
     if (shaRes.code !== 0 || !/^[0-9a-f]{40}$/.test(baseSha)) {
       throw new Error('BASE_SHA_RESOLVE_FAILED: unable to resolve full 40-hex base commit SHA');
     }
+    const mainRepoFingerprint = await readMainRepoTrackedFingerprint(repoRoot, runner, stateStore);
+    const guardMainRepoUntouched = async () => {
+      const after = await readMainRepoTrackedFingerprint(repoRoot, runner, stateStore);
+      if (mainRepoFingerprint !== null && after !== mainRepoFingerprint) {
+        throw new Error('MAIN_REPO_TAMPERED_BY_SANDBOX_CHILD: main workspace tracked state changed');
+      }
+    };
+    const guardedRunTests = async (args) => {
+      try {
+        return await runTestsFn(args);
+      } finally {
+        if (childIsolation) await childIsolation.restore(worktreeInfo.worktreePath);
+        await guardMainRepoUntouched();
+      }
+    };
 
     stateStore.updateTicketStatus(ticketId, TICKET_STATUS.FIXING);
     const worktreePath = worktreeInfo.worktreePath;
@@ -1395,7 +1817,7 @@ async function runSandboxWorktreeLoop(ctx, runTestsFn) {
         maxRetries,
         signal,
       },
-      runTestsFn
+      guardedRunTests
     );
     attemptLogs.push(...redStage.attemptLogs);
 
@@ -1430,10 +1852,12 @@ async function runSandboxWorktreeLoop(ctx, runTestsFn) {
             previousFailure,
             redFiles: redStage.redFiles,
             redProof,
-            runTestsFn,
+            runTestsFn: guardedRunTests,
             relatedTestCommand,
             gateCommands,
             commandTimeoutMs,
+            childIsolation,
+            guardMainRepoUntouched,
           }
         );
         attemptLogs.push({
@@ -1459,6 +1883,16 @@ async function runSandboxWorktreeLoop(ctx, runTestsFn) {
   } catch (err) {
     fatalError = String(err?.message || err).slice(0, 1000);
   } finally {
+    if (worktreeInfo?.worktreePath && childIsolation) {
+      try {
+        await childIsolation.restore(worktreeInfo.worktreePath);
+      } catch (restoreErr) {
+        fatalError =
+          (fatalError ? fatalError + ' | ' : '') +
+          `ownership restore failed: ${String(restoreErr?.message || restoreErr)}`;
+        succeeded = false;
+      }
+    }
     if (worktreeInfo?.worktreePath) {
       try {
         await cleanupSandboxWorktree({
@@ -1476,9 +1910,12 @@ async function runSandboxWorktreeLoop(ctx, runTestsFn) {
     }
   }
 
+  if (childIsolation) childIsolation.dispose();
+
   return {
     worktreeInfo,
     baseSha,
+    childIsolation: childIsolation?.mode || 'env-only',
     attemptLogs,
     redProof,
     previousFailure,
@@ -1533,6 +1970,7 @@ async function finalizeNonSuccessOutcome(ctx, loop) {
       worktreeCreated,
       reportPath,
       autoMerged: false,
+      childIsolation: loop.childIsolation || 'env-only',
     };
   }
 
@@ -1557,6 +1995,7 @@ async function finalizeNonSuccessOutcome(ctx, loop) {
       worktreeCreated,
       reportPath,
       autoMerged: false,
+      childIsolation: loop.childIsolation || 'env-only',
     };
   }
 
@@ -1596,6 +2035,7 @@ async function finalizeNonSuccessOutcome(ctx, loop) {
     reportPath,
     lastFailureSummary: loop.previousFailure,
     autoMerged: false,
+    childIsolation: loop.childIsolation || 'env-only',
   };
 }
 
@@ -1665,6 +2105,7 @@ async function runGate2Outcome(ctx, loop) {
       prUrl: null,
       worktreeCleaned: worktreeRemoved,
       autoMerged: false,
+      childIsolation: ctx.childIsolationMode || 'env-only',
     };
   }
 
@@ -1731,6 +2172,7 @@ async function runGate2Outcome(ctx, loop) {
       pushed: true,
       worktreeCleaned: worktreeRemoved,
       autoMerged: false,
+      childIsolation: ctx.childIsolationMode || 'env-only',
     };
   } catch (err) {
     await removeSandboxBranch(repoRoot, branchName, runner);
@@ -1757,6 +2199,7 @@ async function runGate2Outcome(ctx, loop) {
       reportPath,
       worktreeCleaned: worktreeRemoved,
       autoMerged: false,
+      childIsolation: ctx.childIsolationMode || 'env-only',
     };
   }
 }
@@ -1824,12 +2267,19 @@ export async function runDefectSandboxFix(options = {}) {
       : DEFAULT_COMMAND_TIMEOUT_MS;
   const runner = options.runner || runCommand;
   const env = options.env || process.env;
+  const childIsolation = await createChildIsolation({
+    options: { ...options, repoRoot },
+    runner,
+    platform: options.platformOverride || process.platform,
+  });
   const runTestsFn = resolveRunTestExecutor({
     deps,
     testCommand,
     repoRoot,
     runner,
     commandTimeoutMs,
+    signal,
+    childIsolation,
   });
 
   stateStore.updateTicketStatus(ticketId, TICKET_STATUS.APPROVED_FOR_FIX);
@@ -1858,8 +2308,11 @@ export async function runDefectSandboxFix(options = {}) {
     allowRemotePr: options.allowRemotePr === true,
     genTests,
     genFix,
+    childIsolation,
+    childIsolationMode: childIsolation.mode,
   };
   const loop = await runSandboxWorktreeLoop(ctx, runTestsFn);
+  ctx.childIsolationMode = loop.childIsolation || childIsolation.mode;
   if (!loop.succeeded || loop.cancelled || isAbortRequested(signal)) {
     return finalizeNonSuccessOutcome(ctx, loop);
   }

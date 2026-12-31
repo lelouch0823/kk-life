@@ -606,6 +606,7 @@ export default {
       VISUAL_PROVIDER_UPSTREAM_ERROR: '视觉模型上游服务异常，已降级',
       VISUAL_PROVIDER_UNSUPPORTED: '当前视觉模型服务不支持该调用，已降级',
       VISUAL_EMBEDDING_TIMEOUT: '视觉向量计算超时，已降级',
+      PREORDER_TRIAGE_SEARCH_TIMEOUT: '视觉检索超时，已降级为人工寻源',
     },
   },
 };

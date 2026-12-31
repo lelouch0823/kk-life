@@ -540,13 +540,22 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue';
+import {
+  ref,
+  reactive,
+  computed,
+  onMounted,
+  onActivated,
+  onDeactivated,
+  onBeforeUnmount,
+  watch,
+} from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
 import { API } from '@/utils/constants';
 import { extractErrorMessage } from '@/utils/api-helpers';
-import { createIdempotencyKey } from '@/utils/idempotency';
+import { createIdempotencyKeyTracker } from '@/utils/idempotency';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -582,6 +591,9 @@ let lastLocalLoadAt = 0;
 let pollTimer = null;
 let abortController = null;
 let disposed = false;
+let isDeactivated = false;
+let pollFailCount = 0;
+const writeKeyTracker = createIdempotencyKeyTracker();
 
 const canAct = computed(() =>
   props.orderId
@@ -664,21 +676,43 @@ const parseJsonBody = async (res) => {
   return res && typeof res.json === 'function' ? await res.json().catch(() => null) : res;
 };
 
-const syncPolling = () => {
-  const hasPending = displayTriageItems.value.some((item) => item?.status === 'pending');
-  if (hasPending && pollTimer === null) {
-    pollTimer = setInterval(() => {
-      void load({ silent: true });
-    }, 5000);
-  } else if (!hasPending && pollTimer !== null) {
-    clearInterval(pollTimer);
+const stopPolling = () => {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
     pollTimer = null;
   }
 };
 
+const getPollIntervalMs = () => Math.min(5000 * 2 ** Math.min(pollFailCount, 4), 60000);
+
+const scheduleNextPoll = () => {
+  stopPolling();
+  if (isDeactivated || disposed) return;
+  const hasPending = displayTriageItems.value.some((item) => item?.status === 'pending');
+  if (!hasPending) return;
+  pollTimer = setTimeout(() => {
+    pollTimer = null;
+    if (isDeactivated || disposed) return;
+    // 用户主动加载/翻页在途时不发起抢占轮询，顺延一个周期再试
+    if (loading.value) {
+      scheduleNextPoll();
+      return;
+    }
+    void load({ silent: true });
+  }, getPollIntervalMs());
+};
+
+const syncPolling = () => {
+  if (isDeactivated || disposed) {
+    stopPolling();
+    return;
+  }
+  scheduleNextPoll();
+};
+
 const load = async (options = {}) => {
   const silent = Boolean(options && typeof options === 'object' && options.silent === true);
-  if (disposed) return;
+  if (disposed || isDeactivated) return;
   const seq = ++loadSeq;
   if (abortController) abortController.abort();
   const controller = new AbortController();
@@ -725,12 +759,19 @@ const load = async (options = {}) => {
       syncSelectedVariants(items);
     }
     hasLoadedOnce.value = true;
+    pollFailCount = 0;
     syncPolling();
   } catch (err) {
     if (seq !== loadSeq || controller.signal.aborted) return;
     error.value = extractErrorMessage(err, t('common.networkError', '网络错误'));
+    if (silent) {
+      // 连续轮询失败指数退避（5s→10s→20s→40s→60s），成功后归零
+      pollFailCount += 1;
+      syncPolling();
+    }
   } finally {
-    if (seq === loadSeq && !silent) loading.value = false;
+    // 最新一次加载（含静默轮询）结束必定释放 loading，防止非静默请求被抢占后永久卡死
+    if (seq === loadSeq) loading.value = false;
   }
 };
 
@@ -742,13 +783,55 @@ const handleQueueStatusChange = (val) => {
 };
 
 onMounted(() => {
+  isDeactivated = false;
   void load();
+});
+
+// keep-alive 初次挂载时 onMounted 与 onActivated 都会触发，首次 onActivated 跳过避免重复请求
+let hasActivatedOnce = false;
+onActivated(() => {
+  isDeactivated = false;
+  if (!hasActivatedOnce) {
+    hasActivatedOnce = true;
+    return;
+  }
+  if (hasLoadedOnce.value) {
+    void load({ silent: true });
+  } else {
+    void load();
+  }
+});
+
+onDeactivated(() => {
+  isDeactivated = true;
+  stopPolling();
+  loadSeq += 1;
+  if (abortController) {
+    abortController.abort();
+    abortController = null;
+  }
+  loading.value = false;
 });
 
 watch(
   () => props.orderId,
   (next, prev) => {
     if (next !== prev) {
+      loadSeq += 1;
+      stopPolling();
+      if (abortController) {
+        abortController.abort();
+        abortController = null;
+      }
+      // 切换订单上下文时立即清空旧订单数据、备注与变体选择，避免跨单串数据
+      precheckData.value = null;
+      queueItems.value = [];
+      queueTotal.value = 0;
+      hasLoadedOnce.value = false;
+      Object.keys(noteByResultId).forEach((key) => delete noteByResultId[key]);
+      Object.keys(selectedVariantByCandidate).forEach(
+        (key) => delete selectedVariantByCandidate[key]
+      );
       if (queuePage.value !== 1) queuePage.value = 1;
       void load();
     }
@@ -770,11 +853,9 @@ watch([queueStatus, queuePage], () => {
 
 onBeforeUnmount(() => {
   disposed = true;
+  isDeactivated = true;
   loadSeq += 1;
-  if (pollTimer !== null) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
+  stopPolling();
   if (abortController) {
     abortController.abort();
     abortController = null;
@@ -891,14 +972,19 @@ const runWriteAction = async (key, url, body, successMessage) => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Idempotency-Key': createIdempotencyKey(),
+        'Idempotency-Key': writeKeyTracker.resolve({ url, body: body || {} }),
       },
       body: JSON.stringify(body || {}),
     });
     const json = await parseJsonBody(res);
     if ((res && res.ok === false) || json?.success === false) {
+      const status = Number(res?.status || 0);
+      // 4xx 业务终态（如 409 状态已变更）下次视为新意图；5xx 保留键供原样重试
+      if (status >= 400 && status < 500) writeKeyTracker.reset();
       throw new Error(json?.error || json?.message || t('common.operationFailed', '操作失败'));
     }
+    // 写成功即结束本次逻辑操作，下次点击生成新幂等键
+    writeKeyTracker.reset();
     addToast({ message: successMessage, type: 'success' });
     lastLocalLoadAt = Date.now();
     await load({ silent: true });

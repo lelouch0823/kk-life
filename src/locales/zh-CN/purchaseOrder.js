@@ -272,6 +272,7 @@ export default {
     baselineTitle: '确定性补货基线',
     baselineBadge: '纯代码计算 · 零大模型',
     suggestedBaseline: '建议基线量',
+    infeasibleBaseline: 'MOQ/箱规约束无解，需人工核对',
     unit: '件',
     rawAlignedNote: '原始 {raw} · 已按 MOQ/箱规对齐',
     safetyStock: '安全库存',
@@ -311,6 +312,8 @@ export default {
         '有效供给：可用现货 {available} + 在途 {inTransit} = {supply} 件，动销净补充需求 {need} 件',
       constraints:
         '数量约束对齐：MOQ {moq} · 步长 {step} · 箱规 {pack}，原始 {raw} 对齐为建议量 {qty} 件',
+      constraintsInfeasible:
+        '数量约束无解：MOQ {moq} · 步长 {step} · 箱规 {pack} 约束下无可行建议量，请人工调整起订量或箱规',
     },
     intelTitle: '海外一手情报（原文溯源校验）',
     cacheBadge: '缓存',

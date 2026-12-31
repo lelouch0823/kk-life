@@ -12,6 +12,7 @@
  */
 
 import { hashObjectSha256 } from './state-store.mjs';
+import { isBotActor } from './hitl-gates.mjs';
 import { buildGithubTicketId } from './ticket-id.mjs';
 
 const GITHUB_API_ORIGIN = 'https://api.github.com';
@@ -66,9 +67,9 @@ export async function fetchAllGithubPages({
     });
     const items = Array.isArray(batch) ? batch : [];
     all.push(...items);
-    if (items.length < 100) break;
+    if (items.length < 100) return all;
   }
-  return all;
+  throw new Error('GitHub pagination limit exceeded (fail-closed)');
 }
 
 function assertRepoOwnerName(repoFullName) {
@@ -144,16 +145,34 @@ export async function githubApiRequest({
   return text ? JSON.parse(text) : {};
 }
 
+/**
+ * 清洗写入 Bot 评论的外部/AI 文本：尖括号全角化、反引号替换、控制字符剔除（保留换行）与长度上限。
+ * 同时打散根因卡标记字面量，保证真实卡正文除首行外永不出现标记特征。
+ */
+export function sanitizeBotText(text, maxLength = 8000) {
+  const limit = Number(maxLength) > 0 ? Math.floor(Number(maxLength)) : 8000;
+  return String(text ?? '')
+    .replace(/\r\n?/g, '\n')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '')
+    .replace(/</g, '＜')
+    .replace(/>/g, '＞')
+    .replace(/`/g, 'ˋ')
+    .replace(/defect-triage-root-cause-card/gi, 'defect-triage-card')
+    .slice(0, limit);
+}
+
 export function encodeCardComment(card) {
   const b64 = Buffer.from(JSON.stringify(card), 'utf8').toString('base64');
+  const files = Array.isArray(card.candidateFiles) ? card.candidateFiles : [];
   return [
     `<!-- ${CARD_COMMENT_MARKER}:${b64} -->`,
     '**AI 缺陷分诊根因卡（HITL 卡点一待确认）**',
     '',
-    `- 定位候选文件：${(card.candidateFiles || []).map((f) => `\`${f}\``).join(', ') || '待人工补充'}`,
-    `- 风险等级：${card.riskLevel || 'medium'}`,
-    `- 复现假设：${card.reproductionHypothesis || ''}`,
-    `- 卡片哈希：\`${card.rootCauseHash}\``,
+    `- 定位候选文件：${files.map((f) => `\`${sanitizeBotText(f, 500)}\``).join(', ') || '待人工补充'}`,
+    `- 风险等级：${sanitizeBotText(card.riskLevel || 'medium', 40)}`,
+    `- 复现假设：${sanitizeBotText(card.reproductionHypothesis || '')}`,
+    `- 卡片哈希：\`${sanitizeBotText(card.rootCauseHash || '', 80)}\``,
     '',
     '> 请研发人工核对根因卡；确认无误后，在本 Issue 添加标签 `hitl:approved-fix` 才会进入沙箱修复。系统只会创建 PR，绝不自动合并。',
   ].join('\n');
@@ -161,13 +180,31 @@ export function encodeCardComment(card) {
 
 export function decodeCardFromCommentBody(body) {
   const text = String(body || '');
-  const re = new RegExp(`<!--\\s*${CARD_COMMENT_MARKER}:([A-Za-z0-9+/=]+)\\s*-->`, 'g');
-  let lastMatch = null;
-  let m;
-  while ((m = re.exec(text)) !== null) lastMatch = m[1];
-  if (!lastMatch) return null;
+  const fullRe = new RegExp(`<!--\\s*${CARD_COMMENT_MARKER}:([A-Za-z0-9+/=]+)\\s*-->`, 'g');
+  const prefixRe = new RegExp(`<!--\\s*${CARD_COMMENT_MARKER}:`, 'g');
+  const matches = [...text.matchAll(fullRe)];
+  const prefixCount = [...text.matchAll(prefixRe)].length;
+  // fail-closed：全文必须恰好只有 1 个完整标记且只有 1 处标记前缀
+  if (matches.length !== 1 || prefixCount !== 1) return null;
+
+  const lines = text.split(/\r?\n/);
+  const firstLine = (lines[0] || '').trim();
+  if (firstLine !== matches[0][0]) return null;
+  if (!/^<!--\s*defect-triage-root-cause-card:[A-Za-z0-9+/=]+\s*-->$/.test(firstLine)) return null;
+
+  const rest = lines.slice(1).join('\n');
+  if (rest.includes(CARD_COMMENT_MARKER) || rest.includes('<!--') || rest.includes('-->')) {
+    return null;
+  }
+
   try {
-    return JSON.parse(Buffer.from(lastMatch, 'base64').toString('utf8'));
+    const b64 = matches[0][1];
+    const decoded = Buffer.from(b64, 'base64').toString('utf8');
+    if (Buffer.from(decoded, 'utf8').toString('base64').replace(/=+$/, '') !== b64.replace(/=+$/, '')) {
+      return null;
+    }
+    const parsed = JSON.parse(decoded);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
     return null;
   }
@@ -249,6 +286,12 @@ export async function fetchLatestRootCauseCardFromIssue({
 
     const card = decodeCardFromCommentBody(comment?.body);
     if (!isStructurallyValidCard(card)) continue;
+    if (
+      card.candidateFiles !== undefined &&
+      (!Array.isArray(card.candidateFiles) || !card.candidateFiles.every((f) => typeof f === 'string'))
+    ) {
+      continue;
+    }
     if (card.ticketId !== derivedTicketId) continue;
     return card;
   }
@@ -267,6 +310,7 @@ export function extractApprovalLabelAuditFromTimeline(timelineEvents = []) {
       return {
         labelActor: String(e?.actor?.login || ''),
         labelAppliedAt: String(e?.created_at || ''),
+        labelActorType: e?.actor?.type || null,
       };
     }
     if (e?.event === 'unlabeled' && e?.label?.name === 'hitl:approved-fix') {
@@ -295,7 +339,15 @@ export async function fetchIssueLabelsAndApprovalAudit({
     ? issue.labels.map((l) => (typeof l === 'string' ? l : String(l?.name || ''))).filter(Boolean)
     : [];
   if (!labels.includes('hitl:approved-fix')) {
-    return { labels, labelActor: null, labelAppliedAt: null };
+    return {
+      labels,
+      labelActor: null,
+      labelAppliedAt: null,
+      labelActorType: null,
+      labelPermission: null,
+      labelPermissionVerified: false,
+      labelPermissionDenied: false,
+    };
   }
 
   const timeline = await fetchAllGithubPages({
@@ -306,11 +358,94 @@ export async function fetchIssueLabelsAndApprovalAudit({
     maxPages: 10,
   });
   const audit = extractApprovalLabelAuditFromTimeline(timeline);
-  return {
+  const actor = audit?.labelActor || '';
+  const actorType = audit?.labelActorType || null;
+  const baseAudit = {
     labels,
-    labelActor: audit?.labelActor || null,
     labelAppliedAt: audit?.labelAppliedAt || null,
+    labelActorType: actorType,
+    labelPermission: null,
+    labelPermissionVerified: false,
+    labelPermissionDenied: false,
   };
+  if (
+    !actor ||
+    isBotActor(actor) ||
+    (actorType !== null && actorType !== 'User')
+  ) {
+    return {
+      ...baseAudit,
+      labelActor: null,
+      labelPermissionDenied: Boolean(actor),
+      reasonCode: actor ? 'GATE1_NON_USER_LABEL_ACTOR' : 'GATE1_MISSING_LABEL_ACTOR',
+    };
+  }
+
+  const perm = await fetchGithubCollaboratorPermission({
+    repoFullName: repo,
+    username: actor,
+    token,
+    fetchImpl,
+  });
+  if (!perm.allowed) {
+    return {
+      ...baseAudit,
+      labelActor: null,
+      labelPermission: perm.permission,
+      labelPermissionDenied: true,
+      reasonCode: perm.reasonCode,
+    };
+  }
+  return {
+    ...baseAudit,
+    labelActor: actor,
+    labelPermission: perm.permission,
+    labelPermissionVerified: true,
+  };
+}
+
+/**
+ * 查询 GitHub 仓库协作者权限：仅 write / maintain / admin 具备卡点一审批资格。
+ * 404/403/非 2xx 一律 fail-closed 视为无权限。username 仅限 [A-Za-z0-9-]，直接拼入白名单路径。
+ */
+export async function fetchGithubCollaboratorPermission({
+  repoFullName,
+  username,
+  token,
+  fetchImpl = fetch,
+} = {}) {
+  const repo = assertRepoOwnerName(repoFullName);
+  const actor = String(username || '').trim();
+  if (!/^[A-Za-z0-9-]{1,39}$/.test(actor)) {
+    return { allowed: false, permission: null, roleName: null, reasonCode: 'INVALID_COLLABORATOR_USERNAME' };
+  }
+  try {
+    const data = await githubApiRequest({
+      method: 'GET',
+      pathAndQuery: `/repos/${repo}/collaborators/${actor}/permission`,
+      token,
+      fetchImpl,
+    });
+    const permission = data?.permission ? String(data.permission).toLowerCase() : null;
+    const roleName = data?.role_name ? String(data.role_name).toLowerCase() : null;
+    const privileged = ['write', 'maintain', 'admin'];
+    const allowed =
+      Boolean(permission && privileged.includes(permission)) ||
+      Boolean(!permission && roleName && privileged.includes(roleName));
+    return {
+      allowed,
+      permission,
+      roleName,
+      reasonCode: allowed ? 'OK' : 'INSUFFICIENT_REPO_PERMISSION',
+    };
+  } catch {
+    return {
+      allowed: false,
+      permission: null,
+      roleName: null,
+      reasonCode: 'COLLABORATOR_PERMISSION_LOOKUP_FAILED',
+    };
+  }
 }
 
 /**

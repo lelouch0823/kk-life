@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
 import { API, IDS, USERS } from './fixtures.mjs';
 import { BASE_URL, createAdminSession, d1All, d1Exec, runSeed, uniqueKey } from './api-helpers';
+import { SEASONAL_CATEGORY_PROFILES } from '../../shared/utils/procurement-baseline.js';
 
 /**
  * 子任务 2（海外买手店动态采购意见卡）API 级真实集成测试
@@ -150,11 +151,13 @@ test.describe('确定性补货基线：数值准确性与聚合口径', () => {
     });
     expect(b.sales.dailySales30Global).toBeCloseTo(20 / 30, 4);
     expect(b.sales.dailySales60Global).toBeCloseTo(40 / 60, 4);
-    // 季节：冬季 12 月，羊毛大衣命中「大衣」暖冬系数 1.38
+    // 季节：动态读取北京时间当前月份与「大衣」所属保暖冬季品类当月系数（跨月/跨年不炸）
+    const currentCnMonth = new Date(Date.now() + 8 * 3600 * 1000).getUTCMonth() + 1;
+    const expectedFactor = SEASONAL_CATEGORY_PROFILES.warm_winter.months[currentCnMonth];
     expect(b.seasonality).toMatchObject({
-      month: 12,
+      month: currentCnMonth,
       categoryGroup: 'warm_winter',
-      factor: 1.38,
+      factor: expectedFactor,
       matchedKeyword: '大衣',
     });
     // 约束来自真实变体（MOQ 24 / 步长 12 / 箱规 12）
@@ -305,16 +308,24 @@ test.describe('负缓存、refresh 冷却与关注源 CRUD 安全', () => {
     const afterItems = ((await afterList.json()) as any).data?.items || [];
     expect(afterItems.some((s: any) => s.id === sourceId)).toBe(false);
 
-    // 审计落库（scheduleAuditEvent 走 waitUntil 异步落库）：轮询等待出现 create/update/delete 审计记录
+    // 审计落库（scheduleAuditEvent 走 waitUntil 异步落库）：轮询直到 create/update/delete 三类记录全部出现
     let auditRows: any[] = [];
-    for (let i = 0; i < 5; i += 1) {
-      await new Promise((r) => setTimeout(r, 250));
+    const hasAllAuditActions = (rows: any[]) => {
+      const names = new Set(rows.map((r) => String(r.action)));
+      return (
+        [...names].some((n) => n.includes('source.create')) &&
+        [...names].some((n) => n.includes('source.update')) &&
+        [...names].some((n) => n.includes('source.delete'))
+      );
+    };
+    for (let i = 0; i < 20; i += 1) {
+      await new Promise((r) => setTimeout(r, 200));
       auditRows = d1All<any>(
         `SELECT action, domain, target_id FROM audit_logs WHERE target_id='${sourceId}' OR metadata_json LIKE '%${sourceId}%' ORDER BY created_at ASC`
       );
-      if (auditRows.length >= 2) break;
+      if (hasAllAuditActions(auditRows)) break;
     }
-    expect(auditRows.length).toBeGreaterThanOrEqual(2);
+    expect(auditRows.length).toBeGreaterThanOrEqual(3);
     const actions = auditRows.map((r) => r.action);
     expect(actions.some((a) => String(a).includes('source.create'))).toBe(true);
     expect(actions.some((a) => String(a).includes('source.update'))).toBe(true);

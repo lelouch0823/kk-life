@@ -12,7 +12,7 @@ import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { BadRequestError, NotFoundError, ForbiddenError } from '../../errors.js';
 import { requirePermission } from '../../middleware/auth.js';
-import { assertStoreInScope } from '../../_shared/data-scope.js';
+import { assertStoreInScope, resolveActionScope } from '../../_shared/data-scope.js';
 import { assertSafeExternalUrl } from '../../_shared/url-security.js';
 import { scheduleAuditEvent } from '../../_shared/audit-helpers.js';
 import { declareAuditRoutes } from '../../_shared/audit-route-contract.js';
@@ -62,6 +62,18 @@ function toSafeSourceUrlOrThrow(rawUrl) {
   return validated.toString();
 }
 
+function getProductsManageScope(c) {
+  return resolveActionScope(c.get('user'), 'products:manage');
+}
+
+function assertGlobalProductsManageScope(c) {
+  const scope = getProductsManageScope(c);
+  if (scope?.mode !== 'global') {
+    throw new ForbiddenError('仅全局商品管理权限可操作共享海外关注源');
+  }
+  return scope;
+}
+
 async function assertProductExistsIfProvided(c, productId) {
   if (!productId) return;
   const row = await c.env.DB.prepare('SELECT id FROM products WHERE id = ? LIMIT 1')
@@ -76,7 +88,7 @@ async function assertProductExistsIfProvided(c, productId) {
 app.get('/', zValidator('query', ProcurementAdviceQuerySchema), async (c) => {
   const query = c.req.valid('query');
   const storeId = query.storeId || null;
-  const scope = c.get('dataScope');
+  const scope = getProductsManageScope(c);
 
   if (storeId) {
     assertStoreInScope(scope, storeId, '无权查看该门店的动销采购基线');
@@ -101,6 +113,7 @@ app.get('/', zValidator('query', ProcurementAdviceQuerySchema), async (c) => {
  * GET /sources - 分页查询白名单海外关注源
  */
 app.get('/sources', zValidator('query', ProcurementIntelSourceListQuerySchema), async (c) => {
+  assertGlobalProductsManageScope(c);
   const query = c.req.valid('query');
   const repo = new ProcurementIntelSourceRepository(c.env.DB);
   const result = await repo.list({
@@ -117,6 +130,7 @@ app.get('/sources', zValidator('query', ProcurementIntelSourceListQuerySchema), 
  * POST /sources - 新增白名单海外关注源（强制 HTTPS + 公网地址校验）
  */
 app.post('/sources', zValidator('json', ProcurementIntelSourceCreateSchema), async (c) => {
+  assertGlobalProductsManageScope(c);
   const body = c.req.valid('json');
   const safeUrl = toSafeSourceUrlOrThrow(body.url);
   await assertProductExistsIfProvided(c, body.productId);
@@ -171,6 +185,7 @@ app.put(
   '/sources/:sourceId',
   zValidator('json', ProcurementIntelSourceUpdateSchema),
   async (c) => {
+    assertGlobalProductsManageScope(c);
     const sourceId = c.req.param('sourceId');
     const body = c.req.valid('json');
     const safeUrl = body.url !== undefined ? toSafeSourceUrlOrThrow(body.url) : undefined;
@@ -224,6 +239,7 @@ app.put(
  * DELETE /sources/:sourceId - 删除白名单海外关注源
  */
 app.delete('/sources/:sourceId', async (c) => {
+  assertGlobalProductsManageScope(c);
   const sourceId = c.req.param('sourceId');
   const repo = new ProcurementIntelSourceRepository(c.env.DB);
 

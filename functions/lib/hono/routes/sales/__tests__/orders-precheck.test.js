@@ -247,4 +247,88 @@ describe('POST /api/sales/orders/precheck (sales role, zero cost/supplier leak)'
     });
     expect(overRes.status).toBe(400);
   });
+
+  it('revoked unified salesperson with salesStoreIds=[] never falls back to historical storeId (403)', async () => {
+    const app = createApp({
+      id: 'sp-precheck-revoked',
+      name: '被撤权销售',
+      storeId: 'st-precheck-a',
+      salesStoreIds: [],
+      isUnifiedUser: true,
+    });
+
+    // 省略 storeId：旧实现会回退 st-precheck-a，现必须 fail-closed 403
+    const omitted = await app.request(
+      'http://localhost/api/sales/orders/precheck',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ variantId: 'var-precheck-1', quantity: 12 }),
+      },
+      { DB: db }
+    );
+    expect(omitted.status).toBe(403);
+
+    // 显式指定旧店 storeId 同样 403
+    const explicitOld = await app.request(
+      'http://localhost/api/sales/orders/precheck',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ storeId: 'st-precheck-a', variantId: 'var-precheck-1', quantity: 12 }),
+      },
+      { DB: db }
+    );
+    expect(explicitOld.status).toBe(403);
+  });
+
+  it('viewerStoreIds uses authoritative allowedStoreIds without old store anchor leakage, and legacy non-array falls back to storeId', async () => {
+    // 权威 salesStoreIds 仅授权 B 店，历史 storeId 为 A 店：viewerStoreIds 不应混入 A 店锚点
+    const appAuth = createApp({
+      id: 'sp-precheck-viewer',
+      name: '多店授权销售',
+      storeId: 'st-precheck-a',
+      salesStoreIds: ['st-precheck-b'],
+      isUnifiedUser: true,
+    });
+    const resAuth = await appAuth.request(
+      'http://localhost/api/sales/orders/precheck',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          storeId: 'st-precheck-b',
+          variantId: 'var-precheck-1',
+          quantity: 12,
+          deadline: '2027-01-20',
+        }),
+      },
+      { DB: db }
+    );
+    expect(resAuth.status).toBe(200);
+    const jsonAuth = await resAuth.json();
+    // 下单店为 B，peer 排除 B 后可见 A 店现货（跨店可见性由 StoreInventoryService 判定）
+    expect(Array.isArray(jsonAuth.data.lines[0].transfer.stores)).toBe(true);
+
+    // 旧销售锚点：非数组 salesStoreIds 时回退 storeId 作为 viewerStoreIds，且不抛错
+    const appLegacy = createApp({
+      id: 'sp-precheck-legacy',
+      name: '旧锚点销售',
+      storeId: 'st-precheck-a',
+      isUnifiedUser: false,
+    });
+    const resLegacy = await appLegacy.request(
+      'http://localhost/api/sales/orders/precheck',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ variantId: 'var-precheck-1', quantity: 12 }),
+      },
+      { DB: db }
+    );
+    expect(resLegacy.status).toBe(200);
+    const jsonLegacy = await resLegacy.json();
+    // 未显式传 storeId 时 fallbackStoreId = storeId（st-precheck-a），排除本店后只展示 st-precheck-b
+    expect(jsonLegacy.data.lines[0].transfer.stores.map((s) => s.storeId)).toEqual(['st-precheck-b']);
+  });
 });

@@ -138,10 +138,17 @@ app.post('/precheck', zValidator('json', PreorderPrecheckRequestSchema), async (
     : salesperson.storeId
       ? [String(salesperson.storeId).trim()]
       : [];
+  const isUnifiedAccount = Boolean(salesperson.isUnifiedUser || salesperson.isUnified);
   const isGlobalSalesWriter = Boolean(
     salesperson.isGlobalSales || dataScope?.isGlobalWrite
   );
   const requestedStoreId = data.storeId ? String(data.storeId).trim() : '';
+
+  // ORD-08：统一认证销售被撤销全部门店授权时（salesStoreIds=[]）绝不回退历史 storeId
+  if (isUnifiedAccount && !isGlobalSalesWriter && allowedStoreIds.length === 0) {
+    throw new ForbiddenError('当前销售账号未绑定可用门店，无权查询预审信息');
+  }
+
   const fallbackStoreId =
     hasAuthoritativeStoreScope && !isGlobalSalesWriter
       ? salesperson.storeId && allowedStoreIds.includes(salesperson.storeId)
@@ -158,12 +165,11 @@ app.post('/precheck', zValidator('json', PreorderPrecheckRequestSchema), async (
     throw new ForbiddenError('无权代表未授权门店查询预审信息');
   }
 
-  const viewerStoreIds =
-    Array.isArray(salesperson.salesStoreIds) && salesperson.salesStoreIds.length > 0
-      ? salesperson.salesStoreIds
-      : salesperson.storeId
-        ? [salesperson.storeId]
-        : [];
+  const viewerStoreIds = hasAuthoritativeStoreScope
+    ? allowedStoreIds
+    : salesperson.storeId
+      ? [String(salesperson.storeId).trim()]
+      : [];
 
   const inputLines =
     Array.isArray(data.lines)

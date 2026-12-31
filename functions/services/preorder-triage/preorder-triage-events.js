@@ -196,10 +196,11 @@ export function buildBoundedPreorderVisualTriageBundle(
 }
 
 /**
- * 订单显式明细重写后的视觉预审同步语句：
- * - 仅清理不再属于本次订单行的孤儿预审行（原行 id 仍保留的行完全不动）；
- * - 为仍无变体且带站内图片的新行补齐幂等 pending 占位与 Outbox 事件；
- * - 清理语句优先占用预算，并预留 extraStatementSlots 幂等终结槽位。
+ * 订单更新后的视觉预审同步语句：
+ * - 清理孤儿卡（订单行已不存在）、非 linked 陈旧卡（行已绑规格/已取消、或换图导致目标图不一致）；
+ * - 保留未变化的卡（含 `linked` 结论与同图 `sourcing_confirmed`/`pending`/`ready`），避免丢失人工处理进度；
+ * - 仅为真正新建或刚删除待重建的目标行插入 pending 占位并生成 Outbox 事件；
+ * - 清理语句优先占用预算，并预留 extraStatementSlots 幂等终结槽位，绝不突破单批原子语句预算。
  */
 export async function buildOrderUpdateVisualTriageStatements(
   db,
@@ -218,63 +219,123 @@ export async function buildOrderUpdateVisualTriageStatements(
   } = {}
 ) {
   const { results: existingRows = [] } = await db
-    .prepare('SELECT id, order_line_id FROM preorder_visual_triage_results WHERE order_id = ?')
+    .prepare('SELECT id, order_line_id, status, image_file_id FROM preorder_visual_triage_results WHERE order_id = ?')
     .bind(orderId)
     .all();
 
-  const newLineIds = [
-    ...new Set(
-      (Array.isArray(normalizedLines) ? normalizedLines : [])
-        .map((line) => (line?.id ? String(line.id) : null))
-        .filter(Boolean)
-    ),
-  ];
-  const newLineIdSet = new Set(newLineIds);
-  const orphanedRows = (existingRows || []).filter(
-    (row) => !newLineIdSet.has(String(row.order_line_id))
+  const linesList = Array.isArray(normalizedLines) ? normalizedLines : [];
+  const newLineById = new Map();
+  for (const line of linesList) {
+    if (line?.id) newLineById.set(String(line.id), line);
+  }
+  const newLineIdSet = new Set(newLineById.keys());
+  const cancelledLineIdSet = new Set(
+    linesList
+      .filter(
+        (line) =>
+          line &&
+          (line.displayStatus === 'cancelled' ||
+            line.display_status === 'cancelled' ||
+            Number(line.cancelledQuantity ?? line.cancelled_qty ?? 0) > 0)
+      )
+      .map((line) => String(line.id))
   );
 
+  const safeHeaderImageId =
+    headerImageId && !isExternalImageReference(headerImageId) ? headerImageId : null;
+  const allTargets = collectUnboundVisualTargets({
+    normalizedLines: linesList,
+    mainImageId: safeHeaderImageId,
+    fileIds: safeHeaderImageId ? [safeHeaderImageId] : [],
+  }).filter((target) => !cancelledLineIdSet.has(target.orderLineId));
+  const targetImageByLineId = new Map(
+    allTargets.map((target) => [target.orderLineId, target.imageFileId])
+  );
+
+  const rowsToDelete = [];
+  let orphanedCount = 0;
+  const retainedLineIds = new Set();
+  for (const row of existingRows || []) {
+    const lineId = String(row.order_line_id);
+    if (!newLineIdSet.has(lineId)) {
+      rowsToDelete.push(row);
+      orphanedCount += 1;
+      continue;
+    }
+
+    const line = newLineById.get(lineId);
+    const lineBoundOrCancelled = Boolean(
+      line?.variantId || line?.variant_id || cancelledLineIdSet.has(lineId)
+    );
+    const targetImage = targetImageByLineId.get(lineId) || null;
+    const imageChanged =
+      Boolean(targetImage) &&
+      String(row.image_file_id || '') !== String(targetImage);
+
+    // 已 linked 结论在订单行仍存在时保留；其余非 linked 卡按绑定/取消/换图规则清理
+    const isStale = lineBoundOrCancelled || (targetImage && imageChanged);
+    if (row.status !== 'linked' && isStale) {
+      rowsToDelete.push(row);
+    } else {
+      retainedLineIds.add(lineId);
+    }
+  }
+
   const cleanupStatements = [];
-  if (orphanedRows.length > 0) {
+  if (rowsToDelete.length > 0) {
     cleanupStatements.push(
       db
         .prepare(
           `DELETE FROM preorder_visual_triage_results
-           WHERE order_id = ? AND order_line_id NOT IN (SELECT value FROM json_each(?))`
+           WHERE order_id = ? AND id IN (SELECT value FROM json_each(?))`
         )
-        .bind(orderId, JSON.stringify(newLineIds))
+        .bind(orderId, JSON.stringify(rowsToDelete.map((row) => row.id)))
     );
   }
 
   const safeMaxBudget = Math.max(0, Math.trunc(Number(maxStatementBudget) || 0));
   const safeExtraSlots = Math.max(0, Math.trunc(Number(extraStatementSlots) || 0));
-  const remainingAfterCleanup = Math.max(
+  const remainingForNew = Math.max(
     0,
     safeMaxBudget - cleanupStatements.length - safeExtraSlots
   );
 
-  const bundle = buildBoundedPreorderVisualTriageBundle(db, {
+  const targetsToCreate = allTargets.filter(
+    (target) => !retainedLineIds.has(target.orderLineId)
+  );
+  // 每个目标 1 条占位 INSERT + Outbox 事件 1 条 + 消费者任务 1 条（仅在有占位行时写入 Outbox）
+  const affordableTargets =
+    targetsToCreate.length > 0 && remainingForNew >= 3
+      ? Math.min(
+          targetsToCreate.length,
+          MAX_TRIAGE_TARGETS_PER_ORDER,
+          remainingForNew - 2
+        )
+      : 0;
+  const includedTargets = targetsToCreate.slice(0, affordableTargets);
+  const placeholderStatements = buildPreorderTriagePlaceholderStatements(db, {
     orderId,
-    orderNo,
-    storeId,
-    normalizedLines,
-    mainImageId: headerImageId && !isExternalImageReference(headerImageId) ? headerImageId : null,
-    fileIds: headerImageId ? [headerImageId] : [],
+    targets: includedTargets,
     timestamp: nowMs,
-    commandId,
-    correlationId,
-    triggerSource: 'admin_update',
-    maxStatementBudget: remainingAfterCleanup,
     ...(typeof uuidFn === 'function' ? { uuidFn } : {}),
   });
-
-  const placeholderCount = bundle.includedTargets.length;
-  const placeholderStatements = bundle.statements.slice(0, placeholderCount);
-  const outboxStatements = bundle.statements.slice(placeholderCount);
+  const outboxStatements =
+    includedTargets.length > 0
+      ? buildPreorderVisualTriageOutboxStatements(db, {
+          orderId,
+          orderNo,
+          storeId,
+          timestamp: nowMs,
+          commandId,
+          correlationId,
+          triggerSource: 'admin_update',
+          ...(typeof uuidFn === 'function' ? { uuidFn } : {}),
+        })
+      : [];
 
   return {
     statements: [...cleanupStatements, ...placeholderStatements],
     outboxStatements,
-    orphanedRemovedCount: orphanedRows.length,
+    orphanedRemovedCount: orphanedCount,
   };
 }

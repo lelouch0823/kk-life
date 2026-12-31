@@ -279,7 +279,8 @@ export function computeProcurementBaseline(input = {}) {
   const sold30dStore = hasStoreSales ? nonNegInt(input.sold30dStore) : null;
   const sold60dStore = hasStoreSales ? nonNegInt(input.sold60dStore) : null;
 
-  const leadTimeDays = Math.min(90, positiveInt(input.leadTimeDays, 7));
+  // 前置期上限与采购配置统一为 365 天（functions/services/_shared/procurement-settings.js LEAD_TIME_MAX_DAYS）
+  const leadTimeDays = Math.min(365, positiveInt(input.leadTimeDays, 7));
   const baseTargetCoverageDays = Math.min(180, positiveInt(input.targetCoverageDays, 21));
 
   const moq = positiveInt(input.moq, 1);
@@ -343,7 +344,9 @@ export function computeProcurementBaseline(input = {}) {
     `季节气候调节：${seasonality.label}（${seasonality.month} 月系数 ${factor}${seasonality.matchedKeyword ? `，命中「${seasonality.matchedKeyword}」` : '，默认四季系数'}），目标覆盖 ${baseTargetCoverageDays} 天调整为有效 ${effectiveCoverageDays.toFixed(2)} 天`,
     `动销水位目标库存 ${targetStockQty} 件，扣除当前可用现货 ${gap.available} 件与在途采购 ${inTransitQty} 件后，净补充需求 ${velocityReplenishmentNeed} 件`,
     `未满足订单净缺口 ${orderNetGap} 件（需求 ${totalDemand} - 在手 ${onHand} - 在途 ${inTransitQty}），与动销净补充取较大值防双扣，得原始基线 ${rawBaselineQty} 件（主导因子：${dominantDriver === 'velocity' ? '动销补货' : dominantDriver === 'order_gap' ? '订单缺口' : '无缺口'}）`,
-    `安全库存按 ${safetyBufferDays} 天前置期缓冲 × 季节系数计算为 ${safetyStock} 件；建议量对齐 MOQ ${moq} / 步长 ${orderStep} / 箱规 ${packSize} 后为 ${suggestedBaselineQty} 件`,
+    suggestedBaselineQty == null
+      ? `安全库存按 ${safetyBufferDays} 天前置期缓冲 × 季节系数计算为 ${safetyStock} 件；约束无解（MOQ/步长/箱规无整数倍交集），需人工调整约束（当前 MOQ ${moq} / 步长 ${orderStep} / 箱规 ${packSize}）`
+      : `安全库存按 ${safetyBufferDays} 天前置期缓冲 × 季节系数计算为 ${safetyStock} 件；建议量对齐 MOQ ${moq} / 步长 ${orderStep} / 箱规 ${packSize} 后为 ${suggestedBaselineQty} 件`,
   ];
 
   return {
@@ -388,7 +391,12 @@ export function computeProcurementBaseline(input = {}) {
         suggestedBaselineQty,
         effectiveSupply,
       },
-      constraints: { moq, orderStep, packSize },
+      constraints: {
+        moq,
+        orderStep,
+        packSize,
+        feasible: suggestedBaselineQty !== null,
+      },
       blendWeights: { weightGlobal, weightStore },
     },
   };

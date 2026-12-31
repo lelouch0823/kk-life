@@ -6,7 +6,7 @@
  * - 绝不透传 TOKEN/SECRET/KEY/PASSWORD/CREDENTIAL/AUTH 或 NODE_OPTIONS（防 --require 注入）；
  * - 固定禁用 git 交互式凭据提示、系统/全局 gitconfig 与 git hooks（GIT_CONFIG_* 环境级配置，
  *   不写入主仓共享 config，也不依赖工作区 hooks 目录）；
- * - push 凭据不进入子进程 env（push 由 git -c http.extraheader 瞬时参数传入且禁止日志输出）。
+ * - push 凭据不进 argv（由单次 push git 进程 env 配合 credential helper 瞬时读取，allowEnvKeys 严格限定）。
  */
 
 const SAFE_ENV_KEYS = Object.freeze([

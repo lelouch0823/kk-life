@@ -1,7 +1,11 @@
 // @vitest-environment node
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRealSqliteD1 } from '../../../test/helpers/real-sqlite-d1.js';
-import { PreorderVisualTriageService } from '../PreorderVisualTriageService.js';
+import {
+  PreorderVisualTriageService,
+  resolveTriageScoreThresholds,
+} from '../PreorderVisualTriageService.js';
+import { resolveVisualSearchConfig } from '../visual-search/config.js';
 import { SalesOrderApplicationService } from '../SalesOrderApplicationService.js';
 import { OrderCommandService } from '../OrderCommandService.js';
 import {
@@ -1308,5 +1312,374 @@ describe('PreorderVisualTriage queue DTO, merge clue SQL and lease budget', () =
           .first()
       ).status
     ).toBe('ready');
+  });
+});
+
+describe('PreorderVisualTriageService 状态/归档/超时/合单加固回归', () => {
+  async function makeReadyFixture({ status = 'confirmed', qty = 3 } = {}) {
+    const sfx = uid('hard');
+    const stId = `st-h-${sfx}`;
+    await seedStore(stId, '加固门店');
+    const spId = `sp-h-${sfx}`;
+    await seedSalesperson(spId, stId);
+    const fileId = `file-h-${sfx}`;
+    await seedFile(fileId, `files/${fileId}.jpg`);
+    const pId = `p-h-${sfx}`;
+    const vId = `v-h-${sfx}`;
+    await seedProductWithVariant({ productId: pId, variantId: vId, sku: `SKU-H-${sfx}` });
+    await db
+      .prepare(
+        'INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 30, 0, 30, ?)'
+      )
+      .bind(vId, NOW)
+      .run();
+    const orderId = `o-h-${sfx}`;
+    const [lineId] = await seedOrder({
+      orderId,
+      orderNo: `ORD-H-${sfx}`,
+      spId,
+      storeId: stId,
+      status,
+      mainImageId: fileId,
+      lines: [{ name: '加固无标行', quantity: qty, imageFileId: fileId }],
+    });
+    const resultId = await createPendingTriageRow({
+      resultId: `tri-h-${sfx}`,
+      orderId,
+      orderLineId: lineId,
+      imageFileId: fileId,
+    });
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'ready' WHERE id = ?")
+      .bind(resultId)
+      .run();
+    return { stId, spId, fileId, pId, vId, orderId, lineId, resultId };
+  }
+
+  it('prepareConfirmLink rejects void/rejected/fulfilled/delivered orders and production status', async () => {
+    for (const status of ['void', 'rejected', 'fulfilled', 'delivered', 'production']) {
+      const f = await makeReadyFixture({ status });
+      const svc = new PreorderVisualTriageService(db);
+      await expect(
+        svc.prepareConfirmLink({ resultId: f.resultId, variantId: f.vId })
+      ).rejects.toMatchObject({ statusCode: 409 });
+    }
+  });
+
+  it('prepareConfirmLink keeps alreadyLinked idempotent replay safe even after order becomes void', async () => {
+    const f = await makeReadyFixture({ status: 'confirmed' });
+    const svc = new PreorderVisualTriageService(db);
+    const first = await svc.prepareConfirmLink({ resultId: f.resultId, variantId: f.vId });
+    await db.batch(first.statements);
+
+    await db.prepare("UPDATE orders SET status = 'void' WHERE id = ?").bind(f.orderId).run();
+    const replay = await svc.prepareConfirmLink({ resultId: f.resultId, variantId: f.vId });
+    expect(replay.statements).toEqual([]);
+    expect(replay.responseBody.data.alreadyLinked).toBe(true);
+  });
+
+  it('prepareConfirmLink rolls back whole batch without dead reservation when order concurrently becomes void', async () => {
+    const f = await makeReadyFixture({ status: 'confirmed', qty: 4 });
+    const svc = new PreorderVisualTriageService(db);
+    const prepared = await svc.prepareConfirmLink({ resultId: f.resultId, variantId: f.vId });
+
+    const sqlTexts = prepared.statements.map((s) => String(s._sql || ''));
+    expect(sqlTexts.some((sql) => sql.includes('UPDATE orders') && sql.includes('AND status = ?'))).toBe(
+      true
+    );
+    expect(
+      sqlTexts.some(
+        (sql) =>
+          sql.includes('UPDATE order_lines') &&
+          sql.includes("display_status <> 'cancelled'") &&
+          sql.includes('COALESCE(cancelled_qty, 0) = 0') &&
+          sql.includes('COALESCE(reserved_qty, 0) = 0')
+      )
+    ).toBe(true);
+
+    // 并发请求把订单 confirmed -> void 并释放原预留
+    await db.prepare("UPDATE orders SET status = 'void' WHERE id = ?").bind(f.orderId).run();
+
+    await expect(db.batch(prepared.statements)).rejects.toSatisfy((err) =>
+      isPreviousWriteAssertionError(err)
+    );
+
+    const triage = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(f.resultId)
+      .first();
+    expect(triage.status).toBe('ready');
+    const line = await db.prepare('SELECT variant_id FROM order_lines WHERE id = ?').bind(f.lineId).first();
+    expect(line.variant_id).toBeNull();
+    const inv = await db
+      .prepare('SELECT on_hand, reserved FROM inventory_balances WHERE variant_id = ?')
+      .bind(f.vId)
+      .first();
+    expect(Number(inv.reserved)).toBe(0);
+    const resRows = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM order_line_reservations WHERE order_line_id = ?')
+      .bind(f.lineId)
+      .first();
+    expect(Number(resRows.cnt)).toBe(0);
+  });
+
+  it('prepareConfirmLink guards cancelled lines via precheck and concurrent SQL update', async () => {
+    const f1 = await makeReadyFixture({ status: 'confirmed' });
+    const svc = new PreorderVisualTriageService(db);
+    await db.prepare('UPDATE order_lines SET cancelled_qty = 1 WHERE id = ?').bind(f1.lineId).run();
+    await expect(
+      svc.prepareConfirmLink({ resultId: f1.resultId, variantId: f1.vId })
+    ).rejects.toMatchObject({ statusCode: 409 });
+
+    const f2 = await makeReadyFixture({ status: 'confirmed' });
+    const prepared = await svc.prepareConfirmLink({ resultId: f2.resultId, variantId: f2.vId });
+    await db
+      .prepare("UPDATE order_lines SET display_status = 'cancelled', cancelled_qty = 3 WHERE id = ?")
+      .bind(f2.lineId)
+      .run();
+    await expect(db.batch(prepared.statements)).rejects.toSatisfy((err) =>
+      isPreviousWriteAssertionError(err)
+    );
+    const row = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(f2.resultId)
+      .first();
+    expect(row.status).toBe('ready');
+  });
+
+  it('confirmSourcing blocks void/terminal orders but keeps sourcing_confirmed idempotent replay; rerun enforces line and order guards', async () => {
+    const f1 = await makeReadyFixture({ status: 'void' });
+    const svc = new PreorderVisualTriageService(db);
+    await expect(svc.prepareConfirmSourcing({ resultId: f1.resultId })).rejects.toMatchObject({
+      statusCode: 409,
+    });
+
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'sourcing_confirmed' WHERE id = ?")
+      .bind(f1.resultId)
+      .run();
+    const replaySrc = await svc.prepareConfirmSourcing({ resultId: f1.resultId });
+    expect(replaySrc.responseBody.data.status).toBe('sourcing_confirmed');
+    expect(replaySrc.statements).toEqual([]);
+
+    // 已绑定变体的行禁止重跑
+    const f2 = await makeReadyFixture({ status: 'pending' });
+    await db
+      .prepare('UPDATE order_lines SET variant_id = ?, product_id = ? WHERE id = ?')
+      .bind(f2.vId, f2.pId, f2.lineId)
+      .run();
+    await expect(svc.prepareRerun({ resultId: f2.resultId })).rejects.toMatchObject({
+      statusCode: 409,
+    });
+
+    // 已取消行禁止重跑
+    const f3 = await makeReadyFixture({ status: 'pending' });
+    await db.prepare('UPDATE order_lines SET cancelled_qty = 1 WHERE id = ?').bind(f3.lineId).run();
+    await expect(svc.prepareRerun({ resultId: f3.resultId })).rejects.toMatchObject({
+      statusCode: 409,
+    });
+
+    // 作废订单禁止重跑
+    const f4 = await makeReadyFixture({ status: 'void' });
+    await expect(svc.prepareRerun({ resultId: f4.resultId })).rejects.toMatchObject({
+      statusCode: 409,
+    });
+
+    // 订单行不存在 -> NotFound (404)
+    const f5 = await makeReadyFixture({ status: 'pending' });
+    await db.prepare('DELETE FROM order_lines WHERE id = ?').bind(f5.lineId).run();
+    await expect(svc.prepareRerun({ resultId: f5.resultId })).rejects.toMatchObject({
+      statusCode: 404,
+    });
+  });
+
+  it('excludes archived orders from queue/list/Outbox consumption and skips bound or cancelled lines in Outbox', async () => {
+    const active = await makeReadyFixture({ status: 'pending' });
+    const archived = await makeReadyFixture({ status: 'pending' });
+    await db.prepare('UPDATE orders SET archived_at = ? WHERE id = ?').bind(NOW, archived.orderId).run();
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'pending' WHERE id = ?")
+      .bind(archived.resultId)
+      .run();
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'pending' WHERE id = ?")
+      .bind(active.resultId)
+      .run();
+
+    const svc = new PreorderVisualTriageService(db);
+    expect(await svc.listByOrderId(archived.orderId)).toEqual([]);
+    const queue = await svc.listQueue({ storeIds: [active.stId, archived.stId], limit: 50 });
+    const queueIds = queue.items.map((i) => i.id);
+    expect(queueIds).toContain(active.resultId);
+    expect(queueIds).not.toContain(archived.resultId);
+    const scopedTotal = await svc.listQueue({ storeIds: [archived.stId] });
+    expect(scopedTotal.total).toBe(0);
+
+    const searchSpy = vi.fn(async () => ({ matches: [], meta: {} }));
+    const archivedRes = await svc.processOutboxEvent({
+      env: { DB: db, R2_BUCKET: createR2Stub({ [`files/${archived.fileId}.jpg`]: {} }) },
+      event: { id: 'ev-arch', payload_json: JSON.stringify({ order_id: archived.orderId }) },
+      visualSearchService: { searchByImage: searchSpy },
+    });
+    expect(archivedRes).toEqual({
+      skipped: true,
+      processed: 0,
+      reason: 'ORDER_ARCHIVED_OR_MISSING',
+    });
+    expect(searchSpy).not.toHaveBeenCalled();
+
+    // 已绑定行或已取消行不浪费检索配额
+    const bound = await makeReadyFixture({ status: 'pending' });
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'pending' WHERE id = ?")
+      .bind(bound.resultId)
+      .run();
+    await db.prepare('UPDATE order_lines SET variant_id = ? WHERE id = ?').bind(bound.vId, bound.lineId).run();
+    expect(await svc._loadPendingResultRows(bound.orderId)).toEqual([]);
+
+    const cancelled = await makeReadyFixture({ status: 'pending' });
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'pending' WHERE id = ?")
+      .bind(cancelled.resultId)
+      .run();
+    await db
+      .prepare("UPDATE order_lines SET display_status = 'cancelled', cancelled_qty = 2 WHERE id = ?")
+      .bind(cancelled.lineId)
+      .run();
+    expect(await svc._loadPendingResultRows(cancelled.orderId)).toEqual([]);
+  });
+
+  it('merge clues SUM multiple same-variant lines per order and keep NULL store_id orders in samples without counting them as other stores', async () => {
+    const f = await makeReadyFixture({ status: 'confirmed' });
+    const sfx = uid('mg');
+    const stOther = `st-other-${sfx}`;
+    await seedStore(stOther, '他店合单');
+    const otherOrder = `ord-merge-${sfx}`;
+    const nullStoreOrder = `ord-null-store-${sfx}`;
+    await seedOrder({
+      orderId: otherOrder,
+      orderNo: `NO-M-${sfx}`,
+      spId: f.spId,
+      storeId: stOther,
+      status: 'confirmed',
+      lines: [
+        { variantId: f.vId, productId: f.pId, quantity: 10 },
+        { variantId: f.vId, productId: f.pId, quantity: 5 },
+      ],
+    });
+    await db
+      .prepare(
+        "UPDATE order_lines SET procured_qty = 2, cancelled_qty = 1, display_status = 'partially_procured' WHERE order_id = ? AND ordered_qty = 10"
+      )
+      .bind(otherOrder)
+      .run();
+    await db
+      .prepare(
+        "UPDATE order_lines SET procured_qty = 1, display_status = 'partially_procured' WHERE order_id = ? AND ordered_qty = 5"
+      )
+      .bind(otherOrder)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO orders (id, order_no, salesperson_id, original_data, current_data, status, store_id, created_at, updated_at)
+         VALUES (?, ?, ?, '{}', '{}', 'pending', NULL, ?, ?)`
+      )
+      .bind(nullStoreOrder, `NO-NS-${sfx}`, f.spId, NOW + 1000, NOW + 1000)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO order_lines (id, order_id, variant_id, product_id, snapshot_name, ordered_qty, display_status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, '无门店样本行', 3, 'unprocured', ?, ?)`
+      )
+      .bind(`ol-ns-${sfx}`, nullStoreOrder, f.vId, f.pId, NOW + 1000, NOW + 1000)
+      .run();
+
+    const svc = new PreorderVisualTriageService(db);
+    const mergeMap = await svc._loadMergeClueMap([f.vId], f.orderId, f.stId);
+    const clue = mergeMap.get(f.vId);
+    // otherOrder 未满足 = (10-1-2) + (5-1) = 11，nullStoreOrder = 3 → 合计 14
+    expect(clue.totalUnmetQty).toBe(14);
+    expect(clue.orderCount).toBe(2);
+    expect(clue.otherStoreCount).toBe(1); // COUNT DISTINCT 忽略 NULL store_id
+    const sampleOther = clue.sampleOrders.find((s) => s.orderId === otherOrder);
+    expect(sampleOther?.quantity).toBe(11); // SUM 而非任意单行 MAX
+    expect(clue.sampleOrders.some((s) => s.orderId === nullStoreOrder)).toBe(true);
+  });
+
+  it('preserves PREORDER_TRIAGE_SEARCH_TIMEOUT on soft timeout, persists it, and passes executionCtx to searchByImage', async () => {
+    const { PREORDER_TRIAGE_ERROR_REASON_CODES } = await import('../PreorderVisualTriageService.js');
+    expect(PREORDER_TRIAGE_ERROR_REASON_CODES).toContain('PREORDER_TRIAGE_SEARCH_TIMEOUT');
+
+    const f = await makeReadyFixture({ status: 'pending' });
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'pending' WHERE id = ?")
+      .bind(f.resultId)
+      .run();
+    const svc = new PreorderVisualTriageService(db);
+    const config = resolveVisualSearchConfig({});
+
+    const timeoutOutcome = await svc._fetchAndSearchImage({
+      env: { R2_BUCKET: createR2Stub({ [`files/${f.fileId}.jpg`]: {} }) },
+      file: { id: f.fileId, storage_key: `files/${f.fileId}.jpg` },
+      visualSearchService: { searchByImage: () => new Promise(() => {}) },
+      config,
+      searchTimeoutMs: 20,
+    });
+    expect(timeoutOutcome.degradedReason).toBe('PREORDER_TRIAGE_SEARCH_TIMEOUT');
+
+    const pendingRow = await db
+      .prepare('SELECT id, run_seq FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(f.resultId)
+      .first();
+    await svc._persistTriageOutcome({
+      row: pendingRow,
+      outcome: {
+        contentHash: timeoutOutcome.contentHash,
+        candidates: [],
+        clues: { degradedReason: timeoutOutcome.degradedReason },
+        degradedReason: timeoutOutcome.degradedReason,
+      },
+      eventId: null,
+      thresholds: resolveTriageScoreThresholds({}),
+    });
+    const afterTimeout = await svc.listByOrderId(f.orderId);
+    expect(afterTimeout[0].status).toBe('ready');
+    expect(afterTimeout[0].errorMessage).toBe('PREORDER_TRIAGE_SEARCH_TIMEOUT');
+
+    // executionCtx 透传验证
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'pending' WHERE id = ?")
+      .bind(f.resultId)
+      .run();
+    const executionCtx = { waitUntil: vi.fn() };
+    const searchSpy = vi.fn(async () => ({ matches: [], meta: {} }));
+    await svc.processOutboxEvent({
+      env: { DB: db, R2_BUCKET: createR2Stub({ [`files/${f.fileId}.jpg`]: {} }) },
+      event: { id: 'ev-ctx', payload_json: JSON.stringify({ order_id: f.orderId }) },
+      visualSearchService: { searchByImage: searchSpy },
+      executionCtx,
+    });
+    expect(searchSpy.mock.calls[0][0].executionCtx).toBe(executionCtx);
+
+    // consumer wrapper 同样透传 executionCtx
+    const { preorderVisualTriageOutboxEvent } = await import(
+      '../consumers/preorder-visual-triage-consumer.js'
+    );
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'pending' WHERE id = ?")
+      .bind(f.resultId)
+      .run();
+    const protoSpy = vi
+      .spyOn(PreorderVisualTriageService.prototype, 'processOutboxEvent')
+      .mockResolvedValueOnce({ skipped: true, processed: 0 });
+    await preorderVisualTriageOutboxEvent({
+      db,
+      env: { DB: db },
+      event: { id: 'ev-wrap', aggregate_id: f.orderId },
+      executionCtx,
+    });
+    expect(protoSpy.mock.calls[0][0].executionCtx).toBe(executionCtx);
+    protoSpy.mockRestore();
   });
 });

@@ -289,7 +289,7 @@ test.describe('真实浏览器成功态：队列候选成功态与手动重跑',
               {
                 title: 'E2E 海外限时降价',
                 summary: '巴黎买手店季末折扣，羊毛大衣直降',
-                signalType: 'price_drop',
+                signalType: 'promotion',
                 priceText: '€790',
                 discountText: '-15%',
                 originalQuote: 'Vente privée manteau -15%',
@@ -363,11 +363,15 @@ test.describe('真实浏览器成功态：队列候选成功态与手动重跑',
     expect(firstText).toContain('-15%');
     expect(firstText).toContain('Vente privée manteau -15%');
     expect(firstText).toContain('FR');
+    // 直接断言本地化信号徽标文案（promotion→折扣促销、new_arrival→主推上新），不靠标题词误匹配
+    expect(firstText).toContain('折扣促销');
     expect(firstText).not.toContain('price_drop');
-    expect(firstText).toMatch(/降价|折扣/);
+    expect(firstText).not.toContain('其他');
     expect(secondText).toContain('E2E 海外新品到货');
     expect(secondText).toContain('EN');
+    expect(secondText).toContain('主推上新');
     expect(secondText).not.toContain('new_arrival');
+    expect(secondText).not.toContain('其他');
     expect(secondText).toContain('Nouvelle collection ceinture');
     // 两条溯源链接均为安全 <a>
     const links = page.getByTestId('procurement-advice-source-link');

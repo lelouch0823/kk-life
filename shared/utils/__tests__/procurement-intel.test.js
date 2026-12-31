@@ -126,6 +126,38 @@ describe('validateIntelProvenance anti-hallucination hard check', () => {
     expect(bad.droppedReasons.INVALID_LLM_PAYLOAD).toBe(1);
   });
 
+  it('falls back to single &amp; entity decode only after direct miss and only when whitelist matches', () => {
+    const allowed = ['https://brand.example.com/item?a=1&b=2'];
+    const res = validateIntelProvenance(
+      [
+        {
+          title: '含实体转义链接',
+          summary: '模型复制了 XML 属性中的 &amp;',
+          sourceUrl: 'https://brand.example.com/item?a=1&amp;b=2',
+        },
+      ],
+      allowed,
+      { sourceNameByUrl: { 'https://brand.example.com/item?a=1&b=2': '品牌站' }, sourceLanguageByUrl: { 'https://brand.example.com/item?a=1&b=2': 'fr' } }
+    );
+    expect(res.items).toHaveLength(1);
+    expect(res.droppedCount).toBe(0);
+    expect(res.items[0].sourceUrl).toBe('https://brand.example.com/item?a=1&b=2');
+    expect(res.items[0].sourceName).toBe('品牌站');
+    expect(res.items[0].language).toBe('fr');
+
+    // 伪造域名、非白名单查询参数在实体回退后仍必须丢弃
+    const bad = validateIntelProvenance(
+      [
+        { title: '伪域名', summary: 'x', sourceUrl: 'https://evil.example.com/item?a=1&amp;b=2' },
+        { title: '伪参数', summary: 'x', sourceUrl: 'https://brand.example.com/item?a=1&amp;b=999' },
+      ],
+      allowed
+    );
+    expect(bad.items).toHaveLength(0);
+    expect(bad.droppedCount).toBe(2);
+    expect(bad.droppedReasons.UNVERIFIED_SOURCE_URL).toBe(2);
+  });
+
   it('builds deterministic KV cache keys and URL sets', () => {
     const set = buildAllowedSourceUrlSet(['https://A.com/x#y', 'javascript:1', 'invalid']);
     expect(set.size).toBe(1);

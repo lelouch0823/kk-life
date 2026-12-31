@@ -49,6 +49,15 @@ const DEFAULT_SEARCH_TIMEOUT_MS = 20_000;
 const DEFAULT_BATCH_BUDGET_MS = 45_000;
 const SEARCH_CONCURRENCY = 3;
 const MERGE_CLUE_ACTIVE_ORDER_STATUSES = Object.freeze(['pending', 'confirmed', 'production']);
+// 人工确认关联历史款仅允许处于预订单活跃初始态的订单，避免向生产/履约中或终态单写入错误预留
+const CONFIRM_LINK_ALLOWED_ORDER_STATUSES = new Set(['pending', 'confirmed']);
+const TRIAGE_INACTIVE_ORDER_STATUSES = new Set([
+  'void',
+  'rejected',
+  'cancelled',
+  'fulfilled',
+  'delivered',
+]);
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -147,6 +156,7 @@ export const PREORDER_TRIAGE_ERROR_REASON_CODES = Object.freeze([
   'VISUAL_PROVIDER_UPSTREAM_ERROR',
   'VISUAL_PROVIDER_UNSUPPORTED',
   'VISUAL_EMBEDDING_TIMEOUT',
+  'PREORDER_TRIAGE_SEARCH_TIMEOUT',
 ]);
 
 const PREORDER_TRIAGE_ERROR_REASON_SET = new Set(PREORDER_TRIAGE_ERROR_REASON_CODES);
@@ -257,7 +267,7 @@ export class PreorderVisualTriageService {
     }
     if (Array.isArray(storeIds)) {
       conditions.push(
-        't.order_id IN (SELECT id FROM orders WHERE store_id IN (SELECT value FROM json_each(?)))'
+        't.order_id IN (SELECT id FROM orders WHERE archived_at IS NULL AND store_id IN (SELECT value FROM json_each(?)))'
       );
       params.push(JSON.stringify(storeIds));
     }
@@ -265,7 +275,12 @@ export class PreorderVisualTriageService {
     const offset = (safePage - 1) * safeLimit;
 
     const countRow = await this.db
-      .prepare(`SELECT COUNT(*) AS total FROM preorder_visual_triage_results t ${whereSql}`)
+      .prepare(
+        `SELECT COUNT(*) AS total
+         FROM preorder_visual_triage_results t
+         INNER JOIN orders o ON o.id = t.order_id AND o.archived_at IS NULL
+         ${whereSql}`
+      )
       .bind(...params)
       .first();
     const total = Number(countRow?.total || 0);
@@ -286,7 +301,7 @@ export class PreorderVisualTriageService {
       .prepare(
         `SELECT ${columns}
          FROM preorder_visual_triage_results t
-         LEFT JOIN orders o ON o.id = t.order_id
+         INNER JOIN orders o ON o.id = t.order_id AND o.archived_at IS NULL
          LEFT JOIN order_lines ol ON ol.id = t.order_line_id
          ${whereSql}
          ORDER BY t.created_at ASC, t.id ASC
@@ -356,14 +371,25 @@ export class PreorderVisualTriageService {
   // ───────────────────────────────────────────────────────────────────────
 
   async _loadPendingResultRows(orderId, resultId = null) {
-    const whereResult = resultId ? 'AND id = ?' : '';
+    const whereResult = resultId ? 'AND t.id = ?' : '';
     const params = resultId ? [orderId, resultId] : [orderId];
     const { results = [] } = await this.db
       .prepare(
-        `SELECT id, order_id, order_line_id, image_file_id, run_seq
-         FROM preorder_visual_triage_results
-         WHERE order_id = ? AND status = 'pending' ${whereResult}
-         ORDER BY created_at ASC, id ASC
+        `SELECT t.id, t.order_id, t.order_line_id, t.image_file_id, t.run_seq
+         FROM preorder_visual_triage_results t
+         INNER JOIN orders o ON o.id = t.order_id AND o.archived_at IS NULL
+         LEFT JOIN order_lines ol ON ol.id = t.order_line_id
+         WHERE t.order_id = ? AND t.status = 'pending'
+           AND (
+             ol.id IS NULL
+             OR (
+               ol.variant_id IS NULL
+               AND COALESCE(ol.display_status, '') <> 'cancelled'
+               AND COALESCE(ol.cancelled_qty, 0) = 0
+             )
+           )
+           ${whereResult}
+         ORDER BY t.created_at ASC, t.id ASC
          LIMIT 50`
       )
       .bind(...params)
@@ -398,6 +424,7 @@ export class PreorderVisualTriageService {
     visualSearchService,
     config,
     searchTimeoutMs = DEFAULT_SEARCH_TIMEOUT_MS,
+    executionCtx = null,
   }) {
     if (!env?.R2_BUCKET || typeof env.R2_BUCKET.get !== 'function') {
       return { degradedReason: 'R2_NOT_CONFIGURED' };
@@ -424,11 +451,15 @@ export class PreorderVisualTriageService {
 
     const contentHash = await sha256Hex(bytes);
     try {
+      // 透传 executionCtx 供 VisualSearchService 内部向量 KV 缓存 safeWaitUntil 保活。
+      // 注：VisualSearchService.searchByImage 不支持 signal 参数，这里为软超时；
+      // 超时后由 _persistTriageOutcome 的 status='pending' + run_seq CAS 防止迟到结果覆盖。
       const result = await withTimeout(
         visualSearchService.searchByImage({
           imageBytes: bytes,
           limit: 12,
           quotaScope: 'backfill',
+          executionCtx: executionCtx || undefined,
         }),
         searchTimeoutMs,
         'PREORDER_TRIAGE_SEARCH_TIMEOUT',
@@ -609,7 +640,7 @@ export class PreorderVisualTriageService {
       AND o.archived_at IS NULL
       AND o.status IN (SELECT value FROM json_each(?))
       AND o.id <> ?
-      AND (? IS NULL OR o.store_id <> ?)
+      AND (? IS NULL OR o.store_id IS NULL OR o.store_id <> ?)
       AND ol.display_status IN ('unprocured', 'partially_procured')
       AND (ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0)) > 0
     `;
@@ -643,8 +674,8 @@ export class PreorderVisualTriageService {
             `WITH tv AS MATERIALIZED (SELECT value AS vid FROM json_each(?)),
              ranked AS (
                SELECT tv.vid AS variant_id, ol.order_id, o.order_no, o.store_id, o.store_name_snapshot,
-                      MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0), 0) AS unmet_qty,
-                      ROW_NUMBER() OVER (PARTITION BY tv.vid ORDER BY o.created_at ASC, ol.order_id ASC) AS rn
+                      SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0), 0)) AS unmet_qty,
+                      ROW_NUMBER() OVER (PARTITION BY tv.vid ORDER BY MIN(o.created_at) ASC, ol.order_id ASC) AS rn
                FROM tv
                CROSS JOIN order_lines ol INDEXED BY idx_order_lines_variant_status_created ON ol.variant_id = tv.vid
                CROSS JOIN orders o ON o.id = ol.order_id
@@ -975,7 +1006,7 @@ export class PreorderVisualTriageService {
   /**
    * Outbox 消费者入口（由 consumers/preorder-visual-triage-consumer.js 调用）。
    */
-  async processOutboxEvent({ env = {}, event = {}, visualSearchService = null } = {}) {
+  async processOutboxEvent({ env = {}, event = {}, visualSearchService = null, executionCtx = null } = {}) {
     const payload = safeJsonParse(
       typeof event?.payload_json === 'string' ? event.payload_json : null,
       typeof event?.payload === 'object' && event?.payload ? event.payload : {}
@@ -987,11 +1018,11 @@ export class PreorderVisualTriageService {
     if (!orderId) return { skipped: true, processed: 0, reason: 'MISSING_ORDER_ID' };
 
     const orderRow = await this.db
-      .prepare('SELECT id, store_id FROM orders WHERE id = ? LIMIT 1')
+      .prepare('SELECT id, store_id, archived_at FROM orders WHERE id = ? LIMIT 1')
       .bind(orderId)
       .first();
-    if (!orderRow?.id) {
-      return { skipped: true, processed: 0, reason: 'ORDER_NOT_FOUND' };
+    if (!orderRow?.id || orderRow.archived_at) {
+      return { skipped: true, processed: 0, reason: 'ORDER_ARCHIVED_OR_MISSING' };
     }
 
     const resultId = payload?.result_id || payload?.resultId || null;
@@ -1059,6 +1090,7 @@ export class PreorderVisualTriageService {
               visualSearchService: vSearch,
               config,
               searchTimeoutMs,
+              executionCtx,
             });
             return { key, outcome };
           } catch (error) {
@@ -1278,6 +1310,10 @@ export class PreorderVisualTriageService {
           : '该预审记录当前状态不可关联历史款（可能已被其他操作处理）'
       );
     }
+    // 放在幂等 alreadyLinked 分支之后：已关联同规格的网络重试仍可安全返回成功
+    if (!CONFIRM_LINK_ALLOWED_ORDER_STATUSES.has(orderRow.status)) {
+      throw new ConflictError('当前订单状态不允许关联历史款（仅待确认/已确认预订单可操作）');
+    }
 
     const variant = await this._resolveActiveVariant(productId, normalizedVariantId);
     const targetProductId = variant.product_id;
@@ -1288,7 +1324,10 @@ export class PreorderVisualTriageService {
     if (targetLine.variant_id) {
       throw new ConflictError('该订单行已绑定商品规格，不可重复关联');
     }
-    if (targetLine.display_status === 'cancelled') {
+    if (
+      targetLine.display_status === 'cancelled' ||
+      toNonNegativeInt(targetLine.cancelled_qty) > 0
+    ) {
       throw new ConflictError('已取消的订单行不可关联历史款');
     }
     if (
@@ -1341,6 +1380,9 @@ export class PreorderVisualTriageService {
            WHERE id = ?
              AND order_id = ?
              AND variant_id IS NULL
+             AND display_status <> 'cancelled'
+             AND COALESCE(cancelled_qty, 0) = 0
+             AND COALESCE(reserved_qty, 0) = 0
              AND COALESCE(procured_qty, 0) = 0
              AND COALESCE(received_qty, 0) = 0
              AND COALESCE(shipped_qty, 0) = 0`
@@ -1359,15 +1401,16 @@ export class PreorderVisualTriageService {
 
     // 3. 头表 orders 同步（单行回写 product_id/variant_id 满足触发器一致性；多行保持头表绑定列为 NULL）
     const isSingleLine = orderLines.length === 1;
+    // 绑定快照读取时的订单状态：并发 confirmed -> void 等变更会使 UPDATE 命中 0 行并触发断言整批回滚，杜绝死预留
     if (isSingleLine) {
       statements.push(
         this.db
           .prepare(
             `UPDATE orders
              SET product_id = ?, variant_id = ?, summary_sku = COALESCE(NULLIF(summary_sku, ''), ?), updated_at = ?
-             WHERE id = ? AND archived_at IS NULL`
+             WHERE id = ? AND archived_at IS NULL AND status = ?`
           )
-          .bind(targetProductId, variant.id, variant.sku || '', timestamp, orderRow.id),
+          .bind(targetProductId, variant.id, variant.sku || '', timestamp, orderRow.id, orderRow.status),
         buildPreviousWriteAssertionStatement(this.db)
       );
     } else {
@@ -1376,9 +1419,9 @@ export class PreorderVisualTriageService {
           .prepare(
             `UPDATE orders
              SET summary_sku = COALESCE(NULLIF(summary_sku, ''), ?), updated_at = ?
-             WHERE id = ? AND archived_at IS NULL`
+             WHERE id = ? AND archived_at IS NULL AND status = ?`
           )
-          .bind(variant.sku || '', timestamp, orderRow.id),
+          .bind(variant.sku || '', timestamp, orderRow.id, orderRow.status),
         buildPreviousWriteAssertionStatement(this.db)
       );
     }
@@ -1481,6 +1524,9 @@ export class PreorderVisualTriageService {
     if (resultRow.status !== 'ready') {
       throw new ConflictError('仅检索完成（ready）的预审记录可确认转新供应商寻源');
     }
+    if (TRIAGE_INACTIVE_ORDER_STATUSES.has(orderRow.status)) {
+      throw new ConflictError('作废或已完结的订单不可确认转新供应商寻源');
+    }
 
     const timestamp = this.now();
     const statements = [
@@ -1555,12 +1601,24 @@ export class PreorderVisualTriageService {
     if (resultRow.status === 'linked') {
       throw new ConflictError('该预审记录已关联历史款，无需重新检索');
     }
+    if (TRIAGE_INACTIVE_ORDER_STATUSES.has(orderRow.status)) {
+      throw new ConflictError('作废或已完结的订单不可重新触发视觉归并检索');
+    }
 
     // 重新解析当前订单行图片（若订单附件已更换则使用最新行图或订单主图）
     const lineRows = await this.db
-      .prepare('SELECT id, variant_id, snapshot_image FROM order_lines WHERE id = ? LIMIT 1')
-      .bind(resultRow.order_line_id)
+      .prepare(
+        'SELECT id, variant_id, snapshot_image, display_status, cancelled_qty FROM order_lines WHERE id = ? AND order_id = ? LIMIT 1'
+      )
+      .bind(resultRow.order_line_id, orderRow.id)
       .first();
+    if (!lineRows?.id) throw new NotFoundError('关联订单行不存在');
+    if (lineRows.variant_id) {
+      throw new ConflictError('订单行已绑定商品规格，无需重新检索');
+    }
+    if (lineRows.display_status === 'cancelled' || toNonNegativeInt(lineRows.cancelled_qty) > 0) {
+      throw new ConflictError('已取消的订单行不可重新触发视觉归并检索');
+    }
     const headerImage = await this.db
       .prepare('SELECT main_image_id FROM orders WHERE id = ? LIMIT 1')
       .bind(orderRow.id)

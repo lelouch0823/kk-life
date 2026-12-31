@@ -132,14 +132,20 @@
               <p
                 data-testid="procurement-advice-baseline-qty"
                 class="mt-1 font-mono text-lg font-semibold tabular-nums text-(--text-main)"
+                :class="isBaselineInfeasible ? 'text-xs leading-5' : ''"
               >
-                {{ baseline.baselineQty }}
-                <span class="text-xs font-normal text-(--text-secondary)">
-                  {{ t('purchaseOrder.advice.unit') }}
-                </span>
+                <template v-if="isBaselineInfeasible">
+                  {{ t('purchaseOrder.advice.infeasibleBaseline') }}
+                </template>
+                <template v-else>
+                  {{ baseline.baselineQty }}
+                  <span class="text-xs font-normal text-(--text-secondary)">
+                    {{ t('purchaseOrder.advice.unit') }}
+                  </span>
+                </template>
               </p>
               <p
-                v-if="baseline.rawBaselineQty !== baseline.baselineQty"
+                v-if="!isBaselineInfeasible && baseline.rawBaselineQty !== baseline.baselineQty"
                 class="mt-1 text-[11px] leading-4 text-(--text-muted)"
               >
                 {{ t('purchaseOrder.advice.rawAlignedNote', { raw: baseline.rawBaselineQty }) }}
@@ -388,7 +394,8 @@
 
               <div>
                 <a
-                  :href="item.sourceUrl"
+                  v-if="safeSourceUrl(item.sourceUrl)"
+                  :href="safeSourceUrl(item.sourceUrl)"
                   target="_blank"
                   rel="noopener noreferrer"
                   class="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
@@ -400,6 +407,9 @@
                   }}</span>
                   <AppIcon name="arrow-top-right-on-square" class="size-3.5" aria-hidden="true" />
                 </a>
+                <span v-else class="text-xs text-(--text-muted)">
+                  {{ item.sourceName || item.title }}
+                </span>
               </div>
             </div>
           </div>
@@ -449,8 +459,14 @@ const showBreakdown = ref(false);
 
 let reqSeq = 0;
 let abortController = null;
+let unmounted = false;
 
 const currentItem = computed(() => props.items[selectedIndex.value] || null);
+const currentItemKey = computed(() =>
+  currentItem.value
+    ? `${currentItem.value.productId || ''}:${currentItem.value.variantId || ''}`
+    : ''
+);
 const hasValidCurrentItem = computed(() => {
   const item = currentItem.value;
   return Boolean(item && (item.productId || item.variantId));
@@ -478,6 +494,13 @@ const itemOptions = computed(() =>
 
 const baseline = computed(() => adviceData.value?.baseline || null);
 const intel = computed(() => adviceData.value?.intel || null);
+
+// 约束无解：baselineQty 为 null 或 constraints.feasible === false 时不展示误导性的 0 件
+const isBaselineInfeasible = computed(() => {
+  const b = baseline.value;
+  if (!b) return false;
+  return b.baselineQty == null || b.breakdown?.constraints?.feasible === false;
+});
 
 const coverageText = computed(() => {
   const days = baseline.value?.currentCoverageDays;
@@ -540,13 +563,19 @@ const localFormulaNotes = computed(() => {
       supply: b.effectiveSupply ?? available + inTransit,
       need: components.velocityReplenishmentNeed ?? 0,
     }),
-    t('purchaseOrder.advice.notes.constraints', {
-      moq: constraints.moq ?? 1,
-      step: constraints.orderStep ?? 1,
-      pack: constraints.packSize ?? 1,
-      raw: b.rawBaselineQty ?? 0,
-      qty: b.baselineQty ?? 0,
-    }),
+    b.baselineQty == null || constraints.feasible === false
+      ? t('purchaseOrder.advice.notes.constraintsInfeasible', {
+          moq: constraints.moq ?? 1,
+          step: constraints.orderStep ?? 1,
+          pack: constraints.packSize ?? 1,
+        })
+      : t('purchaseOrder.advice.notes.constraints', {
+          moq: constraints.moq ?? 1,
+          step: constraints.orderStep ?? 1,
+          pack: constraints.packSize ?? 1,
+          raw: b.rawBaselineQty ?? 0,
+          qty: b.baselineQty ?? 0,
+        }),
   ];
 });
 
@@ -592,13 +621,23 @@ const resolveSignalLabel = (signalType) => {
   return text && text !== key ? text : t('purchaseOrder.advice.signals.other');
 };
 
+const safeSourceUrl = (rawUrl) => {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    return parsed.protocol === 'https:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+};
+
 const handleOpenSource = (url) => {
-  if (!url) return;
-  openInNewTab(url);
+  const safeUrl = safeSourceUrl(url);
+  if (!safeUrl) return;
+  openInNewTab(safeUrl);
 };
 
 const load = async ({ refresh = false } = {}) => {
-  if (collapsed.value && !refresh) return;
+  if (unmounted || (collapsed.value && !refresh)) return;
   reqSeq += 1;
   const seq = reqSeq;
 
@@ -646,7 +685,7 @@ const load = async ({ refresh = false } = {}) => {
         error.value = '';
       }
     } else if (seq === reqSeq) {
-      error.value = json?.message || t('purchaseOrder.advice.loadFailed');
+      error.value = json?.message || json?.error || t('purchaseOrder.advice.loadFailed');
     }
   } catch (err) {
     if (isAbortError(err) || controller.signal.aborted) {
@@ -665,28 +704,34 @@ const load = async ({ refresh = false } = {}) => {
 
 watch(
   () => props.items,
-  (nextItems) => {
+  (nextItems, prevItems) => {
     const len = Array.isArray(nextItems) ? nextItems.length : 0;
-    if (selectedIndex.value >= len) {
+    // 换了一张明细数组（例如切到另一张采购单）时重置选中项；仅切换下拉不重置
+    if ((nextItems !== prevItems || selectedIndex.value >= len) && selectedIndex.value !== 0) {
       selectedIndex.value = 0;
     }
   }
 );
 
-watch(
-  () =>
-    currentItem.value
-      ? `${currentItem.value.productId || ''}:${currentItem.value.variantId || ''}`
-      : '',
-  (nextKey, prevKey) => {
-    if (nextKey !== prevKey && !collapsed.value) {
-      load({ refresh: false });
-    }
+watch(currentItemKey, (nextKey, prevKey) => {
+  if (nextKey === prevKey) return;
+  reqSeq += 1;
+  if (abortController) {
+    abortController.abort();
+    abortController = null;
   }
-);
+  // 清空旧商品建议并释放 loading，重新展开时若 adviceData 为空会触发重新加载
+  adviceData.value = null;
+  error.value = '';
+  loading.value = false;
+  refreshing.value = false;
+  if (!collapsed.value && !unmounted) {
+    load({ refresh: false });
+  }
+});
 
 watch(collapsed, (isCollapsed) => {
-  if (!isCollapsed && !adviceData.value && !loading.value) {
+  if (!isCollapsed && !adviceData.value && !loading.value && !unmounted) {
     load({ refresh: false });
   }
 });
@@ -698,6 +743,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   reqSeq += 1;
   if (abortController) {
     abortController.abort();

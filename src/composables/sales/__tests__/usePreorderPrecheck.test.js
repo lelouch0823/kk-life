@@ -1,7 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { defineComponent, h, nextTick } from 'vue';
 import { mount } from '@vue/test-utils';
-import { usePreorderPrecheck } from '@/composables/sales/usePreorderPrecheck';
+import {
+  usePreorderPrecheck,
+  signatureOfPrecheckPayload,
+  computePrecheckDisplayResult,
+} from '@/composables/sales/usePreorderPrecheck';
 
 describe('usePreorderPrecheck', () => {
   beforeEach(() => {
@@ -165,5 +169,67 @@ describe('usePreorderPrecheck', () => {
     wrapper.unmount();
     await vi.advanceTimersByTimeAsync(1000);
     expect(requestSales).not.toHaveBeenCalled();
+  });
+
+  it('tracks resultSignature on success, keeps old signature on failure, and clears both on clearPrecheck', async () => {
+    const requestSales = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true, data: { lines: [{ lineKey: 'single', name: 'A' }] } }),
+      })
+      .mockRejectedValueOnce(new Error('network down'));
+    const { result, resultSignature, runPrecheck, clearPrecheck } = usePreorderPrecheck({
+      requestSales,
+    });
+
+    expect(resultSignature.value).toBe('');
+    const payloadA = {
+      storeId: 's-1',
+      lines: [{ key: 'single', productId: 'p-a', variantId: 'v-a', quantity: 2, deadline: '' }],
+    };
+    await runPrecheck(payloadA);
+    expect(result.value?.lines[0].name).toBe('A');
+    expect(resultSignature.value).toBe(signatureOfPrecheckPayload(payloadA));
+
+    // 换商品 B 预检失败：静默降级保留旧 result，但签名仍是旧 A 的签名（不会冒充 B）
+    const payloadB = {
+      storeId: 's-1',
+      lines: [{ key: 'single', productId: 'p-b', variantId: 'v-b', quantity: 2, deadline: '' }],
+    };
+    await runPrecheck(payloadB);
+    expect(result.value?.lines[0].name).toBe('A');
+    expect(resultSignature.value).toBe(signatureOfPrecheckPayload(payloadA));
+    expect(resultSignature.value).not.toBe(signatureOfPrecheckPayload(payloadB));
+
+    clearPrecheck();
+    expect(result.value).toBeNull();
+    expect(resultSignature.value).toBe('');
+  });
+
+  it('computePrecheckDisplayResult returns null on signature mismatch and renames lines on match', () => {
+    const payloadA = {
+      lines: [{ key: 'single', productId: 'p-a', variantId: 'v-a', quantity: 1, deadline: '' }],
+    };
+    const result = { lines: [{ lineKey: 'single', name: '服务端A', suggested: 10 }] };
+    const sigA = signatureOfPrecheckPayload(payloadA);
+    const payloadB = {
+      lines: [{ key: 'single', productId: 'p-b', variantId: 'v-b', quantity: 1, deadline: '' }],
+    };
+    const sigB = signatureOfPrecheckPayload(payloadB);
+
+    // 数量或交期变化签名同样变化
+    const payloadA2Qty = {
+      lines: [{ key: 'single', productId: 'p-a', variantId: 'v-a', quantity: 3, deadline: '' }],
+    };
+    expect(sigA).not.toBe(signatureOfPrecheckPayload(payloadA2Qty));
+
+    expect(computePrecheckDisplayResult(result, sigA, sigB, () => '商品B')).toBeNull();
+    expect(computePrecheckDisplayResult(result, '', sigA, () => '商品A')).toBeNull();
+    expect(computePrecheckDisplayResult(null, sigA, sigA, () => '商品A')).toBeNull();
+
+    const shown = computePrecheckDisplayResult(result, sigA, sigA, () => '商品A最新名');
+    expect(shown.lines[0].name).toBe('商品A最新名');
+    expect(shown.lines[0].suggested).toBe(10);
   });
 });

@@ -25,7 +25,7 @@ export function isBotActor(actor) {
   if (typeof actor !== 'string' || !actor.trim()) return true;
   const s = actor.trim().toLowerCase();
   return (
-    s.startsWith('bot') || s.endsWith('-bot') || s.includes('[bot]') || s.includes('github-actions')
+    s === 'bot' || s.endsWith('-bot') || s.includes('[bot]') || s.includes('github-actions')
   );
 }
 

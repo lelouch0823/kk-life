@@ -32,15 +32,18 @@ describe('htmlToBoundedText', () => {
     expect(truncated.length).toBe(300);
   });
 
-  it('decodes entities before stripping scripts/tags and removes all ASCII angle brackets to prevent </SOURCE> escape', () => {
+  it('strips real HTML tags before decoding entities once and replaces residual angle brackets with fullwidth', () => {
     const html =
       'Safe &lt;/SOURCE&gt;&lt;script&gt;alert(1)&lt;/script&gt; &#60;img src=x onerror=alert(2)&#62; ' +
-      '&#x3C;/SOURCE&#x3E; &#x3c;script&#x3e;evil()&#x3c;/script&#x3e; &quot;ok&quot; &#x41;';
+      '&#x3C;/SOURCE&#x3E; <script>evil()</script> &quot;ok&quot; &#x41; 价格 &lt;100-200&gt;';
     const text = htmlToBoundedText(html, 1000);
     expect(text).not.toContain('<');
     expect(text).not.toContain('>');
-    expect(text).not.toContain('alert(1)');
+    expect(text).not.toContain('</SOURCE>');
+    // 真实 <script> 标签在原始 HTML 阶段剔除；实体编码的伪标签只作纯文本保留并全角化，绝不逃逸 XML
     expect(text).not.toContain('evil()');
+    expect(text).toContain('＜/SOURCE＞');
+    expect(text).toContain('＜100-200＞');
     expect(text).toContain('"ok"');
     expect(text).toContain('A');
 
@@ -56,6 +59,141 @@ describe('htmlToBoundedText', () => {
     expect(userContent).toContain('＜/SOURCE＞＜script＞bad()＜/script＞');
     // 用户正文里不含第二个真实闭合标签
     expect(userContent.split('</SOURCE>')).toHaveLength(2);
+  });
+
+  it('keeps literal & in SOURCE url attribute so character-by-character copy yields real URL', () => {
+    const realUrl = 'https://brand.example.com/search?color=red&size=42';
+    const messages = buildIntelExtractionMessages({
+      target: { brand: 'B', productName: 'P' },
+      pages: [{ url: realUrl, text: 'price &lt;100-200&gt;', language: 'en', sourceName: 'Shop & Co' }],
+    });
+    expect(messages[1].content).toContain(`url="${realUrl}"`);
+    expect(messages[1].content).not.toContain('url="https://brand.example.com/search?color=red&amp;size=42"');
+    expect(messages[1].content).toContain('name="Shop &amp; Co"');
+  });
+});
+
+describe('intel-source-fetcher charset decoding & bounded search JSON', () => {
+  const sjisBytes = Uint8Array.from([
+    0x82, 0xb1, 0x82, 0xf1, 0x82, 0xc9, 0x82, 0xbf, 0x82, 0xcd, // こんにちは
+  ]);
+
+  function streamResponse(bytes, contentType) {
+    return new Response(bytes, {
+      status: 200,
+      headers: contentType ? { 'content-type': contentType } : {},
+    });
+  }
+
+  it('decodes Shift_JIS pages via HTTP charset header or meta charset tag', async () => {
+    const prefix = new TextEncoder().encode('<html><head></head><body><p>');
+    const suffix = new TextEncoder().encode(' coat</p></body></html>');
+    const body = new Uint8Array(prefix.length + sjisBytes.length + suffix.length);
+    body.set(prefix, 0);
+    body.set(sjisBytes, prefix.length);
+    body.set(suffix, prefix.length + sjisBytes.length);
+
+    const byHeader = await fetchIntelSourcePage({
+      url: 'https://jp.example.com/header',
+      fetchImpl: async () => streamResponse(body, 'text/html; charset=Shift_JIS'),
+    });
+    expect(byHeader.ok).toBe(true);
+    expect(byHeader.text).toContain('こんにちは');
+
+    const metaPrefix = new TextEncoder().encode(
+      '<html><head><meta charset="shift_jis"></head><body><p>'
+    );
+    const metaSuffix = new TextEncoder().encode('</p></body></html>');
+    const rawChars = new Uint8Array(metaPrefix.length + sjisBytes.length + metaSuffix.length);
+    rawChars.set(metaPrefix, 0);
+    rawChars.set(sjisBytes, metaPrefix.length);
+    rawChars.set(metaSuffix, metaPrefix.length + sjisBytes.length);
+    const byMeta = await fetchIntelSourcePage({
+      url: 'https://jp.example.com/meta',
+      fetchImpl: async () => streamResponse(rawChars, 'text/html'),
+    });
+    expect(byMeta.ok).toBe(true);
+    expect(byMeta.text).toContain('こんにちは');
+  });
+
+  it('decodes iso-8859-1 header charset and falls back to utf-8 on unknown charset', async () => {
+    // 'é' 的 iso-8859-1 编码为 0xe9
+    const latinBytes = Uint8Array.from([
+      ...Array.from('Prix caf', (c) => c.charCodeAt(0)),
+      0xe9,
+      ...Array.from(' 100 EUR', (c) => c.charCodeAt(0)),
+    ]);
+    const latinRes = await fetchIntelSourcePage({
+      url: 'https://fr.example.com/latin',
+      fetchImpl: async () => streamResponse(latinBytes, 'text/html; charset=iso-8859-1'),
+    });
+    expect(latinRes.ok).toBe(true);
+    expect(latinRes.text).toContain('café');
+
+    const utf8Bytes = new TextEncoder().encode('Prix été 200 EUR');
+    const fallbackRes = await fetchIntelSourcePage({
+      url: 'https://fr.example.com/unknown',
+      fetchImpl: async () => streamResponse(utf8Bytes, 'text/html; charset=not-a-charset'),
+    });
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.text).toContain('Prix été 200 EUR');
+  });
+
+  it('merges externalSignal into fetch signal and aborts in-flight page fetch on client disconnect', async () => {
+    const external = new AbortController();
+    let fetchSignal = null;
+    const p = fetchIntelSourcePage({
+      url: 'https://brand.example.com/slow-signal',
+      externalSignal: external.signal,
+      fetchImpl: async (_url, init) =>
+        new Promise((_resolve, reject) => {
+          fetchSignal = init.signal;
+          init.signal.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true }
+          );
+        }),
+    });
+    setTimeout(() => external.abort(), 20);
+    const res = await p;
+    expect(fetchSignal).not.toBeNull();
+    expect(fetchSignal.aborted).toBe(true);
+    expect(res.ok).toBe(false);
+    expect(['FETCH_TIMEOUT', 'FETCH_FAILED']).toContain(res.reasonCode);
+  });
+
+  it('reads search JSON with bounded text reader and degrades on invalid JSON without throwing', async () => {
+    const badJsonProvider = createProcurementSearchProvider(
+      {
+        PROCUREMENT_INTEL_SEARCH_PROVIDER: 'brave',
+        PROCUREMENT_INTEL_SEARCH_API_KEY: 'k',
+      },
+      { fetchImpl: async () => new Response('{not-valid-json', { status: 200 }) }
+    );
+    const r = await badJsonProvider.search({ query: 'coat' });
+    expect(r.ok).toBe(false);
+    expect(r.reasonCode).toBe('SEARCH_INVALID_JSON');
+
+    const oversizedProvider = createProcurementSearchProvider(
+      {
+        PROCUREMENT_INTEL_SEARCH_PROVIDER: 'brave',
+        PROCUREMENT_INTEL_SEARCH_API_KEY: 'k',
+      },
+      {
+        fetchImpl: async () =>
+          new Response('{}', {
+            status: 200,
+            headers: { 'content-length': String(5 * 1024 * 1024) },
+          }),
+      }
+    );
+    const big = await oversizedProvider.search({ query: 'coat' });
+    expect(big.ok).toBe(false);
   });
 });
 

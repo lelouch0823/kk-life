@@ -441,4 +441,158 @@ describe('ProcurementAdviceCard', () => {
     expect(breakdown).not.toContain('未知中文季');
     expect(breakdown).not.toContain('后端硬编码中文说明');
   });
+
+  it('clears stale advice when items change while collapsed and reloads new item on expand', async () => {
+    mockRequestAuth.mockImplementation(async (url) => {
+      const productId = new URL(url, 'http://localhost').searchParams.get('productId');
+      return okResponse(buildData({ baselineQty: productId === 'p-b' ? 42 : 11 }));
+    });
+
+    const wrapper = mount(ProcurementAdviceCard, {
+      props: { items: [{ productId: 'p-a', variantId: 'v-a', name: '商品A' }] },
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="procurement-advice-baseline-qty"]').text()).toContain('11');
+
+    // 折叠后换成商品 B
+    await wrapper.get('[data-testid="procurement-advice-toggle"]').trigger('click');
+    await wrapper.setProps({ items: [{ productId: 'p-b', variantId: 'v-b', name: '商品B' }] });
+    await flushPromises();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(1); // 折叠期间不请求
+
+    // 再展开：重新请求商品 B，且不再展示旧 A 的基线
+    await wrapper.get('[data-testid="procurement-advice-toggle"]').trigger('click');
+    await flushPromises();
+
+    expect(mockRequestAuth).toHaveBeenCalledTimes(2);
+    const lastUrl = new URL(mockRequestAuth.mock.calls[1][0], 'http://localhost');
+    expect(lastUrl.searchParams.get('productId')).toBe('p-b');
+    expect(lastUrl.searchParams.get('variantId')).toBe('v-b');
+    expect(wrapper.get('[data-testid="procurement-advice-baseline-qty"]').text()).toContain('42');
+    expect(wrapper.get('[data-testid="procurement-advice-baseline-qty"]').text()).not.toContain('11');
+  });
+
+  it('resets selectedIndex to 0 when props.items reference changes, but not on selector change', async () => {
+    mockRequestAuth.mockResolvedValue(okResponse(buildData()));
+    const items = [
+      { productId: 'p1', variantId: 'v1', name: 'A' },
+      { productId: 'p2', variantId: 'v2', name: 'B' },
+    ];
+    const wrapper = mount(ProcurementAdviceCard, { props: { items } });
+    await flushPromises();
+
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '1');
+    await flushPromises();
+    expect(
+      new URL(mockRequestAuth.mock.calls.at(-1)[0], 'http://localhost').searchParams.get('productId')
+    ).toBe('p2');
+
+    // 切换下拉本身不重置索引：再次触发同引用 setProps 不重置
+    await wrapper.setProps({ items });
+    expect(
+      new URL(mockRequestAuth.mock.calls.at(-1)[0], 'http://localhost').searchParams.get('productId')
+    ).toBe('p2');
+
+    // 新数组引用（例如换了一张采购单）→ 重置回索引 0 并请求新第 0 项
+    await wrapper.setProps({
+      items: [{ productId: 'p9', variantId: 'v9', name: '新单首项' }],
+    });
+    await flushPromises();
+    const lastUrl = new URL(mockRequestAuth.mock.calls.at(-1)[0], 'http://localhost');
+    expect(lastUrl.searchParams.get('productId')).toBe('p9');
+    expect(wrapper.find('[data-testid="procurement-advice-item-selector"]').exists()).toBe(false);
+  });
+
+  it('only renders https source links and blocks unsafe protocols in open handler', async () => {
+    mockRequestAuth.mockResolvedValueOnce(
+      okResponse(
+        buildData(
+          {},
+          {
+            items: [
+              {
+                title: 'Bad js url',
+                summary: 'x',
+                signalType: 'other',
+                sourceUrl: 'javascript:alert(1)',
+                sourceName: '恶意来源',
+                language: 'en',
+              },
+              {
+                title: 'Insecure http url',
+                summary: 'y',
+                signalType: 'other',
+                sourceUrl: 'http://insecure.example.com/a',
+                sourceName: 'HTTP来源',
+                language: 'en',
+              },
+              {
+                title: 'Safe https url',
+                summary: 'z',
+                signalType: 'other',
+                sourceUrl: 'https://safe.example.com/a',
+                sourceName: 'HTTPS来源',
+                language: 'en',
+              },
+            ],
+          }
+        )
+      )
+    );
+
+    const wrapper = mount(ProcurementAdviceCard, { props: { items: defaultItems } });
+    await flushPromises();
+
+    const links = wrapper.findAll('[data-testid="procurement-advice-source-link"]');
+    expect(links).toHaveLength(1);
+    expect(links[0].attributes('href')).toBe('https://safe.example.com/a');
+    expect(wrapper.text()).toContain('恶意来源');
+    expect(wrapper.text()).toContain('HTTP来源');
+
+    await links[0].trigger('click');
+    expect(mockOpenInNewTab).toHaveBeenCalledTimes(1);
+    expect(mockOpenInNewTab).toHaveBeenCalledWith('https://safe.example.com/a');
+  });
+
+  it('renders infeasible baseline message and constraintsInfeasible note when baselineQty is null', async () => {
+    mockRequestAuth.mockResolvedValueOnce(
+      okResponse(
+        buildData({
+          baselineQty: null,
+          rawBaselineQty: 13,
+          breakdown: {
+            components: { velocityReplenishmentNeed: 13 },
+            constraints: { moq: 10, orderStep: 10, packSize: 8, feasible: false },
+          },
+        })
+      )
+    );
+
+    const wrapper = mount(ProcurementAdviceCard, { props: { items: defaultItems } });
+    await flushPromises();
+
+    const qtyEl = wrapper.get('[data-testid="procurement-advice-baseline-qty"]');
+    expect(qtyEl.text()).toContain('无解');
+    expect(qtyEl.text()).not.toContain('0');
+    expect(wrapper.text()).not.toContain('原始 13 · 已按 MOQ/箱规对齐');
+
+    await wrapper.get('[data-testid="procurement-advice-breakdown-toggle"]').trigger('click');
+    const notes = wrapper.get('[data-testid="procurement-advice-formula-notes"]').text();
+    expect(notes).toContain('数量约束无解');
+    expect(notes).toContain('MOQ 10');
+    expect(notes).not.toContain('对齐为建议量');
+  });
+
+  it('falls back to json.error when message is absent on failed advice response', async () => {
+    mockRequestAuth.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ success: false, error: 'ADVICE_QUOTA_EXHAUSTED' }),
+    });
+
+    const wrapper = mount(ProcurementAdviceCard, { props: { items: defaultItems } });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="procurement-advice-error"]').text()).toContain(
+      'ADVICE_QUOTA_EXHAUSTED'
+    );
+  });
 });

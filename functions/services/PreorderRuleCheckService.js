@@ -11,6 +11,7 @@
  */
 
 import { validateOrderQuantity } from '../../shared/utils/purchase-order-constraints.js';
+import { isNonSellableBoutiqueCategory } from '../../shared/utils/category-taxonomy.js';
 import { parseJsonObject } from '../api/utils/json.js';
 import { StoreInventoryService } from './StoreInventoryService.js';
 import {
@@ -223,12 +224,22 @@ export class PreorderRuleCheckService {
   async _loadVariants(variantIds) {
     try {
       const rows = await this._queryAllByJsonIds(
-        `SELECT pv.id, pv.product_id, pv.sku, pv.moq, pv.order_step, pv.pack_size, pv.status, pv.options_values
+        `SELECT pv.id, pv.product_id, pv.sku, pv.moq, pv.order_step, pv.pack_size, pv.status, pv.options_values,
+                p.category AS product_category, pp.is_boutique_vm AS product_is_boutique_vm
          FROM product_variants pv
+         JOIN products p ON p.id = pv.product_id
+         LEFT JOIN product_projection pp ON pp.product_id = p.id
          WHERE pv.id IN (SELECT value FROM json_each(?))`,
         variantIds
       );
-      return new Map(rows.map((row) => [row.id, row]));
+      // 过滤非卖品品类（专柜/VM 物料及其子分类）：投影 is_boutique_vm 与静态非卖品分类 ID/名称双重判定。
+      // 不强求投影行已生成或 active_variant_count>0，避免历史无标绑定行因投影延迟而丢失已有 SKU 的 MOQ 校验。
+      const sellableRows = rows.filter(
+        (row) =>
+          Number(row.product_is_boutique_vm || 0) !== 1 &&
+          !isNonSellableBoutiqueCategory(row.product_category)
+      );
+      return new Map(sellableRows.map((row) => [row.id, row]));
     } catch (error) {
       if (isMissingTableError(error)) return new Map();
       throw error;
@@ -321,18 +332,29 @@ export class PreorderRuleCheckService {
           excludedStoreIds.length > 0
             ? 'AND sib.store_id NOT IN (SELECT value FROM json_each(?))'
             : '';
+        // 按变体分区取 Top-N 共享现货门店，避免全局 LIMIT 2000 被高库存变体挤占导致低库存变体截断
+        // 每分块最多 60 变体 × 10 门店 = 600 行，天然低于预算上限
         const stmt = this.db.prepare(
-          `SELECT sib.variant_id, sib.store_id, sib.on_hand, st.name AS store_name, st.code AS store_code
-           FROM store_inventory_balances sib
-           JOIN stores st ON st.id = sib.store_id
-           WHERE st.is_active = 1
-             AND st.has_local_inventory = 1
-             AND st.share_inventory_to_peers = 1
-             AND sib.on_hand > 0
-             AND sib.variant_id IN (SELECT value FROM json_each(?))
-             ${excludeClause}
-           ORDER BY sib.on_hand DESC, st.sort_order ASC, st.name ASC
-           LIMIT 2000`
+          `WITH ranked AS (
+             SELECT sib.variant_id, sib.store_id, sib.on_hand,
+                    st.name AS store_name, st.code AS store_code,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY sib.variant_id
+                      ORDER BY sib.on_hand DESC, st.sort_order ASC, st.name ASC
+                    ) AS rn
+             FROM store_inventory_balances sib
+             JOIN stores st ON st.id = sib.store_id
+             WHERE st.is_active = 1
+               AND st.has_local_inventory = 1
+               AND st.share_inventory_to_peers = 1
+               AND sib.on_hand > 0
+               AND sib.variant_id IN (SELECT value FROM json_each(?))
+               ${excludeClause}
+           )
+           SELECT variant_id, store_id, on_hand, store_name, store_code
+           FROM ranked
+           WHERE rn <= ${MAX_PEER_STORES_PER_LINE}
+           ORDER BY variant_id ASC, on_hand DESC, store_name ASC, store_code ASC`
         );
         const bound =
           excludedStoreIds.length > 0
@@ -465,6 +487,11 @@ export class PreorderRuleCheckService {
 
     const variantIds = [...new Set(inputLines.map((l) => l.variantId).filter(Boolean))];
     const variantMap = await this._loadVariants(variantIds);
+    const isUsableVariant = (variant) =>
+      Boolean(variant) && (!variant.status || variant.status === 'active');
+    const activeVariantIds = variantIds.filter((vid) =>
+      isUsableVariant(variantMap.get(vid))
+    );
     const resolvedProductIds = [
       ...new Set(
         inputLines
@@ -478,11 +505,13 @@ export class PreorderRuleCheckService {
     const [productLeadTimeMap, defaultLeadTime, transferMap] = await Promise.all([
       this._loadProductLeadTimes(resolvedProductIds),
       this._loadDefaultLeadTimeDays(),
-      this._buildTransferMap(variantIds, { scope, viewerStoreIds, storeId }),
+      // 非活跃变体与不可售变体不提供跨店现货调拨线索
+      this._buildTransferMap(activeVariantIds, { scope, viewerStoreIds, storeId }),
     ]);
 
     const resultLines = inputLines.map((line) => {
-      const variant = line.variantId ? variantMap.get(line.variantId) || null : null;
+      const rawVariant = line.variantId ? variantMap.get(line.variantId) || null : null;
+      const variant = isUsableVariant(rawVariant) ? rawVariant : null;
       const productId = variant?.product_id || line.productId || null;
       const specLeadTime = productId ? productLeadTimeMap.get(productId) : null;
       const leadTimeDays = specLeadTime || defaultLeadTime.days;
@@ -560,7 +589,9 @@ export class PreorderRuleCheckService {
           requestedQuantity: line.quantity,
           suggestedQuantity: null,
           reasonCode: 'VARIANT_NOT_FOUND',
-          message: '未找到对应商品规格，跳过 MOQ 校验',
+          message: rawVariant
+            ? '商品规格已停用或不可售，跳过 MOQ 校验与现货调拨建议'
+            : '未找到对应商品规格，跳过 MOQ 校验',
         };
       } else {
         const moq = toPositiveIntOrNull(variant.moq) || 1;

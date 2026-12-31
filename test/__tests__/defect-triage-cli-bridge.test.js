@@ -207,7 +207,8 @@ describe('GitHub bridge API, provenance persistence and merge lockout', () => {
     const card = { ticketId: 'gh-org-repo-9', rootCauseHash: 'a'.repeat(64), title: '根因测试' };
     const comment = encodeCardComment(card);
     expect(comment).toContain('hitl:approved-fix');
-    expect(decodeCardFromCommentBody('前面普通文字\n' + comment)).toEqual(card);
+    expect(decodeCardFromCommentBody(comment)).toEqual(card);
+    expect(decodeCardFromCommentBody('前面普通文字\n' + comment)).toBeNull();
     expect(decodeCardFromCommentBody('没有标记的评论')).toBeNull();
   });
 

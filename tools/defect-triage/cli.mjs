@@ -29,7 +29,9 @@ import {
   fetchLatestRootCauseCardFromIssue,
   postRootCauseCardComment,
   fetchIssueLabelsAndApprovalAudit,
+  fetchGithubCollaboratorPermission,
 } from './github-bridge.mjs';
+import { isProtectedPath, normalizeRelPath } from './protected-paths.mjs';
 import { buildGithubTicketId } from './ticket-id.mjs';
 import { TICKET_STATUS } from './ticket-status.mjs';
 
@@ -126,6 +128,68 @@ function buildTicketFromOptions(options) {
 
 function toBoolean(value) {
   return value === true || value === 'true' || value === '1' || value === 'yes';
+}
+
+function isExistingNonEscapingRepoPath(repoRoot, input) {
+  if (typeof input !== 'string' || isProtectedPath(input)) return false;
+  const rel = normalizeRelPath(input);
+  if (!rel || rel.startsWith('/') || /^[A-Za-z]:\//.test(rel)) return false;
+  const rootAbs = path.resolve(repoRoot);
+  const abs = path.resolve(rootAbs, rel);
+  if (abs === rootAbs || !abs.startsWith(rootAbs + path.sep) || !fs.existsSync(abs)) return false;
+  try {
+    const rootReal = fs.realpathSync(rootAbs);
+    const absReal = fs.realpathSync(abs);
+    return absReal !== rootReal && absReal.startsWith(rootReal + path.sep);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 恢复根因卡后二次校验文件路径，防走私卡借 AI/修复器之手修改保护目录或越界路径。
+ * candidateFiles 任一非法即整卡拒绝（不改写卡字段以免破坏 rootCauseHash 完整性）；
+ * recommendedFixScope 拒绝保护路径/非字符串，非现存普通条目仅在返回的 validFixScope 中过滤。
+ */
+export function validateCardPathsForRepo(card, repoRoot) {
+  const invalidPaths = [];
+  if (!card || typeof card !== 'object' || Array.isArray(card)) {
+    return { ok: false, reasonCode: 'CARD_PATH_INVALID_PAYLOAD', invalidPaths };
+  }
+  if (card.candidateFiles !== undefined && !Array.isArray(card.candidateFiles)) {
+    return { ok: false, reasonCode: 'CARD_CANDIDATE_FILES_INVALID', invalidPaths };
+  }
+  for (const item of card.candidateFiles || []) {
+    if (typeof item !== 'string' || isProtectedPath(item)) {
+      invalidPaths.push(String(item ?? ''));
+      return {
+        ok: false,
+        reasonCode:
+          typeof item === 'string' && isProtectedPath(item)
+            ? 'CARD_PROTECTED_PATH'
+            : 'CARD_CANDIDATE_PATH_INVALID',
+        invalidPaths,
+      };
+    }
+    if (!isExistingNonEscapingRepoPath(repoRoot, item)) {
+      invalidPaths.push(item);
+      return { ok: false, reasonCode: 'CARD_CANDIDATE_PATH_NOT_EXISTING', invalidPaths };
+    }
+  }
+
+  const scope = card.recommendedFixScope;
+  if (scope !== undefined && !Array.isArray(scope)) {
+    return { ok: false, reasonCode: 'CARD_FIX_SCOPE_INVALID', invalidPaths };
+  }
+  const validFixScope = [];
+  for (const item of scope || []) {
+    if (typeof item !== 'string' || isProtectedPath(item)) {
+      invalidPaths.push(String(item ?? ''));
+      return { ok: false, reasonCode: 'CARD_PROTECTED_FIX_SCOPE', invalidPaths };
+    }
+    if (isExistingNonEscapingRepoPath(repoRoot, item)) validFixScope.push(normalizeRelPath(item));
+  }
+  return { ok: true, reasonCode: null, invalidPaths, validFixScope };
 }
 
 /**
@@ -328,6 +392,52 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         if (!card && options.cardJson) {
           card = JSON.parse(fs.readFileSync(path.resolve(String(options.cardJson)), 'utf8'));
         }
+        if (card) {
+          const pathCheck = validateCardPathsForRepo(card, repoRoot);
+          if (!pathCheck.ok) {
+            printJson({
+              outcome: 'blocked_gate1',
+              status: 'blocked_gate1',
+              ticketId: String(card.ticketId || ticketId),
+              reasonCode: pathCheck.reasonCode,
+              invalidPaths: pathCheck.invalidPaths,
+              approved: false,
+              autoMerged: false,
+            });
+            return 2;
+          }
+        }
+
+        // 直接 CLI 走 GitHub label 审批且显式提供 --repo 时，二次核验打标人仓库权限（本地 approve 文件审批不受影响）
+        const existingApproval = stateStore.getApproval(ticketId);
+        if (
+          options.labelActor &&
+          options.repo &&
+          existingApproval?.method !== 'cli_local_approval'
+        ) {
+          const ghToken = String(options.token || env.GITHUB_TOKEN || env.GH_TOKEN || '');
+          const perm = ghToken
+            ? await fetchGithubCollaboratorPermission({
+                repoFullName: String(options.repo),
+                username: String(options.labelActor),
+                token: ghToken,
+                fetchImpl: opts.fetchImpl || fetch,
+              })
+            : { allowed: false };
+          if (!perm.allowed) {
+            printJson({
+              outcome: 'blocked_gate1',
+              status: 'blocked_gate1',
+              ticketId: String(card?.ticketId || ticketId),
+              reasonCode: 'GATE1_LABEL_ACTOR_NO_REPO_PERMISSION',
+              labelPermission: perm.permission || null,
+              approved: false,
+              autoMerged: false,
+            });
+            return 2;
+          }
+        }
+
         const ticket = stateStore.getTicket(ticketId) || {
           ticketId,
           title: String(options.title || ticketId),
@@ -434,8 +544,12 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
           labelAppliedAt: audit.labelAppliedAt || null,
           expectedTicketId: buildGithubTicketId(repoFullName, issueNumber),
         });
+        const pathCheck = card ? validateCardPathsForRepo(card, repoRoot) : null;
+        const cardPathOk = Boolean(card && pathCheck?.ok);
+        const permissionOk = !audit.labelPermissionDenied;
+        const canStoreCard = cardPathOk && permissionOk;
         let storedTicketId = null;
-        if (card?.ticketId) {
+        if (canStoreCard) {
           stateStore.saveCard(card);
           if (!stateStore.getTicket(card.ticketId)) {
             stateStore.saveTicket({
@@ -450,16 +564,26 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
           storedTicketId = card.ticketId;
         }
         printJson({
-          hasCard: Boolean(card),
+          hasCard: canStoreCard,
+          recoveredCardRejected: Boolean(card && !canStoreCard),
+          reasonCode: !permissionOk
+            ? 'GATE1_LABEL_ACTOR_NO_REPO_PERMISSION'
+            : card && !cardPathOk
+              ? pathCheck.reasonCode
+              : null,
+          invalidCardPaths: pathCheck?.invalidPaths || [],
           ticketId: storedTicketId,
-          rootCauseHash: card?.rootCauseHash || null,
-          cardCreatedAt: card?.createdAt || null,
+          rootCauseHash: canStoreCard ? card.rootCauseHash : null,
+          cardCreatedAt: canStoreCard ? card.createdAt : null,
           labels: audit.labels,
           hasApprovalLabel: audit.labels.includes('hitl:approved-fix'),
           labelActor: audit.labelActor,
           labelAppliedAt: audit.labelAppliedAt,
+          labelPermission: audit.labelPermission || null,
+          labelPermissionVerified: Boolean(audit.labelPermissionVerified),
+          labelPermissionDenied: Boolean(audit.labelPermissionDenied),
         });
-        return card ? 0 : 1;
+        return canStoreCard ? 0 : 1;
       }
 
       case 'github-post-card': {

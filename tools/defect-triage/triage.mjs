@@ -110,8 +110,9 @@ function normalizeLabels(labels) {
   if (!Array.isArray(labels)) return [];
   return labels
     .map((l) => (typeof l === 'string' ? l : String(l?.name || '')))
-    .map((s) => s.trim())
-    .filter(Boolean);
+    .map((s) => s.trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 20);
 }
 
 function computeRiskLevel(text) {
@@ -302,8 +303,8 @@ function buildTriagePromptMessages(ticket, index) {
   ].join('\n');
 
   const userContent = [
-    `工单标题：${ticket.title || ''}`,
-    `工单正文：${ticket.body || ''}`,
+    `工单标题：${String(ticket.title || '').slice(0, 300)}`,
+    `工单正文：${String(ticket.body || '').slice(0, 20000)}`,
     `标签：${labels.join(', ') || '无'}`,
     '',
     '仓库静态索引如下：',
@@ -363,7 +364,12 @@ export async function triageTicket({
         })());
 
   const root = repoRoot || process.cwd();
-  const normalizedTicket = { ...ticket };
+  const normalizedTicket = {
+    ...ticket,
+    title: String(ticket?.title ?? '').slice(0, 300),
+    body: String(ticket?.body ?? '').slice(0, 20000),
+    labels: normalizeLabels(ticket?.labels),
+  };
   if (!normalizedTicket.ticketId) {
     normalizedTicket.ticketId = 'auto-' + hashObjectSha256(ticket).slice(0, 12);
   }

@@ -17,6 +17,8 @@ function isPrivateIpv4(hostname) {
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 192 && b === 0 && octets[2] === 0) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
   return false;
 }
 
@@ -37,11 +39,11 @@ function isUnsafeIpv6(hostname) {
   if (!hostname.includes(':')) return false;
   const h = hostname.toLowerCase();
   if (h === '::1' || h === '::' || h.startsWith('fc') || h.startsWith('fd')) return true;
-  // 链路本地 fe80::/10 覆盖 fe80 - febf
+  // 链路本地 fe80::/10 覆盖 fe80 - febf；site-local fec0::/10 覆盖 fec0 - feff
   const firstGroup = h.split(':').find((g) => g.length > 0);
   if (firstGroup && /^[0-9a-f]{1,4}$/.test(firstGroup)) {
     const first = parseInt(firstGroup, 16);
-    if ((first & 0xffc0) === 0xfe80) return true;
+    if ((first & 0xffc0) === 0xfe80 || (first & 0xffc0) === 0xfec0) return true;
   }
   // IPv4-mapped IPv6（如 [::ffff:7f00:1] 或 [::ffff:127.0.0.1]）需还原内嵌 IPv4 检查私网段
   if (h.startsWith('::ffff:')) {
@@ -173,7 +175,18 @@ export function createHttpAiClient({
         throw new Error(`AI_HTTP_${res?.status ?? 'UNKNOWN'}`);
       }
 
-      const data = await res.json();
+      // 先读取文本并限制响应体积（4MB），再 JSON.parse；读取过程同样受超时 Promise 约束
+      const maxResponseChars = 4 * 1024 * 1024;
+      let data;
+      if (typeof res.text === 'function') {
+        const bodyText = await Promise.race([res.text(), timeoutPromise]);
+        if (typeof bodyText !== 'string' || bodyText.length > maxResponseChars) {
+          throw new Error('AI_RESPONSE_TOO_LARGE');
+        }
+        data = JSON.parse(bodyText);
+      } else {
+        data = await Promise.race([res.json(), timeoutPromise]);
+      }
       return String(data?.choices?.[0]?.message?.content || '');
     } finally {
       if (timer) clearTimeout(timer);

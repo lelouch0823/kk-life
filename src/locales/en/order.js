@@ -624,6 +624,7 @@ export default {
       VISUAL_PROVIDER_UPSTREAM_ERROR: 'Visual provider upstream error, degraded',
       VISUAL_PROVIDER_UNSUPPORTED: 'Visual provider operation unsupported, degraded',
       VISUAL_EMBEDDING_TIMEOUT: 'Visual embedding timed out, fell back',
+      PREORDER_TRIAGE_SEARCH_TIMEOUT: 'Visual search timed out, degraded to manual sourcing',
     },
   },
 };

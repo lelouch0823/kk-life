@@ -27,8 +27,30 @@ export function computeHmacSha256(rawBody, secret) {
   return crypto.createHmac('sha256', String(secret)).update(rawBody).digest('hex');
 }
 
-export function verifyWebhookSignature({ rawBody, headers = {}, secret }) {
+/**
+ * 可选时间戳头 x-defect-timestamp 新鲜度校验：携带时要求 |now - ts| <= 5min（支持秒或毫秒）。
+ * 未携带时保持兼容返回 true；畸形值一律 fail-closed 返回 false。
+ */
+export function isWebhookTimestampFresh(headers = {}, nowMs = Date.now(), windowMs = 5 * 60 * 1000) {
+  const lowerHeaders = {};
+  for (const [key, value] of Object.entries(headers || {})) {
+    lowerHeaders[String(key).toLowerCase()] = value;
+  }
+  const rawTs = Array.isArray(lowerHeaders['x-defect-timestamp'])
+    ? lowerHeaders['x-defect-timestamp'][0]
+    : lowerHeaders['x-defect-timestamp'];
+  if (rawTs === undefined || rawTs === null) return true;
+  const trimmed = String(rawTs).trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) return false;
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) return false;
+  const tsMs = num < 1e11 ? num * 1000 : num;
+  return Math.abs(Number(nowMs) - tsMs) <= windowMs;
+}
+
+export function verifyWebhookSignature({ rawBody, headers = {}, secret, nowMs = Date.now() }) {
   if (!secret) return false;
+  if (!isWebhookTimestampFresh(headers, nowMs)) return false;
   const bodyBuf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody ?? ''), 'utf8');
   const expectedBuf = crypto.createHmac('sha256', secret).update(bodyBuf).digest();
   const lowerHeaders = {};
@@ -266,7 +288,14 @@ export function createDefectWebhookServer(options = {}) {
       }
 
       const deliveryId = req.headers['x-github-delivery'] || req.headers['x-request-id'] || null;
-      const event = adaptWebhookPayload({ headers: req.headers, payload, deliveryId });
+      // 接收时刻 nowMs 作为兜底 labelAppliedAt；adapters 优先采用 payload 自带可信 labeled 时间字段
+      const receivedAtMs = Date.now();
+      const event = adaptWebhookPayload({
+        headers: req.headers,
+        payload,
+        deliveryId,
+        nowMs: receivedAtMs,
+      });
 
       if (event.kind === 'challenge') {
         sendJson(200, { challenge: event.challenge });

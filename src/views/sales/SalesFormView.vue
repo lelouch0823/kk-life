@@ -756,7 +756,11 @@ import AsyncStatePanel from '@/components/common/AsyncStatePanel.vue';
 import ImageUploader from '@/components/common/ImageUploader.vue';
 import OrderForm from '@/components/order/OrderForm.vue';
 import PreorderRulePrecheckSummary from '@/components/order/PreorderRulePrecheckSummary.vue';
-import { usePreorderPrecheck } from '@/composables/sales/usePreorderPrecheck';
+import {
+  usePreorderPrecheck,
+  signatureOfPrecheckPayload,
+  computePrecheckDisplayResult,
+} from '@/composables/sales/usePreorderPrecheck';
 import ProductBindingSection from '@/components/order/ProductBindingSection.vue';
 import SalesStickyHeader from '@/design-system/composed/sales/SalesStickyHeader.vue';
 import SalesQuantityStepper from '@/design-system/composed/sales/SalesQuantityStepper.vue';
@@ -1042,6 +1046,7 @@ const handleSingleQuantityChange = (qty) => {
 // 阶段一智能预审：软预警、防抖 500ms、不阻断下单
 const {
   result: precheckResult,
+  resultSignature: precheckResultSignature,
   loading: precheckLoading,
   schedulePrecheck,
   clearPrecheck,
@@ -1067,15 +1072,13 @@ const resolveLocalPrecheckLineName = (lineKey) => {
 };
 
 const precheckDisplayResult = computed(() => {
-  if (!precheckResult.value) return precheckResult.value;
-  const list = Array.isArray(precheckResult.value.lines) ? precheckResult.value.lines : [];
-  return {
-    ...precheckResult.value,
-    lines: list.map((line) => ({
-      ...line,
-      name: resolveLocalPrecheckLineName(line.lineKey) || line.name,
-    })),
-  };
+  const currentPayload = buildPrecheckPayload();
+  return computePrecheckDisplayResult(
+    precheckResult.value,
+    precheckResultSignature.value,
+    currentPayload ? signatureOfPrecheckPayload(currentPayload) : '',
+    resolveLocalPrecheckLineName
+  );
 });
 
 const buildPrecheckPayload = () => {
@@ -1118,20 +1121,33 @@ const scheduleCurrentPrecheck = () => {
   schedulePrecheck(() => buildPrecheckPayload(), 500);
 };
 
+// 商品/规格/门店等目标身份签名：身份变化立即清空旧预检结果，避免跨品误展示/误采纳
+const precheckIdentitySignature = computed(() =>
+  JSON.stringify({
+    isBagMode: isBagMode.value,
+    storeId: activeSalesStoreId.value || null,
+    selectedProductId: isBagMode.value ? null : selectedProductId.value || null,
+    variantId: isBagMode.value ? null : boundProduct.value?.variantId || null,
+    bagTargetKeys: isBagMode.value
+      ? bagSubmittableItems.value.map((item) => `${item.key}:${item.productId}:${item.variantId}`)
+      : [],
+  })
+);
+
 watch(
   [
-    isBagMode,
+    precheckIdentitySignature,
     () =>
-      bagSubmittableItems.value
-        .map((item) => `${item.key}:${item.productId}:${item.variantId}:${item.preorderQty}`)
-        .join('|'),
+      bagSubmittableItems.value.map((item) => `${item.key}:${item.preorderQty}`).join('|'),
     bagOrderDeadline,
-    () => boundProduct.value?.variantId || '',
     singleCurrentQuantity,
     singleCurrentDeadline,
-    activeSalesStoreId,
   ],
-  () => {
+  ([identitySig], prevValues) => {
+    const prevIdentitySig = Array.isArray(prevValues) ? prevValues[0] : undefined;
+    if (identitySig !== prevIdentitySig) {
+      clearPrecheck();
+    }
     scheduleCurrentPrecheck();
   },
   { immediate: true }

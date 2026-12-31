@@ -158,4 +158,43 @@ describe('computeProcurementBaseline deterministic math', () => {
     expect(blended.sales.blendedDailySales).toBe(0.6);
     expect(blended.breakdown.blendWeights).toEqual({ weightGlobal: 0.4, weightStore: 0.6 });
   });
+
+  it('caps leadTimeDays at 365 aligned with procurement settings', () => {
+    expect(computeProcurementBaseline({ leadTimeDays: 180 }).leadTimeDays).toBe(180);
+    expect(computeProcurementBaseline({ leadTimeDays: 500 }).leadTimeDays).toBe(365);
+  });
+
+  it('keeps baselineQty null with constraints.feasible=false and no "null" text when MOQ/step/pack infeasible', () => {
+    // x = 3 + 2k 且 x % 4 == 0 无解（gcd(2,4)=2 不整除 moq=3）
+    const infeasible = computeProcurementBaseline({
+      onHand: 0,
+      totalDemand: 10,
+      sold30dGlobal: 30,
+      sold60dGlobal: 60,
+      moq: 3,
+      orderStep: 2,
+      packSize: 4,
+    });
+    expect(infeasible.baselineQty).toBeNull();
+    expect(infeasible.breakdown.components.suggestedBaselineQty).toBeNull();
+    expect(infeasible.breakdown.constraints).toEqual({
+      moq: 3,
+      orderStep: 2,
+      packSize: 4,
+      feasible: false,
+    });
+    const note5 = infeasible.breakdown.formulaNotes[4];
+    expect(note5).toContain('约束无解');
+    expect(note5).not.toContain('null');
+
+    const feasible = computeProcurementBaseline({
+      onHand: 0,
+      totalDemand: 10,
+      moq: 2,
+      orderStep: 2,
+      packSize: 2,
+    });
+    expect(feasible.baselineQty).toBe(10);
+    expect(feasible.breakdown.constraints.feasible).toBe(true);
+  });
 });

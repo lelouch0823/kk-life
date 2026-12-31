@@ -522,4 +522,104 @@ describe('/api/manage/preorder-triage endpoints with real OPA & idempotent atomi
     const mj = await missing.res.json();
     expect(mj.data).toEqual({ items: [], total: 0, page: 1, limit: 20 });
   });
+
+  it('archived orders return empty queue by orderId and are excluded from unscoped list', async () => {
+    const { orderId, lineId } = await seedOrderWithUnboundLine({ tag: 'archQ', storeId: ST_A });
+    const resultId = 'res-archQ';
+    await insertReadyTriageRow({ resultId, orderId, lineId });
+
+    const before = await requestAs(USERS.buyer, 'GET', `/api/manage/preorder-triage?orderId=${orderId}`);
+    expect(before.res.status).toBe(200);
+    expect((await before.res.json()).data.total).toBe(1);
+
+    await db.prepare('UPDATE orders SET archived_at = ? WHERE id = ?').bind(NOW, orderId).run();
+    const after = await requestAs(USERS.buyer, 'GET', `/api/manage/preorder-triage?orderId=${orderId}`);
+    expect(after.res.status).toBe(200);
+    expect((await after.res.json()).data).toEqual({
+      items: [],
+      total: 0,
+      page: 1,
+      limit: 20,
+    });
+
+    const allQueue = await requestAs(USERS.buyer, 'GET', '/api/manage/preorder-triage?limit=50');
+    const allItems = (await allQueue.res.json()).data.items;
+    expect(allItems.some((i) => i.id === resultId)).toBe(false);
+  });
+
+  it('maps inventory reservation CHECK constraint failure to HTTP 409 instead of 500', async () => {
+    const { orderId, lineId } = await seedOrderWithUnboundLine({
+      tag: 'invCheck',
+      storeId: ST_A,
+      orderStatus: 'confirmed',
+    });
+    const resultId = 'res-invCheck';
+    await insertReadyTriageRow({ resultId, orderId, lineId });
+
+    vi.spyOn(PreorderVisualTriageService.prototype, 'prepareConfirmLink').mockResolvedValueOnce({
+      statements: [
+        db
+          .prepare(
+            `INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at)
+             VALUES (?, 10, -1, 11, ?)
+             ON CONFLICT(variant_id) DO UPDATE SET reserved = -1`
+          )
+          .bind(V_ID, NOW),
+      ],
+      responseBody: {
+        success: true,
+        data: { resultId, orderId, status: 'linked', resolvedVariantId: V_ID },
+      },
+      conflictMessage: '库存预留冲突或预审状态已变化',
+    });
+
+    const r = await requestAs(
+      USERS.buyer,
+      'POST',
+      `/api/manage/preorder-triage/${resultId}/confirm`,
+      { productId: P_ID, variantId: V_ID },
+      { 'Idempotency-Key': 'idem-inv-check-409' }
+    );
+    expect(r.res.status).toBe(409);
+    await r.flush();
+    const row = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(resultId)
+      .first();
+    expect(row.status).toBe('ready');
+  });
+
+  it('precheck summary does not count sourcing_confirmed cards as budget-capped untracked lines', async () => {
+    const { orderId, lineId } = await seedOrderWithUnboundLine({ tag: 'capSrc', storeId: ST_A });
+    await db.prepare('UPDATE order_lines SET snapshot_image = ? WHERE id = ?').bind(FILE_ID, lineId).run();
+    await insertReadyTriageRow({ resultId: 'res-capSrc', orderId, lineId });
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'sourcing_confirmed' WHERE id = ?")
+      .bind('res-capSrc')
+      .run();
+
+    const r1 = await requestAs(USERS.admin, 'GET', `/api/manage/orders/${orderId}/precheck`);
+    expect(r1.res.status).toBe(200);
+    const j1 = await r1.res.json();
+    expect(j1.data.visualTriageSummary).toEqual({
+      untrackedUnboundImageLines: 0,
+      capped: false,
+    });
+
+    // 新增一条没有任何预审卡的无标带图行 -> 仍会被识别为预算裁剪
+    await db
+      .prepare(
+        `INSERT INTO order_lines (id, order_id, snapshot_name, snapshot_image, ordered_qty, display_status, created_at, updated_at)
+         VALUES ('line-capSrc-2', ?, '无卡无标行', ?, 1, 'unprocured', ?, ?)`
+      )
+      .bind(orderId, FILE_ID, NOW, NOW)
+      .run();
+    const r2 = await requestAs(USERS.admin, 'GET', `/api/manage/orders/${orderId}/precheck`);
+    expect(r2.res.status).toBe(200);
+    const j2 = await r2.res.json();
+    expect(j2.data.visualTriageSummary).toEqual({
+      untrackedUnboundImageLines: 1,
+      capped: true,
+    });
+  });
 });

@@ -685,23 +685,53 @@ export class OrderCommandService {
       ...outboxStatements,
     ];
 
-    let triageSync = { statements: [], outboxStatements: [] };
-    if (compositePrepared.hasExplicitLines) {
-      triageSync = await buildOrderUpdateVisualTriageStatements(this.db, {
-        orderId,
-        orderNo: order.orderNo || order.order_no || '',
-        storeId: order.storeId || order.store_id || null,
-        normalizedLines: compositePrepared.normalizedLines,
-        headerImageId:
-          fileChange.newFileIds?.[0] || order.mainImageId || order.main_image_id || null,
-        nowMs: timestamp,
-        maxStatementBudget: D1_MAX_BATCH_SIZE - baseStatements.length,
-        extraStatementSlots,
-        commandId,
-        correlationId,
-        uuidFn: this.uuid,
-      });
-    }
+    // 非显式明细编辑（改 variantId、附件 fileIds 等）同样同步视觉预审，清理已绑规格陈旧卡或为新换图重建检索
+    const nextHeaderImageId = filesChanged
+      ? fileChange.newFileIds?.[0] || null
+      : order.mainImageId || order.main_image_id || null;
+    const sourceLinesForTriage = compositePrepared.hasExplicitLines
+      ? compositePrepared.normalizedLines
+      : nextLinesForDemand;
+    const normalizedLinesForTriage = sourceLinesForTriage.map((line) => {
+      let lineImage = null;
+      if (compositePrepared.hasExplicitLines) {
+        lineImage = line.mainImageId || line.imageId || nextHeaderImageId || null;
+      } else if (filesChanged && previousLines.length <= 1) {
+        // 单兼容行在 syncCompatibilityOrderLineSnapshot 中会被同步为 fileIds[0]（清空附件则为 null）
+        lineImage = nextHeaderImageId;
+      } else {
+        lineImage =
+          line.mainImageId ||
+          line.main_image_id ||
+          line.snapshotImage ||
+          line.snapshot_image ||
+          nextHeaderImageId ||
+          null;
+      }
+      const lineVariantId = line.variantId ?? line.variant_id ?? null;
+      return {
+        id: line.id,
+        variantId: lineVariantId,
+        variant_id: lineVariantId,
+        mainImageId: lineImage || null,
+        imageId: lineImage || null,
+        displayStatus: line.displayStatus ?? line.display_status ?? null,
+      };
+    });
+
+    const triageSync = await buildOrderUpdateVisualTriageStatements(this.db, {
+      orderId,
+      orderNo: order.orderNo || order.order_no || '',
+      storeId: order.storeId || order.store_id || null,
+      normalizedLines: normalizedLinesForTriage,
+      headerImageId: nextHeaderImageId,
+      nowMs: timestamp,
+      maxStatementBudget: D1_MAX_BATCH_SIZE - baseStatements.length,
+      extraStatementSlots,
+      commandId,
+      correlationId,
+      uuidFn: this.uuid,
+    });
 
     const statements = [
       ...compositePrepared.statements,
