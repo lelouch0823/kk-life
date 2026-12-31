@@ -281,17 +281,30 @@ describe('BlobRepository', () => {
       );
       expect(await repo.incrementRefCount('hash-gc')).toBe(false);
 
-      // R2 删除失败时归还租约，允许下一轮重新认领
+      // 归还租约只允许下一轮 GC 重领，绝不允许上传复用可能已删除的物理键。
       await repo.releaseBlobGcLease('hash-gc', 'tok-1');
       const afterRelease = await repo.findByHash('hash-gc');
       expect(afterRelease).toMatchObject({
-        gc_state: 'pending_gc',
+        gc_state: 'deleting',
         gc_token: null,
         gc_lease_until: null,
       });
+      expect(await repo.claimActiveBlobReturning('hash-gc')).toBeNull();
+      expect(await repo.incrementRefCount('hash-gc')).toBe(false);
+      expect(
+        await repo.replaceDeletingBlobWithNewPhysicalKey({
+          contentHash: 'hash-gc',
+          storageKey: afterRelease.storage_key,
+          size: 512,
+          mimeType: 'image/webp',
+        })
+      ).toBe(false);
+      expect(await repo.completeBlobGc('hash-gc', 'tok-1')).toBe(false);
 
       // 重新认领后模拟 worker-2 崩溃超时，由 worker-3 在租约过期后接管并终结
-      await repo.claimBlobsForGc({ nowTs: 86_000, leaseMs: 10_000, gcToken: 'tok-2' });
+      expect(
+        await repo.claimBlobsForGc({ nowTs: 86_000, leaseMs: 10_000, gcToken: 'tok-2' })
+      ).toHaveLength(1);
       const reclaimed = await repo.claimBlobsForGc({
         nowTs: 96_000,
         leaseMs: 10_000,
@@ -300,7 +313,8 @@ describe('BlobRepository', () => {
       expect(reclaimed).toEqual([
         { content_hash: 'hash-gc', storage_key: 'hash-gc', gc_token: 'tok-3' },
       ]);
-      // 旧令牌无法终结
+      // 旧令牌无法释放或终结新租约
+      await repo.releaseBlobGcLease('hash-gc', 'tok-2');
       expect(await repo.completeBlobGc('hash-gc', 'tok-2')).toBe(false);
       // 正确令牌终结删除
       expect(await repo.completeBlobGc('hash-gc', 'tok-3')).toBe(true);

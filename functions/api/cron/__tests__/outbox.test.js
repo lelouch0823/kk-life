@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   countAvailableJobs: vi.fn(async () => 0),
   markPublished: vi.fn(async () => ({})),
   markFailed: vi.fn(async () => ({})),
+  deferJob: vi.fn(async () => ({ meta: { changes: 1 } })),
   tryAcquire: vi.fn(async () => ({
     scope: 'default',
     leaseToken: 'lease-1',
@@ -39,6 +40,7 @@ vi.mock('../../../services/DomainOutboxDispatchService.js', async (importOrigina
       countAvailableJobs: mocks.countAvailableJobs,
       markPublished: mocks.markPublished,
       markFailed: mocks.markFailed,
+      deferJob: mocks.deferJob,
       lastClaimMeta: { claimed: 0, deadLettered: 0 },
     })),
   };
@@ -74,7 +76,7 @@ import {
   runOutboxRetentionCleanup,
 } from '../outbox.js';
 import { BlobRepository } from '../../../repositories/BlobRepository.js';
-import { uploadToBlobStorage } from '../../utils/blob-utils.js';
+import { claimOrUploadCasBlob, uploadToBlobStorage } from '../../utils/blob-utils.js';
 import { createRealSqliteD1 } from '../../../../test/helpers/real-sqlite-d1.js';
 
 describe('cron outbox poller (OUT-05 / OUT-06 / OUT-07 / OUT-09)', () => {
@@ -502,14 +504,14 @@ describe('cron outbox poller (OUT-05 / OUT-06 / OUT-07 / OUT-09)', () => {
           lease_epoch: 3,
         },
         {
-          // 剩余租约 < 5s：应直接放弃执行
+          // 第一条推进时钟 5s 后只剩 4s：应带原租约延期，不执行也不记失败。
           id: 'job-near-expiry',
           consumer_name: 'audit',
           event_id: 'evt-exp',
           event_type: 'purchase_receipt_recorded',
           payload_json: '{}',
           leased_by: 'cron:1710000000000:u1',
-          leased_until: 1710000004000,
+          leased_until: 1710000009000,
           lease_epoch: 1,
         },
       ])
@@ -551,8 +553,19 @@ describe('cron outbox poller (OUT-05 / OUT-06 / OUT-07 / OUT-09)', () => {
       expect(result.rounds).toBe(2);
       expect(result.published).toBe(1);
       expect(result.failed).toBe(1);
-      // job-near-expiry 未调用 consumer
+      expect(result.consumers.audit).toEqual({ claimed: 3, published: 1, failed: 1 });
       expect(mocks.auditConsumer).toHaveBeenCalledTimes(2);
+      expect(mocks.deferJob).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          id: 'job-near-expiry',
+          leased_by: 'cron:1710000000000:u1',
+          lease_epoch: 1,
+        }),
+        1710000010000,
+        1710000005000
+      );
+      expect(mocks.markPublished).toHaveBeenCalledTimes(1);
+      expect(mocks.markFailed).toHaveBeenCalledTimes(1);
 
       expect(mocks.markPublished).toHaveBeenCalledWith(
         'job-r1',
@@ -826,7 +839,7 @@ describe('real node:sqlite retention cleanup & two-phase CAS delayed blob GC (OU
         }),
       };
 
-      const gcStats = await runDelayedBlobGc(db, { R2_BUCKET: r2Bucket }, nowTs);
+      const gcStats = await runDelayedBlobGc(db, { R2_BUCKET: r2Bucket }, nowTs, { leaseMs: 1000 });
       expect(gcStats).toEqual({
         scanned: 3,
         claimed: 3,
@@ -851,16 +864,100 @@ describe('real node:sqlite retention cleanup & two-phase CAS delayed blob GC (OU
         })
       );
 
-      // R2 失败的 blob 应已释放租约回到 pending_gc，等待下轮重试
+      // R2 报错不代表对象还在；保留墓碑，租约过期后再幂等删除。
       const failedRow = await blobRepo.findByHash('hash-expired-r2-fail');
-      expect(failedRow).toEqual(
-        expect.objectContaining({
-          content_hash: 'hash-expired-r2-fail',
-          ref_count: 0,
-          gc_state: 'pending_gc',
+      expect(failedRow).toMatchObject({
+        ref_count: 0,
+        gc_state: 'deleting',
+        gc_token: expect.any(String),
+      });
+      const retryAt = nowTs + 1000;
+      expect(
+        await blobRepo.claimBlobsForGc({ nowTs: retryAt - 1, eligibleBeforeTs: expiredAt })
+      ).toEqual([]);
+      r2Bucket.delete.mockImplementationOnce(async (key) => r2Objects.delete(key));
+      const retry = await runDelayedBlobGc(db, { R2_BUCKET: r2Bucket }, retryAt);
+      expect(retry).toMatchObject({ claimed: 1, r2Deleted: 1, failed: 0 });
+      expect(r2Objects.has('hash-expired-r2-fail')).toBe(false);
+      expect(await blobRepo.findByHash('hash-expired-r2-fail')).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    { scenario: 'R2 已删除但响应丢失', lostResponse: true, skipRetry: false },
+    { scenario: 'R2 成功但 D1 收尾失败', lostResponse: false, skipRetry: false },
+    { scenario: '收尾失败后过期重领又因预算不足跳过', lostResponse: false, skipRetry: true },
+  ])('B-04：$scenario 时重传必须写入新的不可变键', async ({ lostResponse, skipRetry }) => {
+    const db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
+    try {
+      const nowTs = 1740000000000;
+      const blobRepo = new BlobRepository(db, { now: () => nowTs });
+      const options = { blobRepo, gracePeriodMs: 0, leaseMs: 1000 };
+      const objects = new Map();
+      const bucket = {
+        put: async (key, body) => objects.set(key, body),
+        delete: vi.fn(async (key) => {
+          objects.delete(key);
+          if (lostResponse) throw new Error('R2 response lost');
+        }),
+      };
+      const env = { DB: db, R2_BUCKET: bucket };
+      const upload = { hash: 'hash-retry', body: 'bytes', size: 5, mimeType: 'image/png' };
+      const first = await claimOrUploadCasBlob(env, upload);
+      await blobRepo.decrementRefCount(upload.hash);
+      if (!lostResponse) {
+        vi.spyOn(blobRepo, 'completeBlobGc').mockRejectedValueOnce(new Error('D1 unavailable'));
+      }
+
+      const stats = await runDelayedBlobGc(db, env, nowTs, options);
+      expect(stats).toMatchObject({ claimed: 1, r2Deleted: lostResponse ? 0 : 1, failed: 1 });
+      expect(objects.has(first.storageKey)).toBe(false);
+      const tombstone = await blobRepo.findByHash(upload.hash);
+      expect(tombstone).toMatchObject({
+        gc_state: 'deleting',
+        gc_token: expect.any(String),
+        gc_lease_until: nowTs + options.leaseMs,
+      });
+
+      if (skipRetry) {
+        // 同一到期时间按哈希排序，首个对象耗尽预算，第二个是旧墓碑。
+        await claimOrUploadCasBlob(env, { ...upload, hash: 'a-first' });
+        await blobRepo.decrementRefCount('a-first');
+        let elapsed = 0;
+        bucket.delete.mockImplementationOnce(async (key) => {
+          objects.delete(key);
+          elapsed = 10;
+        });
+        const retry = await runDelayedBlobGc(db, env, tombstone.gc_lease_until, {
+          ...options,
+          now: () => elapsed,
+          maxDurationMs: 10,
+        });
+        expect(retry).toMatchObject({ claimed: 2, r2Deleted: 1, skipped: 1, failed: 0 });
+        expect(await blobRepo.findByHash(upload.hash)).toMatchObject({
+          gc_state: 'deleting',
           gc_token: null,
-        })
-      );
+          gc_lease_until: null,
+        });
+      }
+
+      const second = await claimOrUploadCasBlob(env, upload);
+      expect(second.instantUpload).toBe(false);
+      expect(second.storageKey).toMatch(/^cas\/hash-retry\/[0-9a-f-]{36}$/i);
+      expect(second.storageKey).not.toBe(first.storageKey);
+      expect(objects.get(second.storageKey)).toBe(upload.body);
+      expect(await blobRepo.completeBlobGc(upload.hash, tombstone.gc_token)).toBe(false);
+      expect(await blobRepo.findByHash(upload.hash)).toMatchObject({
+        storage_key: second.storageKey,
+        gc_state: 'active',
+        ref_count: 1,
+      });
+      expect(await claimOrUploadCasBlob(env, upload)).toMatchObject({
+        instantUpload: true,
+        storageKey: second.storageKey,
+      });
     } finally {
       db.close();
     }

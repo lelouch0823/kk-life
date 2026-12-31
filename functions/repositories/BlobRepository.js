@@ -309,7 +309,8 @@ export class BlobRepository {
   }
 
   /**
-   * 释放 GC 租约（当 R2 删除失败时归还为 pending_gc，留待下一轮重试）。
+   * 只释放租约，保留 deleting 墓碑。即使当前轮次尚未删除，前一任租约也可能已删掉旧键。
+   * 空租约可由下一轮 GC 立即重领，但同内容上传必须写入新物理键。
    *
    * @param {string} contentHash
    * @param {string} gcToken
@@ -320,8 +321,7 @@ export class BlobRepository {
     await this.db
       .prepare(
         `UPDATE blobs
-         SET gc_state = 'pending_gc',
-             gc_lease_until = NULL,
+         SET gc_lease_until = NULL,
              gc_token = NULL
          WHERE content_hash = ?
            AND gc_token = ?
@@ -333,7 +333,7 @@ export class BlobRepository {
 
   /**
    * 并发上传遭遇 deleting 墓碑行时，用全新不可变物理键（如 `cas/<hash>/<uuid>`）原子替换：
-   * - 新上传对象写入新物理键，与正在删除旧物理键的 GC 进程彻底隔离；
+   * - 拒绝用旧物理键重新激活墓碑，与仍在删除旧物理键的 GC 进程隔离；
    * - 清空 `gc_token` 并重置为 `gc_state = 'active', ref_count = 1`，旧 GC 进程后续
    *   `completeBlobGc(hash, oldToken)` 必然命中 0 行，零 ABA 误删风险。
    *
@@ -364,9 +364,10 @@ export class BlobRepository {
              gc_lease_until = NULL,
              gc_token = NULL
          WHERE content_hash = ?
-           AND gc_state = 'deleting'`
+           AND gc_state = 'deleting'
+           AND COALESCE(storage_key, content_hash) != ?`
       )
-      .bind(normalizedStorageKey, size, mimeType, nowTs, normalizedHash)
+      .bind(normalizedStorageKey, size, mimeType, nowTs, normalizedHash, normalizedStorageKey)
       .run();
 
     return Number(result?.meta?.changes || 0) === 1;

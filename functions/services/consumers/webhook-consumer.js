@@ -4,6 +4,7 @@
  * 将领域事件通过 WebhookDeliveryService 投递到外部订阅端点。
  */
 import { WebhookDeliveryService } from '../WebhookDeliveryService.js';
+import { OutboxDeferredError } from '../DomainOutboxDispatchService.js';
 
 export async function webhookOutboxEvent({ db, env, event, state }) {
   const resolvedEnv = env || state?.env || {};
@@ -17,7 +18,12 @@ export async function webhookOutboxEvent({ db, env, event, state }) {
   const result = await service.deliverDomainEvent(event);
 
   if (result?.shouldRetry) {
-    const retryError = new Error('retryable webhook delivery failures remain');
+    // 重放仍须抛错，不能将尚未完成的投递同步为 published。仅自动调度识别延期信号。
+    const message = 'retryable webhook delivery failures remain';
+    if (result.endpointRetryManaged && Number.isFinite(result.nextRetryAt)) {
+      throw new OutboxDeferredError(message, result.nextRetryAt);
+    }
+    const retryError = new Error(message);
     if (Number.isFinite(result.nextRetryAt)) {
       retryError.nextRetryAt = result.nextRetryAt;
     }

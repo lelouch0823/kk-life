@@ -291,11 +291,12 @@ export async function runOutboxRetentionCleanup(db, nowTs, env = null, options =
 /**
  * CAS 延迟 GC 两阶段墓碑清理（OUT-03）：
  * 1. 前置校验 `env?.R2_BUCKET`，缺绑定直接返回不触碰任何 D1 墓碑；
- * 2. 经 `BlobRepository.claimBlobsForGc` 原子过渡 `pending_gc -> deleting` 并绑定唯一 `gc_token` 与租约；
+ * 2. 原子认领到期的 `pending_gc` 或租约过期的 `deleting`，绑定新 `gc_token` 与租约；
  * 3. 先删除物理键 `blob.storage_key || blob.content_hash` 对应的 R2 对象，再凭 `gc_token` 调用 `completeBlobGc` 删除行；
  *    若删除期间发生同 hash 并发重传，上传侧已分配新不可变物理键并重置 `gc_state='active'`，旧 `completeBlobGc` 必然命中 0 行，
  *    实现零 ABA 误删；
- * 4. 单条失败释放租约归还 `pending_gc` 不中断批处理；触达墙钟预算时释放剩余未处理租约优雅收尾。
+ * 4. R2 删除结果不明或 D1 收尾失败时保留墓碑和租约，到期后幂等重试；
+ *    预算耗尽时只释放剩余租约，不撤销墓碑，避免复用上一轮可能已删除的键。
  */
 export async function runDelayedBlobGc(db, env, nowTs, options = {}) {
   if (!env?.R2_BUCKET) {
@@ -365,19 +366,23 @@ export async function runDelayedBlobGc(db, env, nowTs, options = {}) {
 
     try {
       await env.R2_BUCKET.delete(physicalKey);
-      r2Deleted += 1;
+    } catch (itemError) {
+      failed += 1;
+      console.error(
+        '[BlobGC] R2 deletion unconfirmed:',
+        blob.content_hash,
+        itemError?.message || itemError
+      );
+      continue;
+    }
+
+    r2Deleted += 1;
+    try {
       await blobRepo.completeBlobGc(blob.content_hash, blob.gc_token);
     } catch (itemError) {
       failed += 1;
-      await blobRepo.releaseBlobGcLease(blob.content_hash, blob.gc_token).catch((releaseError) => {
-        console.error(
-          '[BlobGC] Failed to release GC lease:',
-          blob.content_hash,
-          releaseError?.message || releaseError
-        );
-      });
       console.error(
-        '[BlobGC] Failed to clean blob:',
+        '[BlobGC] Failed to finalize blob metadata:',
         blob.content_hash,
         itemError?.message || itemError
       );
@@ -413,16 +418,19 @@ async function processOutboxJob({
   const ownerWorkerId = job?.leased_by || workerId || null;
   const hasLeaseEpoch = Number.isInteger(job?.lease_epoch);
 
-  // 执行前租约安全守卫：若剩余租约不足 5s，直接放弃执行，避免在租约临期边缘触发并发双跑
+  // 临期尚未执行：按原租约延期，避免被下一轮当作崩溃消耗重试次数。
+  const executionTs = getNow();
   if (
     job?.leased_until !== undefined &&
     job?.leased_until !== null &&
-    getNow() >= Number(job.leased_until) - PRE_EXECUTION_LEASE_SAFETY_MS
+    executionTs >= Number(job.leased_until) - PRE_EXECUTION_LEASE_SAFETY_MS
   ) {
+    const result = await dispatchService.deferJob(job, executionTs + PRE_EXECUTION_LEASE_SAFETY_MS, executionTs);
     console.warn('[outbox] skipping job execution due to near-expired lease', {
       jobId: job.id,
       consumerName,
       leasedUntil: job.leased_until,
+      deferred: result?.meta?.changes === 1,
     });
     return { published: 0, failed: 0 };
   }
@@ -482,7 +490,7 @@ async function processOutboxJob({
       });
       return { published: 0, failed: 0 };
     }
-    return { published: 0, failed: 1 };
+    return { published: 0, failed: result?.deferred ? 0 : 1 };
   }
 }
 

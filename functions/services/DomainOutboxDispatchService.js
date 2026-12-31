@@ -1,9 +1,15 @@
 import { executeBatchChunks } from '../lib/db/batch.js';
 import { execute, query, queryFirst } from '../lib/db/query.js';
 
-// 单个任务的最大重试次数：超过后不再自动认领（保持 failed 状态供人工排查/重放），
-// 防止永久失败的消费者（如持续 5xx 的 webhook 端点）以 60 秒退避无限重试
+// 父任务的异常与崩溃上限；Webhook 端点的 HTTP 重试由 webhook_deliveries 单独计数。
 export const OUTBOX_MAX_ATTEMPTS = 20;
+
+export class OutboxDeferredError extends Error {
+  constructor(message, nextRetryAt) {
+    super(message);
+    this.nextRetryAt = nextRetryAt;
+  }
+}
 
 export class DomainOutboxDispatchService {
   constructor(db, deps = {}) {
@@ -294,7 +300,30 @@ export class DomainOutboxDispatchService {
     );
   }
 
+  // 主动延期不覆盖历史失败次数和错误，也不回退到无围栏写入。
+  async deferJob(job, availableAt, nowTs = this.now(), workerId = job?.leased_by, leaseEpoch = job?.lease_epoch) {
+    if (!workerId || !Number.isInteger(leaseEpoch)) return { meta: { changes: 0 } };
+
+    return execute(
+      this.db,
+      `UPDATE outbox_consumer_jobs
+         SET status = 'pending', available_at = ?, leased_by = NULL, leased_until = NULL, updated_at = ?
+         WHERE id = ? AND status = 'processing' AND leased_by = ? AND lease_epoch = ?`,
+      [Math.max(nowTs + 1, Math.trunc(availableAt)), nowTs, job.id, workerId, leaseEpoch],
+      { label: 'outbox.deferJob' }
+    );
+  }
+
   async markFailed(job, error, nowTs = this.now(), workerId = null, leaseEpoch = null) {
+    const resolvedWorkerId = workerId ?? job?.leased_by ?? null;
+    const resolvedLeaseEpoch =
+      leaseEpoch ?? (Number.isInteger(job?.lease_epoch) ? job.lease_epoch : null);
+    // 普通异常即使指定了 nextRetryAt，也必须消耗父任务预算。
+    if (error instanceof OutboxDeferredError && Number.isFinite(error.nextRetryAt)) {
+      const result = await this.deferJob(job, error.nextRetryAt, nowTs, resolvedWorkerId, resolvedLeaseEpoch);
+      return { ...result, deferred: true };
+    }
+
     const attemptCount = Number(job?.attempt_count || 0) + 1;
     const explicitNextRetryAt = Number(error?.nextRetryAt);
     const nextAvailableAt =
@@ -302,10 +331,6 @@ export class DomainOutboxDispatchService {
         ? Math.trunc(explicitNextRetryAt)
         : nowTs + this.retryBackoffMs(attemptCount);
     const errorMessage = String(error?.message || error || 'unknown outbox consumer error');
-    const resolvedWorkerId = workerId ?? job?.leased_by ?? null;
-    const resolvedLeaseEpoch =
-      leaseEpoch ?? (Number.isInteger(job?.lease_epoch) ? job.lease_epoch : null);
-
     let result;
     if (resolvedWorkerId) {
       const epochClause = Number.isInteger(resolvedLeaseEpoch) ? '\n               AND lease_epoch = ?' : '';

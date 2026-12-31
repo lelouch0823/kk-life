@@ -438,6 +438,8 @@ export class WebhookDeliveryService {
     return {
       shouldRetry,
       nextRetryAt,
+      // 仅持久化状态机按端点的实际认领次数收敛到 dead_letter；旧日志模式仍需父任务兜底。
+      endpointRetryManaged: useEndpointStateMachine && shouldRetry && nextRetryAt !== null,
       deliveries,
     };
   }
@@ -613,7 +615,7 @@ export class WebhookDeliveryService {
       deliveryKey,
       attemptNumber: claim.attemptNumber,
       classification: finalClassification,
-      nextRetryAt: completion?.nextRetryAt ?? postResult.nextRetryAt,
+      nextRetryAt: finalClassification === 'dead_letter' ? null : completion?.nextRetryAt ?? postResult.nextRetryAt,
       success: postResult.ok,
     };
   }
