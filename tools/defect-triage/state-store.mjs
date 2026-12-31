@@ -17,15 +17,18 @@ export const DEFAULT_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_DEDUP_MAX_ENTRIES = 5000;
 
 export function safeTicketId(rawId) {
-  const original = String(rawId ?? '').trim();
+  const raw = String(rawId ?? '');
+  const original = raw.trim();
   const cleaned = original
     .replace(/[^A-Za-z0-9_-]/g, '-')
     .replace(/-+/g, '-')
     .replace(/^-|-$/g, '');
-  // 超长 ID 附加原始字符串 sha256 前 16 位，避免纯截断导致不同工单碰撞覆盖状态文件
-  if (cleaned.length > 80 || original.length > 80) {
-    const digest = crypto.createHash('sha256').update(String(rawId ?? ''), 'utf8').digest('hex');
-    return `${cleaned.slice(0, 60)}-${digest.slice(0, 16)}`;
+  if (!original) return 'ticket';
+  // 清洗改变原值或超长（> 80）时追加原始字符串 sha256 前 16 位防碰撞；纯安全短 ID 保持原样兼容
+  if (cleaned !== raw || cleaned.length > 80 || original.length > 80) {
+    const digest = crypto.createHash('sha256').update(raw, 'utf8').digest('hex');
+    const prefix = (cleaned || 'ticket').slice(0, 60);
+    return `${prefix}-${digest.slice(0, 16)}`;
   }
   return cleaned || 'ticket';
 }

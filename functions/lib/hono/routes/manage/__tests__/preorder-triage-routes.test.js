@@ -622,4 +622,33 @@ describe('/api/manage/preorder-triage endpoints with real OPA & idempotent atomi
       capped: true,
     });
   });
+
+  it('precheck summary skips cancelled unbound image lines so capped remains false', async () => {
+    const { orderId, lineId } = await seedOrderWithUnboundLine({
+      tag: 'capCancelled',
+      storeId: ST_A,
+      lineStatus: 'cancelled',
+    });
+    await db
+      .prepare('UPDATE order_lines SET snapshot_image = ?, cancelled_qty = 2 WHERE id = ?')
+      .bind(FILE_ID, lineId)
+      .run();
+
+    // 追加一条仅部分取消（cancelled_qty > 0、display_status 非 cancelled）的无标带图行，同样不误报 capped
+    await db
+      .prepare(
+        `INSERT INTO order_lines (id, order_id, snapshot_name, snapshot_image, ordered_qty, cancelled_qty, display_status, created_at, updated_at)
+         VALUES ('line-capCancelled-partial', ?, '部分取消无标行', ?, 4, 1, 'unprocured', ?, ?)`
+      )
+      .bind(orderId, FILE_ID, NOW, NOW)
+      .run();
+
+    const r = await requestAs(USERS.admin, 'GET', `/api/manage/orders/${orderId}/precheck`);
+    expect(r.res.status).toBe(200);
+    const j = await r.res.json();
+    expect(j.data.visualTriageSummary).toEqual({
+      untrackedUnboundImageLines: 0,
+      capped: false,
+    });
+  });
 });

@@ -10,6 +10,7 @@
  */
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -212,13 +213,30 @@ assert(
   'old approval invalidated after card content change'
 );
 
+function getFreePort(host = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, host, () => {
+      const addr = server.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+      server.close((err) => {
+        if (err) reject(err);
+        else resolve(port);
+      });
+    });
+  });
+}
+
 console.log('4) Webhook serve 端到端（真实 HTTP + HMAC）');
-const noSecretServe = runCli(['serve', ...baseArgs, '--port', '18799']);
+const noSecretPort = await getFreePort('127.0.0.1');
+const noSecretServe = runCli(['serve', ...baseArgs, '--port', String(noSecretPort)]);
 assert(noSecretServe.status === 1, 'serve without secret fails fast (exit 1)');
 assert(noSecretServe.json?.reasonCode === 'MISSING_WEBHOOK_SECRET', 'serve fail-closed reasonCode');
 
 const secret = 'e2e-webhook-secret-local-key';
-const servePort = 18789;
+const servePort = await getFreePort('127.0.0.1');
 const serveChild = spawn(
   process.execPath,
   [CLI, 'serve', ...baseArgs, '--host', '127.0.0.1', '--port', String(servePort)],
@@ -350,17 +368,23 @@ try {
 } finally {
   if (serveChild && serveChild.exitCode === null && serveChild.signalCode === null) {
     await new Promise((resolve) => {
+      let settled = false;
+      let killFallbackTimer = null;
       const done = () => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
+        clearTimeout(termTimer);
+        if (killFallbackTimer) clearTimeout(killFallbackTimer);
         resolve();
       };
-      const timer = setTimeout(() => {
+      const termTimer = setTimeout(() => {
         try {
           serveChild.kill('SIGKILL');
         } catch {
           // ignore
         }
-        done();
+        // SIGKILL 兜底后继续等待 exit（最多 2s 兜底）再清理 tmpState
+        killFallbackTimer = setTimeout(done, 2000);
       }, 3000);
       serveChild.once('exit', done);
       try {

@@ -691,11 +691,18 @@ export class OrderCommandService {
       : order.mainImageId || order.main_image_id || null;
     const sourceLinesForTriage = compositePrepared.hasExplicitLines
       ? compositePrepared.normalizedLines
-      : nextLinesForDemand;
+      : statusChanged
+        ? nextLinesForDemand
+        : rawNextLinesForDemand;
     const normalizedLinesForTriage = sourceLinesForTriage.map((line) => {
       let lineImage = null;
       if (compositePrepared.hasExplicitLines) {
-        lineImage = line.mainImageId || line.imageId || nextHeaderImageId || null;
+        // 与 mutations.js prepareUpdateCompositeStatements 严格对齐：
+        // 仅当 fileIds 实际变更（传入数组）时以 fileIds[0] 作为兜底；
+        // fileIds === undefined（未变更）且行未带 mainImageId 时，落库 snapshot_image 为 NULL
+        lineImage = filesChanged
+          ? line.mainImageId || line.imageId || nextHeaderImageId || null
+          : line.mainImageId || line.imageId || null;
       } else if (filesChanged && previousLines.length <= 1) {
         // 单兼容行在 syncCompatibilityOrderLineSnapshot 中会被同步为 fileIds[0]（清空附件则为 null）
         lineImage = nextHeaderImageId;
@@ -709,24 +716,32 @@ export class OrderCommandService {
           null;
       }
       const lineVariantId = line.variantId ?? line.variant_id ?? null;
+      const lineDisplayStatus = line.displayStatus ?? line.display_status ?? null;
+      const lineCancelledQty = line.cancelledQuantity ?? line.cancelled_qty ?? 0;
       return {
         id: line.id,
         variantId: lineVariantId,
         variant_id: lineVariantId,
         mainImageId: lineImage || null,
         imageId: lineImage || null,
-        displayStatus: line.displayStatus ?? line.display_status ?? null,
+        displayStatus: lineDisplayStatus,
+        display_status: lineDisplayStatus,
+        cancelledQuantity: lineCancelledQty,
+        cancelled_qty: lineCancelledQty,
       };
     });
+
+    const triageHeaderImageId =
+      compositePrepared.hasExplicitLines && !filesChanged ? null : nextHeaderImageId;
 
     const triageSync = await buildOrderUpdateVisualTriageStatements(this.db, {
       orderId,
       orderNo: order.orderNo || order.order_no || '',
       storeId: order.storeId || order.store_id || null,
       normalizedLines: normalizedLinesForTriage,
-      headerImageId: nextHeaderImageId,
+      headerImageId: triageHeaderImageId,
       nowMs: timestamp,
-      maxStatementBudget: D1_MAX_BATCH_SIZE - baseStatements.length,
+      maxStatementBudget: Math.max(0, D1_MAX_BATCH_SIZE - baseStatements.length),
       extraStatementSlots,
       commandId,
       correlationId,

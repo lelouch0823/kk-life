@@ -19,6 +19,7 @@ import {
 } from './repo-index.mjs';
 import { extractJsonObjectOrArray } from './ai-client.mjs';
 import { withAbortTimeout } from './async-utils.mjs';
+import { isProtectedPath } from './protected-paths.mjs';
 import { TICKET_STATUS } from './ticket-status.mjs';
 
 export const TRIAGE_LANES = Object.freeze(['usage_inquiry', 'feature_request', 'suspected_bug']);
@@ -219,7 +220,7 @@ export function heuristicClassify(
 
   const rawCandidateFiles = [];
   const pushFile = (f) => {
-    if (f && !rawCandidateFiles.includes(f)) rawCandidateFiles.push(f);
+    if (f && !isProtectedPath(f) && !rawCandidateFiles.includes(f)) rawCandidateFiles.push(f);
   };
   // 交错挑选路由/服务/视图，避免单一维度垄断
   const maxGroup = Math.max(matchedRoutes.length, matchedServices.length, matchedViews.length);
@@ -353,6 +354,7 @@ export async function triageTicket({
   aiClient = null,
   timeoutMs = 15000,
   nowMs = Date.now(),
+  signal = null,
   deps = {},
 } = {}) {
   const store =
@@ -392,18 +394,25 @@ export async function triageTicket({
   const index = repoIndex || buildRepositoryIndex(root);
   const base = heuristicClassify(normalizedTicket, index);
 
-  // AI 分诊（带硬超时，任何异常静默回退启发式）
+  // AI 分诊（带硬超时与外部 AbortSignal，任何异常静默回退启发式）
   let aiResult = null;
   let usedFallback = true;
-  if (typeof aiClient === 'function') {
+  if (typeof aiClient === 'function' && !signal?.aborted) {
     try {
       const budgetMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
       const raw = await withAbortTimeout(
-        ({ signal }) =>
-          aiClient(buildTriagePromptMessages(normalizedTicket, index), {
-            signal,
+        ({ signal: timeoutSig }) => {
+          let combined = timeoutSig;
+          if (signal && typeof AbortSignal.any === 'function') {
+            combined = AbortSignal.any([signal, timeoutSig]);
+          } else if (signal) {
+            combined = signal;
+          }
+          return aiClient(buildTriagePromptMessages(normalizedTicket, index), {
+            signal: combined,
             timeoutMs: budgetMs,
-          }),
+          });
+        },
         budgetMs,
         'triage ai'
       );
@@ -447,9 +456,13 @@ export async function triageTicket({
           : []),
       ]
     : base.candidateFiles || [];
-  let candidateFiles = filterExistingPaths(rawFiles, root, { maxItems: 8 });
+  let candidateFiles = filterExistingPaths(rawFiles, root, { maxItems: 8 }).filter(
+    (p) => !isProtectedPath(p)
+  );
   if (candidateFiles.length === 0 && aiResult) {
-    candidateFiles = filterExistingPaths(base.candidateFiles || [], root, { maxItems: 8 });
+    candidateFiles = filterExistingPaths(base.candidateFiles || [], root, { maxItems: 8 }).filter(
+      (p) => !isProtectedPath(p)
+    );
   }
 
   const rcInput =
@@ -468,7 +481,7 @@ export async function triageTicket({
   const suggestedTestFiles = filterExistingPaths(rawTests, root, {
     maxItems: 5,
     onlyTestFiles: true,
-  });
+  }).filter((p) => !isProtectedPath(p));
 
   const droppedUnverifiedPaths =
     Math.max(0, (Array.isArray(rawFiles) ? rawFiles.length : 0) - candidateFiles.length) +
@@ -575,7 +588,7 @@ export async function triageTicket({
     ),
     suggestedTestFiles,
     recommendedFixScope: ensureStringArray(
-      rcInput.recommendedFixScope,
+      asStringArray(rcInput.recommendedFixScope).filter((p) => !isProtectedPath(p)),
       candidateFiles.length > 0 ? candidateFiles.slice(0, 5) : ['待人工确认根因后确定最小修改范围']
     ),
   };

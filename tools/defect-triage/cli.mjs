@@ -231,6 +231,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
               repoRoot,
               stateStore: ctx?.stateStore || stateStore,
               aiClient,
+              signal: ctx.signal || null,
             });
             assertNotAborted(ctx);
             return {
@@ -239,6 +240,11 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
               status: res.status,
             };
           });
+
+        const verifyApproverPerm =
+          typeof opts.verifyGithubApproverPermission === 'function'
+            ? opts.verifyGithubApproverPermission
+            : fetchGithubCollaboratorPermission;
 
         const onLabelEvent =
           opts.onLabelEvent ||
@@ -249,6 +255,60 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
             const labelAppliedAt = eventInfo.labelAppliedAt || Date.now();
             const card = ticketId ? stateStore.getCard(ticketId) : null;
             if (eventInfo.isApprovalLabel && eventInfo.label === 'hitl:approved-fix' && card) {
+              // 仅允许 GitHub 真实人类 User 账号触发审批，拒绝 Bot 或非 User
+              if (eventInfo.actorType !== 'User') {
+                return {
+                  approved: false,
+                  autoFixTriggered: false,
+                  reasonCode: 'GATE1_NON_USER_LABEL_ACTOR',
+                };
+              }
+
+              // 对已加载根因卡强制二次路径校验，防走私路径进入沙箱
+              const pathCheck = validateCardPathsForRepo(card, repoRoot);
+              if (!pathCheck.ok) {
+                return {
+                  approved: false,
+                  autoFixTriggered: false,
+                  reasonCode: pathCheck.reasonCode,
+                  invalidPaths: pathCheck.invalidPaths,
+                };
+              }
+
+              // 若配置了 GitHub repo + token（或开启自动修复），强制核验审批人仓库 write/maintain/admin 权限
+              const repoFullName = String(
+                eventInfo.ticket?.repoFullName || options.repo || env.GITHUB_REPOSITORY || ''
+              ).trim();
+              const ghToken = String(
+                options.githubToken || options.token || env.GITHUB_TOKEN || env.GH_TOKEN || ''
+              ).trim();
+              let permissionVerified = false;
+              let labelPermission = null;
+              if (repoFullName && ghToken) {
+                const perm = await verifyApproverPerm({
+                  repoFullName,
+                  username: String(labelActor || ''),
+                  token: ghToken,
+                  fetchImpl: opts.fetchImpl || fetch,
+                });
+                if (!perm?.allowed) {
+                  return {
+                    approved: false,
+                    autoFixTriggered: false,
+                    reasonCode: 'GATE1_LABEL_ACTOR_NO_REPO_PERMISSION',
+                    labelPermission: perm?.permission || null,
+                  };
+                }
+                permissionVerified = true;
+                labelPermission = perm.permission || null;
+              } else if (autoFixOnLabel && repoFullName) {
+                return {
+                  approved: false,
+                  autoFixTriggered: false,
+                  reasonCode: 'GATE1_MISSING_GITHUB_TOKEN_FOR_PERMISSION_CHECK',
+                };
+              }
+
               const eventLabels =
                 Array.isArray(eventInfo.labels) && eventInfo.labels.length > 0
                   ? eventInfo.labels
@@ -267,6 +327,8 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
                   approvalMethod: 'github_label',
                   labelActor,
                   labelAppliedAt: eventInfo.labelAppliedAt ?? labelAppliedAt,
+                  labelPermission,
+                  labelPermissionVerified: permissionVerified,
                 });
                 if (autoFixOnLabel) {
                   const generators =
@@ -288,13 +350,19 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
                     generateReproductionTests: generators.generateReproductionTests,
                     generateFixPatch: generators.generateFixPatch,
                   });
-                  return { approved: true, autoFixTriggered: true, outcome: fixRes.outcome };
+                  return {
+                    approved: true,
+                    autoFixTriggered: true,
+                    outcome: fixRes.outcome,
+                    permissionVerified,
+                  };
                 }
               }
               return {
                 approved: gate.approved,
                 autoFixTriggered: false,
                 reasonCode: gate.reasonCode || null,
+                permissionVerified,
               };
             }
             return {

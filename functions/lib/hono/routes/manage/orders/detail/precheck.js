@@ -52,7 +52,7 @@ app.get('/:id/precheck', async (c) => {
 
   const { results: lineRows = [] } = await env.DB.prepare(
     `SELECT id, product_id, variant_id, snapshot_name, snapshot_sku, snapshot_specs,
-            snapshot_image, ordered_qty, display_status
+            snapshot_image, ordered_qty, cancelled_qty, display_status
      FROM order_lines
      WHERE order_id = ?
      ORDER BY created_at ASC, id ASC
@@ -90,6 +90,7 @@ app.get('/:id/precheck', async (c) => {
     let untrackedUnboundImageLines = 0;
     for (const line of lineRows || []) {
       if (line.variant_id) continue;
+      if (line.display_status === 'cancelled' || Number(line.cancelled_qty || 0) > 0) continue;
       const img = String(line.snapshot_image || '').trim();
       if (!img || /^https?:\/\//i.test(img)) continue;
       if (!activeTriageLineIds.has(line.id)) untrackedUnboundImageLines += 1;

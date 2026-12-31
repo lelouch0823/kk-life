@@ -131,8 +131,8 @@
               </p>
               <p
                 data-testid="procurement-advice-baseline-qty"
-                class="mt-1 font-mono text-lg font-semibold tabular-nums text-(--text-main)"
-                :class="isBaselineInfeasible ? 'text-xs leading-5' : ''"
+                class="mt-1 font-mono font-semibold tabular-nums text-(--text-main)"
+                :class="isBaselineInfeasible ? 'text-xs leading-5' : 'text-lg'"
               >
                 <template v-if="isBaselineInfeasible">
                   {{ t('purchaseOrder.advice.infeasibleBaseline') }}
@@ -461,12 +461,13 @@ let reqSeq = 0;
 let abortController = null;
 let unmounted = false;
 
+const getItemKey = (item) =>
+  item && (item.productId || item.variantId)
+    ? `${item.productId || ''}:${item.variantId || ''}`
+    : '';
+
 const currentItem = computed(() => props.items[selectedIndex.value] || null);
-const currentItemKey = computed(() =>
-  currentItem.value
-    ? `${currentItem.value.productId || ''}:${currentItem.value.variantId || ''}`
-    : ''
-);
+const currentItemKey = computed(() => getItemKey(currentItem.value));
 const hasValidCurrentItem = computed(() => {
   const item = currentItem.value;
   return Boolean(item && (item.productId || item.variantId));
@@ -677,15 +678,15 @@ const load = async ({ refresh = false } = {}) => {
       method: 'GET',
       signal: controller.signal,
     });
-    const json = res && typeof res.json === 'function' ? await res.json() : res;
+    const json = res && typeof res.json === 'function' ? await res.json().catch(() => null) : res;
 
-    if (json?.success !== false && json?.data) {
+    if (res?.ok !== false && json?.success !== false && json?.data) {
       if (seq === reqSeq) {
         adviceData.value = json.data;
         error.value = '';
       }
     } else if (seq === reqSeq) {
-      error.value = json?.message || json?.error || t('purchaseOrder.advice.loadFailed');
+      error.value = json?.error || json?.message || t('purchaseOrder.advice.loadFailed');
     }
   } catch (err) {
     if (isAbortError(err) || controller.signal.aborted) {
@@ -705,9 +706,25 @@ const load = async ({ refresh = false } = {}) => {
 watch(
   () => props.items,
   (nextItems, prevItems) => {
-    const len = Array.isArray(nextItems) ? nextItems.length : 0;
-    // 换了一张明细数组（例如切到另一张采购单）时重置选中项；仅切换下拉不重置
-    if ((nextItems !== prevItems || selectedIndex.value >= len) && selectedIndex.value !== 0) {
+    const nextList = Array.isArray(nextItems) ? nextItems : [];
+    const prevList = Array.isArray(prevItems) ? prevItems : [];
+    if (nextItems === prevItems) {
+      if (selectedIndex.value >= nextList.length && selectedIndex.value !== 0) {
+        selectedIndex.value = 0;
+      }
+      return;
+    }
+    const prevKey = getItemKey(prevList[selectedIndex.value]);
+    if (prevKey) {
+      const matchedIndex = nextList.findIndex((it) => getItemKey(it) === prevKey);
+      if (matchedIndex >= 0) {
+        if (selectedIndex.value !== matchedIndex) {
+          selectedIndex.value = matchedIndex;
+        }
+        return;
+      }
+    }
+    if (selectedIndex.value !== 0) {
       selectedIndex.value = 0;
     }
   }
@@ -731,7 +748,7 @@ watch(currentItemKey, (nextKey, prevKey) => {
 });
 
 watch(collapsed, (isCollapsed) => {
-  if (!isCollapsed && !adviceData.value && !loading.value && !unmounted) {
+  if (!isCollapsed && !adviceData.value && !loading.value && !refreshing.value && !unmounted) {
     load({ refresh: false });
   }
 });

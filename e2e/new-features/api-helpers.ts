@@ -125,15 +125,18 @@ export function uniqueKey(prefix = 'e2e'): string {
 export async function drainOutbox(): Promise<void> {
   const headers = { Authorization: `Bearer ${CRON_SECRET}` };
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const url = `${BASE_URL}${API.cronOutbox}${attempt > 0 ? '?phase=dispatch' : ''}`;
+    const url = `${BASE_URL}${API.cronOutbox}?phase=dispatch`;
     const res = await fetch(url, { method: 'POST', headers });
     expect([200, 202], `cron outbox HTTP ${res.status}`).toContain(res.status);
     const body = (await res.json().catch(() => null)) as {
       data?: { claimed?: number; skipped?: boolean };
     } | null;
     if (!body?.data?.skipped) return;
-    await new Promise((r) => setTimeout(r, 800));
+    if (attempt < 3) {
+      await new Promise((r) => setTimeout(r, 800));
+    }
   }
+  throw new Error('drainOutbox skipped after max attempts');
 }
 
 export async function waitFor<T>(

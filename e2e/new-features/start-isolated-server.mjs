@@ -6,23 +6,37 @@ import { createRequire } from 'node:module';
 import {
   BASE_URL,
   CRON_SECRET,
+  E2E_LOCK_HELD_BY_PID_ENV,
+  E2E_SERVER_LOCK_PATH,
   JWT_SECRET,
   PASSWORD_PEPPER,
   PERSIST_DIR,
   ROOT,
+  acquireE2eServerLock,
   assertIsolatedPersistDir,
+  isE2eServerLockHeldBy,
 } from './e2e-env.mjs';
 
 /**
  * 启动隔离的新功能本地 E2E Wrangler Pages Dev（不改配置留档、停机自动还原）：
  * - 使用隔离持久化目录 `.wrangler/state-e2e`（拒绝默认 `.wrangler/state`），每次启动清理隔离 KV
- * - Wrangler 4.173 顶层 `[ai]` 绑定本地会要求远端授权，因此启动期间临时注释 `[ai]`，并在子进程
- *   完全退出后再原子恢复 `wrangler.toml`（进程退出时也同步兜底恢复，外层 runner 还有第三层 finally 恢复）
+ * - 受 `.wrangler/e2e-server.lock` O_EXCL 排他锁保护（由外层 runner 持有或独立启动时自持），防止并发覆盖 `wrangler.toml`
+ * - Wrangler 4.173 顶层 `[ai]` 绑定本地会要求远端授权，因此启动期间临时剥离 `[ai]`，所有备份与临时文件
+ *   均收敛于 `.wrangler/` 下（绝不在仓库根目录创建未忽略临时文件），并在子进程完全退出后再恢复 `wrangler.toml`
  * - 所有测试密钥经 `--env-file` + `--binding` 显式注入，不依赖开发者 `.dev.vars`
  */
 
 assertIsolatedPersistDir(PERSIST_DIR);
 process.chdir(ROOT);
+
+const wranglerMetaDir = path.join(ROOT, '.wrangler');
+fs.mkdirSync(wranglerMetaDir, { recursive: true });
+
+// 并发排他锁：若父进程（run-e2e-features.mjs）已持有且存活则复用，否则单独启动时自行加锁
+const parentLockPid = Number(process.env[E2E_LOCK_HELD_BY_PID_ENV] || 0);
+const ownLock = isE2eServerLockHeldBy(parentLockPid, E2E_SERVER_LOCK_PATH)
+  ? null
+  : acquireE2eServerLock(E2E_SERVER_LOCK_PATH);
 
 const require = createRequire(import.meta.url);
 const wranglerBin = path.join(
@@ -32,18 +46,28 @@ const wranglerBin = path.join(
 );
 
 const tomlPath = path.join(ROOT, 'wrangler.toml');
-const backupPath = path.join(ROOT, '.wrangler', 'wrangler.toml.e2e-backup');
-const envFilePath = path.join(ROOT, '.wrangler', 'e2e.dev.vars.generated');
-fs.mkdirSync(path.join(ROOT, '.wrangler'), { recursive: true });
+const backupPath = path.join(wranglerMetaDir, 'wrangler.toml.e2e-backup');
+const patchedTomlPath = path.join(wranglerMetaDir, 'wrangler.toml.e2e-patched');
+const envFilePath = path.join(wranglerMetaDir, 'e2e.dev.vars.generated');
+
+function writeFileSyncDurable(filePath, data) {
+  const fd = fs.openSync(filePath, 'w', 0o644);
+  try {
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 // 自愈：若上次被 SIGKILL 留下备份文件，先恢复原始配置再读取
 if (fs.existsSync(backupPath)) {
-  fs.writeFileSync(tomlPath, fs.readFileSync(backupPath));
+  writeFileSyncDurable(tomlPath, fs.readFileSync(backupPath));
   fs.rmSync(backupPath, { force: true });
 }
 
 const originalToml = fs.readFileSync(tomlPath);
-fs.writeFileSync(backupPath, originalToml);
+writeFileSyncDurable(backupPath, originalToml);
 fs.rmSync(path.join(PERSIST_DIR, 'v3', 'kv'), { recursive: true, force: true });
 
 function stripTopLevelAiBinding(tomlText) {
@@ -52,13 +76,16 @@ function stripTopLevelAiBinding(tomlText) {
   let skippingAi = false;
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^\[ai\]\s*$/.test(trimmed)) {
+    if (/^\[ai\]\s*(#.*)?$/.test(trimmed)) {
       skippingAi = true;
       continue;
     }
     if (skippingAi) {
-      if (trimmed.startsWith('[')) skippingAi = false;
-      else continue;
+      if (/^\[{1,2}[^\]]+\]{1,2}\s*(#.*)?$/.test(trimmed)) {
+        skippingAi = false;
+      } else {
+        continue;
+      }
     }
     out.push(line);
   }
@@ -66,18 +93,21 @@ function stripTopLevelAiBinding(tomlText) {
 }
 
 let restored = false;
-function restoreWranglerTomlSync() {
-  if (restored) return;
-  restored = true;
-  try {
-    fs.writeFileSync(tomlPath, originalToml);
-    fs.rmSync(backupPath, { force: true });
-    fs.rmSync(envFilePath, { force: true });
-  } catch (err) {
-    console.error('[e2e-server] failed to restore wrangler.toml:', err);
+function restoreWranglerTomlAndReleaseLockSync() {
+  if (!restored) {
+    restored = true;
+    try {
+      writeFileSyncDurable(tomlPath, originalToml);
+      fs.rmSync(backupPath, { force: true });
+      fs.rmSync(patchedTomlPath, { force: true });
+      fs.rmSync(envFilePath, { force: true });
+    } catch (err) {
+      console.error('[e2e-server] failed to restore wrangler.toml:', err);
+    }
   }
+  ownLock?.release();
 }
-process.on('exit', restoreWranglerTomlSync);
+process.on('exit', restoreWranglerTomlAndReleaseLockSync);
 
 const envPairs = {
   BASIC_USER: 'admin',
@@ -108,10 +138,10 @@ const parsed = new URL(BASE_URL);
 const hostname = parsed.hostname || '127.0.0.1';
 const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
 
-// 原子写入临时去掉顶层 [ai] 的 wrangler.toml
-const tmpToml = path.join(ROOT, 'wrangler.toml.e2e-tmp');
-fs.writeFileSync(tmpToml, stripTopLevelAiBinding(originalToml.toString('utf8')), 'utf8');
-fs.renameSync(tmpToml, tomlPath);
+// 所有中间产物放 `.wrangler/` 下，禁止在仓库根目录创建未忽略的临时文件
+const patchedToml = stripTopLevelAiBinding(originalToml.toString('utf8'));
+writeFileSyncDurable(patchedTomlPath, patchedToml);
+writeFileSyncDurable(tomlPath, patchedToml);
 
 const args = [
   wranglerBin,
@@ -148,31 +178,37 @@ async function shutdownAndRestore(exitCode) {
 
   if (child.exitCode === null && child.signalCode === null) {
     await new Promise((resolve) => {
-      const timer = setTimeout(() => {
+      let settled = false;
+      let killFallbackTimer = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(termTimer);
+        if (killFallbackTimer) clearTimeout(killFallbackTimer);
+        resolve();
+      };
+      const termTimer = setTimeout(() => {
         try {
           if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGKILL');
           else child.kill('SIGKILL');
         } catch {
           // ignore
         }
-        resolve();
+        // SIGKILL 后继续等待 child 触发 exit（最多 2s 兜底）再恢复 wrangler.toml
+        killFallbackTimer = setTimeout(finish, 2000);
       }, 6000);
-      child.once('exit', () => {
-        clearTimeout(timer);
-        resolve();
-      });
+      child.once('exit', finish);
       try {
         if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGTERM');
         else child.kill('SIGTERM');
       } catch {
-        clearTimeout(timer);
-        resolve();
+        finish();
       }
     });
   }
 
-  // 子进程完全退出后才恢复 wrangler.toml，避免文件 watcher 热重载触发远端 AI 连接
-  restoreWranglerTomlSync();
+  // 子进程完全退出后才恢复 wrangler.toml 并释放锁，避免文件 watcher 热重载触发远端 AI 连接
+  restoreWranglerTomlAndReleaseLockSync();
   process.exit(exitCodeResult);
 }
 
@@ -190,7 +226,7 @@ child.on('error', (err) => {
 
 child.on('exit', (code, signal) => {
   if (shuttingDown) return;
-  restoreWranglerTomlSync();
+  restoreWranglerTomlAndReleaseLockSync();
   if (code !== 0) {
     console.error(`[e2e-server] wrangler exited early (code=${code}, signal=${signal})`);
   }

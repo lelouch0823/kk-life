@@ -197,10 +197,16 @@ export function buildBoundedPreorderVisualTriageBundle(
 
 /**
  * 订单更新后的视觉预审同步语句：
- * - 清理孤儿卡（订单行已不存在）、非 linked 陈旧卡（行已绑规格/已取消、或换图导致目标图不一致）；
- * - 保留未变化的卡（含 `linked` 结论与同图 `sourcing_confirmed`/`pending`/`ready`），避免丢失人工处理进度；
+ * - 清理孤儿卡（订单行已不存在）、已取消/解绑/换绑的陈旧 linked 卡，以及非 linked 陈旧卡
+ *   （行已绑规格/已取消、删图/清空附件/改外链导致无站内图、或换图导致目标图不一致）；
+ * - 仅保留未变化的有效卡（仍处未取消已绑定态且变体匹配的 `linked` 结论，以及同图未绑定
+ *   `sourcing_confirmed`/`pending`/`ready`/`failed`），避免丢失人工处理进度；
  * - 仅为真正新建或刚删除待重建的目标行插入 pending 占位并生成 Outbox 事件；
- * - 清理语句优先占用预算，并预留 extraStatementSlots 幂等终结槽位，绝不突破单批原子语句预算。
+ * - 预算分配策略（严格保证 `cleanup + placeholder + outbox <= Math.max(0, safeMaxBudget - safeExtraSlots)`）：
+ *   1. 预算紧张时优先保障 1 条 `cleanupStatements` 清理陈旧卡（防止残留矛盾卡片与 409 死锁）；
+ *   2. 当剩余总预算为 0（如 98 条基础语句 + 2 条幂等终结槽位已占满 100 上限）时安全降级跳过清理与新建，
+ *      避免突破 D1 100 语句硬上限触发 400（下游读/写入口均带行态实时守卫兜底）；
+ *   3. 清理后若剩余预算仍 >= 3（1 占位 + 2 Outbox），再按预算上限追加新占位与 Outbox。
  */
 export async function buildOrderUpdateVisualTriageStatements(
   db,
@@ -219,7 +225,9 @@ export async function buildOrderUpdateVisualTriageStatements(
   } = {}
 ) {
   const { results: existingRows = [] } = await db
-    .prepare('SELECT id, order_line_id, status, image_file_id FROM preorder_visual_triage_results WHERE order_id = ?')
+    .prepare(
+      'SELECT id, order_line_id, status, image_file_id, resolved_variant_id FROM preorder_visual_triage_results WHERE order_id = ?'
+    )
     .bind(orderId)
     .all();
 
@@ -264,25 +272,42 @@ export async function buildOrderUpdateVisualTriageStatements(
     }
 
     const line = newLineById.get(lineId);
-    const lineBoundOrCancelled = Boolean(
-      line?.variantId || line?.variant_id || cancelledLineIdSet.has(lineId)
-    );
+    const currentVariantId = line?.variantId || line?.variant_id || null;
+    const isCancelled = cancelledLineIdSet.has(lineId);
+    const isBound = Boolean(currentVariantId);
     const targetImage = targetImageByLineId.get(lineId) || null;
-    const imageChanged =
-      Boolean(targetImage) &&
-      String(row.image_file_id || '') !== String(targetImage);
 
-    // 已 linked 结论在订单行仍存在时保留；其余非 linked 卡按绑定/取消/换图规则清理
-    const isStale = lineBoundOrCancelled || (targetImage && imageChanged);
-    if (row.status !== 'linked' && isStale) {
-      rowsToDelete.push(row);
-    } else {
+    if (row.status === 'linked') {
+      // 仅当订单行仍处于未取消的已绑定态，且（若记录了 resolved_variant_id）仍匹配当前变体时保留 linked 卡；
+      // 若行被解绑为无标、已取消或改绑其他变体，必须清理旧 linked 卡，允许无标实拍行重新建占位并避免 rerun 409 死锁
+      const resolvedMatches =
+        !row.resolved_variant_id ||
+        String(row.resolved_variant_id) === String(currentVariantId);
+      if (!isCancelled && isBound && resolvedMatches) {
+        retainedLineIds.add(lineId);
+      } else {
+        rowsToDelete.push(row);
+      }
+      continue;
+    }
+
+    // 非 linked 卡（pending/ready/sourcing_confirmed/failed）：
+    // 行已绑规格、已取消、删图/清空附件/改外链（!targetImage）、或换图导致目标图不一致时一律清理
+    const imageMatches =
+      Boolean(targetImage) && String(row.image_file_id || '') === String(targetImage);
+    if (!isBound && !isCancelled && imageMatches) {
       retainedLineIds.add(lineId);
+    } else {
+      rowsToDelete.push(row);
     }
   }
 
+  const safeMaxBudget = Math.max(0, Math.trunc(Number(maxStatementBudget) || 0));
+  const safeExtraSlots = Math.max(0, Math.trunc(Number(extraStatementSlots) || 0));
+  const totalAvailableBudget = Math.max(0, safeMaxBudget - safeExtraSlots);
+
   const cleanupStatements = [];
-  if (rowsToDelete.length > 0) {
+  if (rowsToDelete.length > 0 && totalAvailableBudget >= 1) {
     cleanupStatements.push(
       db
         .prepare(
@@ -293,12 +318,7 @@ export async function buildOrderUpdateVisualTriageStatements(
     );
   }
 
-  const safeMaxBudget = Math.max(0, Math.trunc(Number(maxStatementBudget) || 0));
-  const safeExtraSlots = Math.max(0, Math.trunc(Number(extraStatementSlots) || 0));
-  const remainingForNew = Math.max(
-    0,
-    safeMaxBudget - cleanupStatements.length - safeExtraSlots
-  );
+  const remainingForNew = Math.max(0, totalAvailableBudget - cleanupStatements.length);
 
   const targetsToCreate = allTargets.filter(
     (target) => !retainedLineIds.has(target.orderLineId)
@@ -336,6 +356,6 @@ export async function buildOrderUpdateVisualTriageStatements(
   return {
     statements: [...cleanupStatements, ...placeholderStatements],
     outboxStatements,
-    orphanedRemovedCount: orphanedCount,
+    orphanedRemovedCount: cleanupStatements.length > 0 ? orphanedCount : 0,
   };
 }

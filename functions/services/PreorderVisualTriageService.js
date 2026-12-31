@@ -51,13 +51,21 @@ const SEARCH_CONCURRENCY = 3;
 const MERGE_CLUE_ACTIVE_ORDER_STATUSES = Object.freeze(['pending', 'confirmed', 'production']);
 // 人工确认关联历史款仅允许处于预订单活跃初始态的订单，避免向生产/履约中或终态单写入错误预留
 const CONFIRM_LINK_ALLOWED_ORDER_STATUSES = new Set(['pending', 'confirmed']);
-const TRIAGE_INACTIVE_ORDER_STATUSES = new Set([
+const TRIAGE_INACTIVE_ORDER_STATUS_LIST = Object.freeze([
   'void',
   'rejected',
   'cancelled',
   'fulfilled',
   'delivered',
 ]);
+const TRIAGE_INACTIVE_ORDER_STATUSES = new Set(TRIAGE_INACTIVE_ORDER_STATUS_LIST);
+// 与上方 TRIAGE_INACTIVE_ORDER_STATUSES 内存校验严格 1:1 对齐的 SQL 级并发守卫（防止并发归档/作废/完结绕过前置读取）
+const ACTIVE_ORDER_TRIAGE_GUARD_SQL = `EXISTS (
+  SELECT 1 FROM orders o
+  WHERE o.id = preorder_visual_triage_results.order_id
+    AND o.archived_at IS NULL
+    AND o.status NOT IN (${TRIAGE_INACTIVE_ORDER_STATUS_LIST.map((s) => `'${s}'`).join(', ')})
+)`;
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -1367,7 +1375,8 @@ export class PreorderVisualTriageService {
       buildPreviousWriteAssertionStatement(this.db)
     );
 
-    // 2. 订单行 CAS 回写绑定（保留原 snapshot_name 与已有 unit_price 报价；仅当 unit_price 为空时回填变体售价）
+    // 2. 订单行 CAS 回写绑定（保留原 snapshot_name 与已有 unit_price 报价；仅当 unit_price 为空时回填变体售价；
+    //    同时绑定读取时的 ordered_qty，防止 confirmed 态并发改量导致 DemandService 预留台账漂移）
     statements.push(
       this.db
         .prepare(
@@ -1380,6 +1389,7 @@ export class PreorderVisualTriageService {
            WHERE id = ?
              AND order_id = ?
              AND variant_id IS NULL
+             AND ordered_qty = ?
              AND display_status <> 'cancelled'
              AND COALESCE(cancelled_qty, 0) = 0
              AND COALESCE(reserved_qty, 0) = 0
@@ -1394,7 +1404,8 @@ export class PreorderVisualTriageService {
           variant.id,
           timestamp,
           targetLine.id,
-          orderRow.id
+          orderRow.id,
+          toNonNegativeInt(targetLine.ordered_qty)
         ),
       buildPreviousWriteAssertionStatement(this.db)
     );
@@ -1538,7 +1549,9 @@ export class PreorderVisualTriageService {
                reviewed_at = ?,
                review_note = ?,
                updated_at = ?
-           WHERE id = ? AND status = 'ready'`
+           WHERE id = ?
+             AND status = 'ready'
+             AND ${ACTIVE_ORDER_TRIAGE_GUARD_SQL}`
         )
         .bind(
           actorName || actorId || null,
@@ -1651,7 +1664,17 @@ export class PreorderVisualTriageService {
                reviewed_at = NULL,
                review_note = ?,
                updated_at = ?
-           WHERE id = ? AND status <> 'linked'`
+           WHERE id = ?
+             AND status <> 'linked'
+             AND ${ACTIVE_ORDER_TRIAGE_GUARD_SQL}
+             AND EXISTS (
+               SELECT 1 FROM order_lines ol
+               WHERE ol.id = preorder_visual_triage_results.order_line_id
+                 AND ol.order_id = preorder_visual_triage_results.order_id
+                 AND ol.variant_id IS NULL
+                 AND COALESCE(ol.display_status, '') <> 'cancelled'
+                 AND COALESCE(ol.cancelled_qty, 0) = 0
+             )`
         )
         .bind(
           nextImageFileId,

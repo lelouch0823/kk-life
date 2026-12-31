@@ -433,7 +433,8 @@ describe('GitHub Actions workflow static contract (.github/workflows/defect-tria
     }
     expect(doc).toBeTruthy();
     expect(doc.jobs.triage).toBeTruthy();
-    expect(doc.jobs.approved_fix).toBeTruthy();
+    expect(doc.jobs.approved_fix_sandbox).toBeTruthy();
+    expect(doc.jobs.approved_fix_publish_pr).toBeTruthy();
 
     // triage 只监听 opened / reopened 且只读仓库内容
     expect(doc.jobs.triage.if).toContain("action == 'opened'");
@@ -441,15 +442,37 @@ describe('GitHub Actions workflow static contract (.github/workflows/defect-tria
     expect(doc.jobs.triage.if).not.toContain("action == 'labeled'");
     expect(doc.jobs.triage.permissions.contents).toBe('read');
 
-    // approved_fix 显式要求 hitl:approved-fix 标签 + 沙箱双卡点
-    expect(doc.jobs.approved_fix.if).toContain("label.name == 'hitl:approved-fix'");
-    expect(doc.jobs.approved_fix.concurrency['cancel-in-progress']).toBe(false);
+    // Job 1 (approved_fix_sandbox)：显式要求 hitl:approved-fix 标签 + 仅只读权限 + 产出最小 handoff 工件
+    expect(doc.jobs.approved_fix_sandbox.if).toContain("label.name == 'hitl:approved-fix'");
+    expect(doc.jobs.approved_fix_sandbox.concurrency['cancel-in-progress']).toBe(false);
+    expect(doc.jobs.approved_fix_sandbox.permissions).toEqual({
+      contents: 'read',
+      issues: 'read',
+    });
 
-    const stepRuns = doc.jobs.approved_fix.steps.map((s) => String(s.run || '')).join('\n---\n');
-    expect(stepRuns).toContain('cli.mjs github-context');
-    expect(stepRuns).toContain('cli.mjs fix');
-    expect(stepRuns).toContain('--label-actor');
-    expect(stepRuns).toContain('--label-applied-at');
+    const sandboxRuns = doc.jobs.approved_fix_sandbox.steps
+      .map((s) => String(s.run || ''))
+      .join('\n---\n');
+    expect(sandboxRuns).toContain('cli.mjs github-context');
+    expect(sandboxRuns).toContain('cli.mjs fix');
+    expect(sandboxRuns).toContain('--label-actor');
+    expect(sandboxRuns).toContain('--label-applied-at');
+
+    // Job 2 (approved_fix_publish_pr)：独立干净 VM，依赖 Job 1，零 npm/pnpm 脚本执行
+    expect(doc.jobs.approved_fix_publish_pr.needs).toEqual(['approved_fix_sandbox']);
+    expect(doc.jobs.approved_fix_publish_pr.permissions).toEqual({
+      contents: 'write',
+      'pull-requests': 'write',
+      issues: 'write',
+    });
+    const publishRuns = doc.jobs.approved_fix_publish_pr.steps
+      .map((s) => String(s.run || ''))
+      .join('\n---\n');
+    expect(publishRuns).not.toContain('pnpm install');
+    expect(publishRuns).toContain('validateExportedPatch');
+    expect(publishRuns).toContain('diff');
+    expect(publishRuns).toContain('--raw');
+    expect(publishRuns).toContain('credential.https://github.com.helper');
     // GitHub Actions 真实打标审计由 timeline 提取，CLI 内还会二次 verifyGate1Approval
     expect(raw).toContain('DEFECT_TRIAGE_ENABLE_REMOTE_PR');
   });

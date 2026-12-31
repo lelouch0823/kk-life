@@ -53,6 +53,25 @@ test.describe('审查修复回归（真实 API + D1）', () => {
     const summary = ((await pc.json()) as any).data.visualTriageSummary;
     expect(summary).toMatchObject({ untrackedUnboundImageLines: 0, capped: false });
 
+    // 轮询等待首次审计异步落库，避免竞态假阴性
+    await waitFor(() => {
+      const count = Number(
+        d1All<any>(
+          `SELECT COUNT(*) AS c FROM audit_logs
+           WHERE domain='preorder-triage' AND action='order.preorder_triage.sourcing'
+             AND metadata_json LIKE '%${firstNote}%'`
+        )[0]?.c ?? 0
+      );
+      return count >= 1 ? count : null;
+    }, 10000);
+    const outboxCountBefore = Number(
+      d1All<any>(
+        `SELECT COUNT(*) AS c FROM domain_outbox
+         WHERE aggregate_type='order' AND aggregate_id='${IDS.orderVisionSourcing}'`
+      )[0].c
+    );
+    expect(outboxCountBefore).toBeGreaterThanOrEqual(1);
+
     // 幂等重放（不同幂等键、同结果行已是 sourcing_confirmed）：短路 200 且不重复写审计/Outbox
     const repeat = await buyer.post(API.manageTriageSourcing(IDS.triageSourcing), {
       data: { note: secondNote },
@@ -60,12 +79,26 @@ test.describe('审查修复回归（真实 API + D1）', () => {
     });
     expect(repeat.status()).toBe(200);
     await new Promise((r) => setTimeout(r, 700));
+
+    const outboxCountAfter = Number(
+      d1All<any>(
+        `SELECT COUNT(*) AS c FROM domain_outbox
+         WHERE aggregate_type='order' AND aggregate_id='${IDS.orderVisionSourcing}'`
+      )[0].c
+    );
+    expect(outboxCountAfter).toBe(outboxCountBefore);
     const auditCount = d1All<any>(
       `SELECT COUNT(*) AS c FROM audit_logs
        WHERE domain='preorder-triage' AND action='order.preorder_triage.sourcing'
          AND metadata_json LIKE '%${runTag}%'`
     )[0].c;
     expect(Number(auditCount)).toBe(1);
+    const secondAuditCount = d1All<any>(
+      `SELECT COUNT(*) AS c FROM audit_logs
+       WHERE domain='preorder-triage' AND action='order.preorder_triage.sourcing'
+         AND metadata_json LIKE '%${secondNote}%'`
+    )[0].c;
+    expect(Number(secondAuditCount)).toBe(0);
   });
 
   test('confirmLink 拒绝 void/fulfilled 终态订单与已取消行，且不产生部分绑定', async () => {
@@ -74,7 +107,7 @@ test.describe('审查修复回归（真实 API + D1）', () => {
       data: { productId: IDS.prodCandA, variantId: IDS.varCandAS },
       headers: { 'Idempotency-Key': uniqueKey('reg-void') },
     });
-    expect([409, 400]).toContain(voidRes.status());
+    expect(voidRes.status()).toBe(409);
     expect(
       d1All<any>(
         `SELECT status FROM preorder_visual_triage_results WHERE id='${IDS.triageAltVariant}'`
@@ -84,13 +117,35 @@ test.describe('审查修复回归（真实 API + D1）', () => {
       d1All<any>(`SELECT variant_id FROM order_lines WHERE id='seed-line-vision-alt'`)[0].variant_id
     ).toBeNull();
 
+    const reservedBeforeFulfilled = Number(
+      d1All<any>(`SELECT reserved FROM inventory_balances WHERE variant_id='${IDS.varCandAS}'`)[0]
+        .reserved
+    );
     d1Exec(`UPDATE orders SET status='fulfilled' WHERE id='${IDS.orderBjScope}'`);
     const fulRes = await buyer.post(API.manageTriageConfirm(IDS.triageBjScope), {
       data: { productId: IDS.prodCandA, variantId: IDS.varCandAS },
       headers: { 'Idempotency-Key': uniqueKey('reg-ful') },
     });
-    expect([409, 400]).toContain(fulRes.status());
+    expect(fulRes.status()).toBe(409);
+    expect(
+      d1All<any>(
+        `SELECT status FROM preorder_visual_triage_results WHERE id='${IDS.triageBjScope}'`
+      )[0].status
+    ).toBe('ready');
+    expect(
+      d1All<any>(`SELECT variant_id FROM order_lines WHERE id='seed-line-bj-scope'`)[0].variant_id
+    ).toBeNull();
+    expect(
+      Number(
+        d1All<any>(`SELECT reserved FROM inventory_balances WHERE variant_id='${IDS.varCandAS}'`)[0]
+          .reserved
+      )
+    ).toBe(reservedBeforeFulfilled);
 
+    const reservedBeforeCancel = Number(
+      d1All<any>(`SELECT reserved FROM inventory_balances WHERE variant_id='${IDS.varCandAS}'`)[0]
+        .reserved
+    );
     d1Exec(`UPDATE orders SET status='confirmed' WHERE id='${IDS.orderVisionHigh}'`);
     d1Exec(
       `UPDATE order_lines SET display_status='cancelled', cancelled_qty=1 WHERE id='seed-line-vision-high'`
@@ -99,15 +154,24 @@ test.describe('审查修复回归（真实 API + D1）', () => {
       data: { productId: IDS.prodCandA, variantId: IDS.varCandAS },
       headers: { 'Idempotency-Key': uniqueKey('reg-cancel-line') },
     });
-    expect([409, 400]).toContain(cancelRes.status());
+    expect(cancelRes.status()).toBe(409);
     expect(
       d1All<any>(`SELECT variant_id FROM order_lines WHERE id='seed-line-vision-high'`)[0]
         .variant_id
     ).toBeNull();
+    expect(
+      Number(
+        d1All<any>(`SELECT reserved FROM inventory_balances WHERE variant_id='${IDS.varCandAS}'`)[0]
+          .reserved
+      )
+    ).toBe(reservedBeforeCancel);
   });
 
   test('prepareRerun 拒绝已绑定规格行与已删除孤儿行（不触发检索事件）', async () => {
     // 行已被其他编辑绑定变体，但预审行仍处于 ready
+    const boundBefore = d1All<any>(
+      `SELECT status, run_seq FROM preorder_visual_triage_results WHERE id='${IDS.triageRerun}'`
+    )[0];
     d1Exec(
       `UPDATE order_lines SET product_id='${IDS.prodCandC}', variant_id='${IDS.varCandCS}' WHERE id='seed-line-vision-rerun'`
     );
@@ -115,19 +179,43 @@ test.describe('审查修复回归（真实 API + D1）', () => {
       data: { note: '已绑定行重跑应拒绝' },
       headers: { 'Idempotency-Key': uniqueKey('reg-rerun-bound') },
     });
-    expect([409, 400]).toContain(boundRerun.status());
+    expect(boundRerun.status()).toBe(409);
     const [row] = d1All<any>(
-      `SELECT status FROM preorder_visual_triage_results WHERE id='${IDS.triageRerun}'`
+      `SELECT status, run_seq FROM preorder_visual_triage_results WHERE id='${IDS.triageRerun}'`
     );
     expect(row.status).toBe('ready');
+    expect(Number(row.run_seq)).toBe(Number(boundBefore.run_seq));
 
-    // 孤儿行（0132 已去掉 order_line_id FK，行被删但预审卡还在）：不得 200/500
+    // 孤儿行（0132 已去掉 order_line_id FK，行被删但预审卡还在）：严格 404 且不新增检索事件/run_seq
+    const orphanBefore = d1All<any>(
+      `SELECT status, run_seq FROM preorder_visual_triage_results WHERE id='${IDS.triagePending}'`
+    )[0];
+    const orphanOutboxBefore = Number(
+      d1All<any>(
+        `SELECT COUNT(*) AS c FROM domain_outbox
+         WHERE aggregate_id='${IDS.orderVisionPending}'
+           AND event_type='preorder_visual_triage_requested'`
+      )[0].c
+    );
     d1Exec(`DELETE FROM order_lines WHERE id='seed-line-vision-pending'`);
     const orphanRerun = await admin.post(API.manageTriageRerun(IDS.triagePending), {
       data: { note: '孤儿行重跑应拒绝' },
       headers: { 'Idempotency-Key': uniqueKey('reg-rerun-orphan') },
     });
-    expect([400, 404, 409]).toContain(orphanRerun.status());
+    expect(orphanRerun.status()).toBe(404);
+    const orphanAfter = d1All<any>(
+      `SELECT status, run_seq FROM preorder_visual_triage_results WHERE id='${IDS.triagePending}'`
+    )[0];
+    expect(Number(orphanAfter.run_seq)).toBe(Number(orphanBefore.run_seq));
+    expect(orphanAfter.status).toBe(orphanBefore.status);
+    const orphanOutboxAfter = Number(
+      d1All<any>(
+        `SELECT COUNT(*) AS c FROM domain_outbox
+         WHERE aggregate_id='${IDS.orderVisionPending}'
+           AND event_type='preorder_visual_triage_requested'`
+      )[0].c
+    );
+    expect(orphanOutboxAfter).toBe(orphanOutboxBefore);
   });
 
   test('归档订单不进视觉队列，且 Outbox 视觉消费者跳过归档订单不消耗 AI 检索', async () => {
@@ -168,10 +256,11 @@ test.describe('审查修复回归（真实 API + D1）', () => {
     );
 
     await drainOutbox();
-    await waitFor(() => {
+    const settledJob = await waitFor(() => {
       const [job] = d1All<any>(`SELECT status FROM outbox_consumer_jobs WHERE id='${jobId}'`);
       return job && ['published', 'failed'].includes(job.status) ? job : null;
     }, 10000);
+    expect(settledJob.status).toBe('published');
     const afterRow = d1All<any>(
       `SELECT updated_at, attempt_count, run_seq, status FROM preorder_visual_triage_results WHERE id='${IDS.triageCapped}'`
     )[0];

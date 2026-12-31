@@ -42,10 +42,12 @@ usage_inquiry  feature_request   suspected_bug
 ### 1.1 纵深安全加固要点
 
 - **根因卡评论防走私**：`encodeCardComment` 首行固定唯一标记，展示正文所有插值经 `sanitizeBotText` 全角化 `<`/`>` 并清理控制字符；`decodeCardFromCommentBody` fail-closed 要求全文仅 1 个标记、严格位于第一行且其余正文无任何 HTML 注释/marker 字样。咨询回复与需求标题写入 Bot 评论前同样经 `sanitizeBotText`。
-- **卡片路径二次校验与权限核验**：`github-context` / `fix` 对恢复根因卡的 `candidateFiles` 与 `recommendedFixScope` 复核非保护路径、非 `..`/绝对路径/`-` 参数段、无 realpath 逃逸且候选文件真实存在；GitHub 打标审批人经 `/collaborators/{user}/permission` 实时核验仓库 `write`/`maintain`/`admin` 权限与 `User` 类型，read/triage/非 2xx 一律拒绝。分页拉满仍满页时抛错防止截断误判。
-- **保护路径与 patch 终检**：保护规则大小写不敏感（含 `.npmrc`、`pnpmfile.cjs`、`tools/defect-triage/`、`functions/lib/authz/` 等），拒绝任何以 `-` 开头的路径段；测试文件参数用 `./` 前缀（实测 vitest 3 中 `--` 会使位置过滤失效）；导出 patch 使用 `core.quotePath=false` + `--no-renames`，不可解析 diff 头、删除文件、符号链接（120000）与子模块（160000）一律拒绝。
-- **同 UID 子进程隔离与无 token 阶段拆分**：`runCommand` 支持外部 `AbortSignal` 并清理整个进程组；Linux 沙箱自动探测 `sudo -n -u nobody` 并以 `sudo -n -u nobody -- /usr/bin/env <白名单KV> ...` 运行测试/门禁子进程（专用可写 `HOME`/`TMPDIR`、每次运行 `finally` 收回 worktree 属主），同时审计主仓 tracked 文件与 `.git/config` 零篡改。GitHub Actions `approved_fix` 拆成「带 token 的上下文与权限恢复 → 无 `GITHUB_TOKEN` 的纯本地 patch 沙箱 → 主仓 `git status/diff` 干净审计后才导入模块、复检并 `git apply`、用单次进程 env credential helper 推送与建 PR」三阶段；第三方 Action 固定 40 位真实 commit SHA。
-- **其余纵深项**：`safeTicketId` 超 80 字符追加原始 ID 的 sha256 前 16 位防碰撞；通用 HMAC webhook 可选校验 `x-defect-timestamp`（±5 分钟）；AI 端点拒绝 CGNAT/site-local/benchmark 等私网段，响应先读 `text()`（4MB 上限、受超时约束）再 JSON 解析；Issue 标题/正文/标签在进入模型 prompt 前限长。
+- **卡片路径二次校验与权限核验**：`triage` 在 Gate 0 产出根因卡时即用 `!isProtectedPath` 过滤 `candidateFiles`、`suggestedTestFiles` 与 `recommendedFixScope`；`github-context` / `fix` / `serve` 对恢复或加载的根因卡再次复核非保护路径、非 `..`/绝对路径/`-` 参数段、无 realpath 逃逸且候选文件真实存在；GitHub 打标审批人要求 `sender.type === 'User'` 并经 `/collaborators/{user}/permission` 实时核验仓库 `write`/`maintain`/`admin` 权限，read/triage/Bot/非 2xx 一律拒绝。分页拉满仍满页时抛错防止截断误判。
+- **保护路径与 patch 状态机终检**：保护规则大小写不敏感（含 `.npmrc`、`pnpmfile.cjs`、`CLAUDE.md`、`prettier.config.*`、`.gitignore`、`playwright.*.config.*`、`tools/defect-triage/`、`functions/lib/authz/`、`.augment/`、`.defect-triage/` 及无尾斜杠保护目录名本身如 `policy`/`scripts`/`.github`/`tools`/`migrations`），拒绝任何以 `-` 开头的路径段；测试文件参数用 `./` 前缀（实测 vitest 3 中 `--` 会使位置过滤失效）；`validateExportedPatch` 采用 header/hunk 状态机解析（不误杀 hunk 正文文本），header 区仅白名单放行 `100644`/`100755` 文件模式，拒绝 `0120000`/`120000`/`160000`、`deleted file mode`、`+++ /dev/null`、`rename`/`copy`、`GIT binary patch`、header 区 `Subproject commit`、传统无 `diff --git` 头 unified diff 及 `---`/`+++` 路径失配；UTF-8 多字节八进制转义路径通过 `Buffer.from(bytes)` 正确解码。
+- **双 Job VM 级隔离与零 AI 代码发布**：GitHub Actions 将审批修复拆为 2 个独立 Job：
+  1. `approved_fix_sandbox`（低权限 VM，仅 `contents: read` / `issues: read`）：核验 Gate 1 与审批人权限 → 记录 `base_sha` → 在无 `GITHUB_TOKEN` 的步骤执行本地 worktree 沙箱 TDD → 仅上传最小化 handoff 工件（`fix.patch` + `fix-handoff.json`）；
+  2. `approved_fix_publish_pr`（全新干净 VM，持有 `contents: write` / `pull-requests: write` / `issues: write`）：checkout 指定 `base_sha`、下载工件到 `/tmp/hitl-artifact`、**绝不执行任何 AI 生成代码或 npm/pnpm 脚本**，仅用原版仓内脚本二次校验 patch、应用后通过 `git -c core.quotePath=false diff --cached --raw -z` 严格断言仅有 `A`/`M` 且模式仅限 `100644`/`100755`、用限定作用域的 `credential.https://github.com.helper`（仅 `get` 动作吐出 token）推送并开待 Review PR。第三方 Action 全部固定真实 40 位 commit SHA。
+- **其余纵深项**：`safeTicketId` 对被清洗字符改变原值或超 80 字符的 ID 追加原始字符串 sha256 前 16 位防碰撞；自定义 Webhook 携带 `x-defect-timestamp`（±5 分钟）时强制将时间戳纳入 HMAC（`${timestamp}.${rawBody}`）防改头重放；AI 端点拒绝 CGNAT/site-local/benchmark 等私网段，响应采用 `res.body.getReader()` 流式读取实时限流 `4MB`（超限或超时立即 `reader.cancel()`）；主仓指纹校验同时覆盖 `HEAD`、`status`、`diff`、`.git/config` 与 `.git/info/exclude`；Issue 标题/正文/标签在进入模型 prompt 前限长。
 
 ## 2. 模块一览
 
@@ -137,7 +139,7 @@ node tools/defect-triage/cli.mjs serve --port 8789 --auto-fix-on-label true
 ### 安全模型与威胁边界（必读）
 
 - **`git worktree` 是文件组织隔离，不是 OS 级安全沙箱。** 沙箱子进程虽然默认使用严格白名单环境（剥离所有 `TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`CREDENTIAL`/`AUTH` 与 `NODE_OPTIONS`）、禁用 git hooks（环境级 `core.hooksPath` 与 commit/push 命令级 `-c` 双保险）、锚定 `baseSha` 做测试前/测试后双重审计与 patch 终检、退出后清理同进程组残留孙进程，但被 AI 生成且未审查的测试代码理论上仍能访问宿主机文件系统路径。因此**必须在可信人工完成 Gate 1 审批后才运行修复**；在生产公网仓库推荐外层再加容器隔离与受限网络（如独立无凭证 runner 容器、出站域名白名单）。
-- 远端推送认证只在双开关通过、即将执行 `git push` 的单条 git 命令中以 `-c http.extraheader` 瞬时传入（不进子进程环境变量、不写 remote URL、不打印到日志/报告），checkout 关闭 `persist-credentials`。
+- 远端推送认证只在双开关通过、即将执行 `git push` 的单条 git 命令中通过隔离环境（`GIT_CONFIG_NOSYSTEM=1`、`GIT_CONFIG_GLOBAL=/dev/null`、`GIT_TERMINAL_PROMPT=0`）与限定作用域 `credential.https://github.com.helper`（仅在 `test "$1" = get` 时从单次进程 env 读取，不回退 `process.env`、不进 argv、不写 remote URL、不打印到日志/报告）瞬时提供，checkout 关闭 `persist-credentials`。
 - 红灯硬边界：未修复代码上复现测试退出码为 `0` 属假红灯（计入重试、不给凭证）；退出码 `126`/`127` 或超时属测试运行环境异常，直接返回 `config_error`（`TEST_ENVIRONMENT_INVALID`），不再调用修复 LLM 白烧预算。支持传入 `AbortSignal` 提前取消（`outcome: 'cancelled'`）。
 
 ### 保护路径清单（AI 沙箱硬拦截）

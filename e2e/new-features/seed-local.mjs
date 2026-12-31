@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { hashPassword } from '../../functions/api/utils/id.js';
 import { USERS, STORES, IDS, FIELD_KEYS } from './fixtures.mjs';
 import {
@@ -599,6 +600,7 @@ const STORE_BALANCES = [
   [STORES.bj.id, IDS.varBasicM, 8],
   [STORES.sh.id, IDS.varBasicM, 15], // share_inventory_to_peers=0，不应计入
   [STORES.off.id, IDS.varBasicM, 9], // 停用门店，不应计入
+  [STORES.bj.id, IDS.varBasicArchived, 5], // 归档变体他店共享库存：验证预检不泄露归档变体跨店现货
   [STORES.bj.id, IDS.varCandAS, 9],
   [STORES.sz.id, IDS.varCandAM, 4],
 ];
@@ -1728,16 +1730,82 @@ push(
 
 push('PRAGMA foreign_keys = ON;');
 
-// ── 隔离目录迁移（按 persist 标记只首次执行）+ 种子 SQL（每次重置）──
+// ── 隔离目录迁移（按 migrations/*.sql 指纹 + 真实 .sqlite 存在校验）+ 种子 SQL（每次重置）──
+function readJsonFileSafe(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function hasMatchingFile(dir, predicate) {
+  if (!fs.existsSync(dir)) return false;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isFile() && predicate(entry.name, fullPath)) return true;
+    if (entry.isDirectory() && hasMatchingFile(fullPath, predicate)) return true;
+  }
+  return false;
+}
+
+function computeMigrationsFingerprint() {
+  const migrationsDir = path.join(ROOT, 'migrations');
+  const files = fs
+    .readdirSync(migrationsDir)
+    .filter((name) => name.endsWith('.sql'))
+    .sort();
+  const digest = crypto.createHash('sha256');
+  for (const file of files) {
+    const fileHash = crypto
+      .createHash('sha256')
+      .update(fs.readFileSync(path.join(migrationsDir, file)))
+      .digest('hex');
+    digest.update(`${file}:${fileHash}\n`);
+  }
+  return {
+    files,
+    sha256: digest.digest('hex'),
+  };
+}
+
 const v3Dir = path.join(PERSIST_DIR, 'v3');
 fs.mkdirSync(v3Dir, { recursive: true });
 const migrationsMarker = path.join(v3Dir, '.e2e-migrations-complete');
-if (!fs.existsSync(migrationsMarker) || !fs.existsSync(path.join(v3Dir, 'd1'))) {
+const migrationsFingerprint = computeMigrationsFingerprint();
+const migrationsStamp = readJsonFileSafe(migrationsMarker);
+const d1Dir = path.join(v3Dir, 'd1');
+const hasD1Sqlite = hasMatchingFile(
+  d1Dir,
+  (name) => name.endsWith('.sqlite') && name !== 'metadata.sqlite'
+);
+const migrationsUpToDate =
+  hasD1Sqlite &&
+  migrationsStamp &&
+  migrationsStamp.sha256 === migrationsFingerprint.sha256 &&
+  Array.isArray(migrationsStamp.files) &&
+  migrationsStamp.files.length === migrationsFingerprint.files.length &&
+  migrationsStamp.files.every((file, idx) => file === migrationsFingerprint.files[idx]);
+
+if (!migrationsUpToDate) {
   runWrangler(['d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', PERSIST_DIR], {
     stdio: ['ignore', 'inherit', 'inherit'],
     timeout: 180_000,
   });
-  fs.writeFileSync(migrationsMarker, String(Date.now()), 'utf8');
+  fs.writeFileSync(
+    migrationsMarker,
+    JSON.stringify(
+      {
+        files: migrationsFingerprint.files,
+        sha256: migrationsFingerprint.sha256,
+        appliedAt: Date.now(),
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
 }
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kk-e2e-'));
@@ -1746,21 +1814,44 @@ try {
   fs.writeFileSync(sqlPath, lines.join('\n') + '\n', 'utf8');
   console.log(`[seed] persist=${PERSIST_DIR}, sql rows: ${lines.length}`);
 
-  // 生成最小 PNG 并上传隔离 R2（固定测试对象按 persist 标记只首次上传）
+  // 生成最小 PNG 并上传隔离 R2（按 r2Keys + 图片字节 SHA-256 指纹 + v3/r2 真实文件校验）
+  const r2Keys = [
+    'seed/vision-1.png',
+    'seed/vision-2.png',
+    'seed/vision-3.png',
+    'seed/vision-4.png',
+  ];
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC',
+    'base64'
+  );
+  const sortedR2Keys = [...r2Keys].sort();
+  const imageSha256 = crypto.createHash('sha256').update(pngBytes).digest('hex');
+  const r2Sha256 = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ r2Keys: sortedR2Keys, imageSha256 }))
+    .digest('hex');
+
   const r2Marker = path.join(v3Dir, '.e2e-r2-uploaded');
-  if (!fs.existsSync(r2Marker) || !fs.existsSync(path.join(v3Dir, 'r2'))) {
-    const pngBytes = Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR42mP8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC',
-      'base64'
-    );
+  const r2Stamp = readJsonFileSafe(r2Marker);
+  const r2Dir = path.join(v3Dir, 'r2');
+  const hasR2Objects =
+    hasMatchingFile(
+      path.join(r2Dir, 'kk-life-storage-dev', 'blobs'),
+      (name) => !name.startsWith('.')
+    ) || hasMatchingFile(r2Dir, (name) => !name.startsWith('.') && !name.includes('.sqlite'));
+  const r2UpToDate =
+    hasR2Objects &&
+    r2Stamp &&
+    r2Stamp.sha256 === r2Sha256 &&
+    r2Stamp.imageSha256 === imageSha256 &&
+    Array.isArray(r2Stamp.r2Keys) &&
+    r2Stamp.r2Keys.length === sortedR2Keys.length &&
+    r2Stamp.r2Keys.every((key, idx) => key === sortedR2Keys[idx]);
+
+  if (!r2UpToDate) {
     const pngPath = path.join(tmpDir, 'seed-image.png');
     fs.writeFileSync(pngPath, pngBytes);
-    const r2Keys = [
-      'seed/vision-1.png',
-      'seed/vision-2.png',
-      'seed/vision-3.png',
-      'seed/vision-4.png',
-    ];
     for (const key of r2Keys) {
       runWrangler(
         [
@@ -1779,7 +1870,20 @@ try {
         { stdio: ['ignore', 'ignore', 'pipe'] }
       );
     }
-    fs.writeFileSync(r2Marker, String(Date.now()), 'utf8');
+    fs.writeFileSync(
+      r2Marker,
+      JSON.stringify(
+        {
+          r2Keys: sortedR2Keys,
+          imageSha256,
+          sha256: r2Sha256,
+          uploadedAt: Date.now(),
+        },
+        null,
+        2
+      ) + '\n',
+      'utf8'
+    );
     console.log(`[seed] uploaded ${r2Keys.length} R2 objects (${pngBytes.byteLength} bytes each)`);
   }
 

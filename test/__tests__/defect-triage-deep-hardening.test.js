@@ -35,14 +35,16 @@ import {
   resolveRunTestExecutor,
   validateExportedPatch,
   parseDiffHeaderPaths,
-  buildUnprivilegedChildCommand,
-  restoreSandboxOwnership,
-  createChildIsolation,
   buildDefaultPushBranch,
   runDefectSandboxFix,
 } from '../../tools/defect-triage/sandbox.mjs';
-import { verifyWebhookSignature, createDefectWebhookServer } from '../../tools/defect-triage/webhook.mjs';
+import {
+  verifyWebhookSignature,
+  computeTimestampedHmacSha256,
+  createDefectWebhookServer,
+} from '../../tools/defect-triage/webhook.mjs';
 import { assertSafeAiEndpoint, createHttpAiClient } from '../../tools/defect-triage/ai-client.mjs';
+import { triageTicket } from '../../tools/defect-triage/triage.mjs';
 
 const tempDirs = [];
 const servers = [];
@@ -484,8 +486,23 @@ describe('P0-3 / C8 / C9 保护路径、测试文件参数与导出 patch 终检
       '.trellis/spec.md',
       '.agent/rule.md',
       '.agents/skill.md',
+      '.augment/rules/Image.md',
+      '.defect-triage/state.json',
       '.claude/settings.json',
       '.codex/config.toml',
+      'CLAUDE.md',
+      '.gitignore',
+      'prettier.config.mjs',
+      'prettier.config.cjs',
+      'playwright.e2e-features.config.ts',
+      'vitest.unit.config.mjs',
+      'eslint.custom.config.js',
+      'vite.preview.config.ts',
+      'policy',
+      'scripts',
+      '.github',
+      'tools',
+      'migrations',
       '--config=evil.test.js',
       'test/--grep.test.js',
       'dir/-x/file.js',
@@ -541,7 +558,7 @@ describe('P0-3 / C8 / C9 保护路径、测试文件参数与导出 patch 终检
     expect(realRun.stdout + realRun.stderr).toContain('defect-triage-triage.test.js');
   }, 45_000);
 
-  it('validateExportedPatch 拒绝不可解析头、保护文件、符号链接与子模块模式，支持带引号头', () => {
+  it('validateExportedPatch 严格状态机：拒绝非常规 mode/无头 diff/rename/+++ /dev/null/路径失配，且不误杀 hunk 正文并正确解码 UTF-8 八进制路径', () => {
     expect(parseDiffHeaderPaths('diff --git a/src/a.js b/src/a.js')).toEqual({
       oldPath: 'src/a.js',
       newPath: 'src/a.js',
@@ -550,37 +567,124 @@ describe('P0-3 / C8 / C9 保护路径、测试文件参数与导出 patch 终检
       oldPath: 'src/a b.js',
       newPath: 'src/a b.js',
     });
+    // UTF-8 多字节八进制转义（"中文" = \344\270\255\346\226\207）
+    expect(
+      parseDiffHeaderPaths('diff --git "a/src/\\344\\270\\255\\346\\226\\207.js" "b/src/\\344\\270\\255\\346\\226\\207.js"')
+    ).toEqual({
+      oldPath: 'src/中文.js',
+      newPath: 'src/中文.js',
+    });
 
-    const quotedOk = 'diff --git "a/src/a b.js" "b/src/a b.js"\n--- a/src/a b.js\n+++ b/src/a b.js\n@@ -0,0 +1 @@\n+x\n';
+    const quotedOk =
+      'diff --git "a/src/a b.js" "b/src/a b.js"\n--- "a/src/a b.js"\n+++ "b/src/a b.js"\n@@ -0,0 +1 @@\n+x\n';
     expect(validateExportedPatch(quotedOk, new Set(['src/a b.js'])).ok).toBe(true);
     expect(validateExportedPatch(quotedOk, new Set(['other.js'])).ok).toBe(false);
+
+    // hunk 正文里的 Subproject commit / new file mode 120000 等测试文本绝不误杀
+    const hunkWithLiteral = [
+      'diff --git a/test/example.test.js b/test/example.test.js',
+      'new file mode 100644',
+      '--- /dev/null',
+      '+++ b/test/example.test.js',
+      '@@ -0,0 +1,3 @@',
+      '+const s1 = "Subproject commit abcdef";',
+      '+const s2 = "new file mode 120000";',
+      '+const s3 = "+++ /dev/null";',
+      '',
+    ].join('\n');
+    expect(validateExportedPatch(hunkWithLiteral, null)).toEqual({
+      ok: true,
+      files: ['test/example.test.js'],
+    });
 
     for (const badHeader of ['diff --git garbage-line', 'diff --git a/only-one', 'diff --git "a/x b/unterminated']) {
       const r = validateExportedPatch(badHeader + '\n+content\n', null);
       expect(r).toEqual({ ok: false, reasonCode: 'UNPARSEABLE_DIFF_HEADER' });
     }
 
-    const linkPatch = 'diff --git a/link b/link\nnew file mode 120000\n--- /dev/null\n+++ b/link\n';
-    expect(validateExportedPatch(linkPatch, null)).toEqual({
-      ok: false,
-      reasonCode: 'PATCH_LINK_OR_SUBMODULE_FORBIDDEN',
-    });
-    const subPatch = 'diff --git a/sub b/sub\nnew file mode 160000\n+Subproject commit abcdef\n';
-    expect(validateExportedPatch(subPatch, null)).toEqual({
-      ok: false,
-      reasonCode: 'PATCH_LINK_OR_SUBMODULE_FORBIDDEN',
-    });
+    // 所有非 100644 / 100755 模式一律拒绝 PATCH_FORBIDDEN_FILE_MODE（含 0120000 / 120000 / 120755 / 160000）
+    for (const mode of ['0120000', '120000', '120755', '160000', '0160000']) {
+      const modePatch = `diff --git a/link b/link\nnew file mode ${mode}\n--- /dev/null\n+++ b/link\n`;
+      expect(validateExportedPatch(modePatch, null), mode).toEqual({
+        ok: false,
+        reasonCode: 'PATCH_FORBIDDEN_FILE_MODE',
+      });
+    }
     const oldSymlink = 'diff --git a/src/a.js b/src/a.js\nold mode 100644\nnew mode 120000\n';
-    expect(validateExportedPatch(oldSymlink, null).reasonCode).toBe('PATCH_LINK_OR_SUBMODULE_FORBIDDEN');
+    expect(validateExportedPatch(oldSymlink, null).reasonCode).toBe('PATCH_FORBIDDEN_FILE_MODE');
+
+    // header 区 Subproject commit 拒绝
+    const subHeader = 'diff --git a/sub b/sub\nSubproject commit abcdef\n';
+    expect(validateExportedPatch(subHeader, null).reasonCode).toBe('PATCH_LINK_OR_SUBMODULE_FORBIDDEN');
+
+    // 传统无 diff --git 头的 unified diff 走私拒绝
+    const legacyUnified = '--- a/src/a.js\n+++ b/src/a.js\n@@ -1 +1 @@\n-old\n+new\n';
+    expect(validateExportedPatch(legacyUnified, null).reasonCode).toBe('PATCH_MISSING_DIFF_GIT_HEADER');
+
+    // hunk 后拼接无 diff --git 头的传统 unified diff 走私拒绝
+    const smuggledAfterHunk = `${hunkWithLiteral}--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-a\n+b\n`;
+    expect(validateExportedPatch(smuggledAfterHunk, null).reasonCode).toBe('PATCH_MISSING_DIFF_GIT_HEADER');
+
+    // rename / copy 拒绝
+    const renamePatch = 'diff --git a/src/a.js b/src/b.js\nrename from src/a.js\nrename to src/b.js\n';
+    expect(validateExportedPatch(renamePatch, null).reasonCode).toBe('PATCH_RENAME_OR_COPY_FORBIDDEN');
+
+    // +++ /dev/null 删文件绕过拒绝
+    const plusDevNull = 'diff --git a/src/a.js b/src/a.js\n--- a/src/a.js\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n';
+    expect(validateExportedPatch(plusDevNull, null).reasonCode).toBe('PATCH_DELETION_FORBIDDEN');
+
+    // --- / +++ 路径与 diff --git 不一致拒绝
+    const pathMismatch = 'diff --git a/src/a.js b/src/a.js\n--- a/src/a.js\n+++ b/src/other.js\n@@ -1 +1 @@\n-a\n+b\n';
+    expect(validateExportedPatch(pathMismatch, null).reasonCode).toBe('PATCH_HEADER_PATH_MISMATCH');
+
+    // GIT binary patch 拒绝
+    const binPatch = 'diff --git a/src/a.bin b/src/a.bin\nGIT binary patch\nliteral 0\n';
+    expect(validateExportedPatch(binPatch, null).reasonCode).toBe('PATCH_BINARY_FORBIDDEN');
 
     const prot = 'diff --git a/.npmrc b/.npmrc\n';
     expect(validateExportedPatch(prot, null).ok).toBe(false);
     const del = 'diff --git a/src/a.js b/src/a.js\ndeleted file mode 100644\n';
     expect(validateExportedPatch(del, null).reasonCode).toBe('PATCH_DELETION_FORBIDDEN');
   });
+
+  it('triageTicket 在 Gate 0 产出根因卡时即过滤保护路径，不允许保护路径进入根因卡', async () => {
+    const repoRoot = tmpDir('dt-triage-prot-');
+    fs.mkdirSync(path.join(repoRoot, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, 'policy'), { recursive: true });
+    fs.mkdirSync(path.join(repoRoot, 'test'), { recursive: true });
+    fs.writeFileSync(path.join(repoRoot, 'src/order.mjs'), 'export const ok = true;\n');
+    fs.writeFileSync(path.join(repoRoot, 'package.json'), '{"name":"t"}\n');
+    fs.writeFileSync(path.join(repoRoot, 'policy/authz.rego'), 'package authz\n');
+    fs.writeFileSync(path.join(repoRoot, 'playwright.e2e-features.config.ts'), 'export default {};\n');
+    fs.writeFileSync(path.join(repoRoot, 'test/order.test.mjs'), 'export {};\n');
+
+    const stateStore = new StateStore({ stateDir: tmpDir('dt-triage-prot-state-') });
+    const res = await triageTicket({
+      ticket: { ticketId: 'prot-filter-1', title: '订单报错 500', body: '崩溃异常', labels: ['bug'] },
+      repoRoot,
+      stateStore,
+      repoIndex: { routes: [], services: [], views: [], docs: [] },
+      aiClient: async () =>
+        JSON.stringify({
+          lane: 'suspected_bug',
+          summary: '订单异常',
+          candidateFiles: ['package.json', 'policy/authz.rego', 'playwright.e2e-features.config.ts', 'src/order.mjs'],
+          rootCauseCard: {
+            candidateFiles: ['package.json', 'src/order.mjs'],
+            suggestedTestFiles: ['test/helpers/evil.test.mjs', 'test/order.test.mjs'],
+            recommendedFixScope: ['package.json', 'policy/authz.rego', 'src/order.mjs'],
+            reproductionHypothesis: '复现订单错误',
+          },
+        }),
+    });
+    expect(res.lane).toBe('suspected_bug');
+    expect(res.rootCauseCard.candidateFiles).toEqual(['src/order.mjs']);
+    expect(res.rootCauseCard.suggestedTestFiles).toEqual(['test/order.test.mjs']);
+    expect(res.rootCauseCard.recommendedFixScope).toEqual(['src/order.mjs']);
+  });
 });
 
-describe('C7 沙箱子进程信号取消、同 UID 隔离包装、属主恢复与 push token 保护', () => {
+describe('C7 沙箱子进程信号取消、patch 应用与 push token 作用域保护', () => {
   it('runCommand 收到外部 AbortSignal 后杀整个子进程组并快速返回', async () => {
     const controller = new AbortController();
     const childCode =
@@ -595,88 +699,7 @@ describe('C7 沙箱子进程信号取消、同 UID 隔离包装、属主恢复�
     expect(res.code).not.toBe(0);
   }, 15_000);
 
-  it('unprivileged 包装不含 TOKEN/KEY 环境变量且包含 PATH/HOME，run 后 finally 恢复属主', async () => {
-    const wrapped = buildUnprivilegedChildCommand({
-      command: process.execPath,
-      args: ['-e', '1+1'],
-      childEnv: {
-        PATH: '/usr/bin',
-        GITHUB_TOKEN: 'secret-token',
-        DEFECT_TRIAGE_AI_API_KEY: 'secret-key',
-        CUSTOM_PASSWORD: 'pw',
-      },
-      childUser: 'nobody',
-      homeDir: '/tmp/dt-home-x',
-      tmpDir: '/tmp/dt-tmp-x',
-    });
-    expect(wrapped.command).toBe('sudo');
-    expect(wrapped.args.slice(0, 6)).toEqual([
-      '-n',
-      '-u',
-      'nobody',
-      '--',
-      '/usr/bin/env',
-      expect.any(String),
-    ]);
-    const envIdx = wrapped.args.indexOf('/usr/bin/env');
-    const assignments = [];
-    for (let i = envIdx + 1; i < wrapped.args.length; i += 1) {
-      if (wrapped.args[i] === process.execPath) {
-        expect(wrapped.args.slice(i)).toEqual([process.execPath, '-e', '1+1']);
-        break;
-      }
-      assignments.push(wrapped.args[i]);
-    }
-    for (const a of assignments) {
-      expect(a).not.toMatch(/TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|AUTH/i);
-      expect(a).not.toContain('secret-token');
-    }
-    expect(assignments.some((a) => a.startsWith('PATH=') && a.includes(path.dirname(process.execPath)))).toBe(true);
-    expect(assignments).toContain('HOME=/tmp/dt-home-x');
-    expect(assignments).toContain('TMPDIR=/tmp/dt-tmp-x');
-
-    const worktree = tmpDir('dt-wt-owner-');
-    const calls = [];
-    const mockRunner = vi.fn(async (cmd, args) => {
-      calls.push({ cmd, args });
-      if (cmd === 'sudo' && args.includes('chown')) return { code: 0, stdout: '', stderr: '' };
-      return { code: 0, stdout: 'ok', stderr: '' };
-    });
-    const iso = await createChildIsolation({
-      options: { enableUnprivilegedChild: true, childUser: 'nobody' },
-      runner: mockRunner,
-      platform: 'linux',
-    });
-    expect(iso.mode).toBe('unprivileged-user');
-    const runResult = await iso.run(process.execPath, ['--version'], {
-      cwd: worktree,
-      timeoutMs: 5000,
-      env: { PATH: '/usr/bin', GITHUB_TOKEN: 'never-forward' },
-    });
-    expect(runResult.code).toBe(0);
-    const runIdx = calls.findIndex((c) => c.args.includes('-u') && c.args.includes(process.execPath));
-    const chownIdx = calls.findIndex((c) => c.cmd === 'sudo' && c.args[1] === 'chown');
-    expect(runIdx).toBeGreaterThanOrEqual(0);
-    expect(chownIdx).toBeGreaterThan(runIdx);
-    iso.dispose();
-
-    const macIso = await createChildIsolation({ options: {}, runner: mockRunner, platform: 'darwin' });
-    expect(macIso.mode).toBe('env-only');
-
-    // chown 失败回退 chmod
-    const fallbackCalls = [];
-    const restoreRes = await restoreSandboxOwnership({
-      worktreePath: worktree,
-      runner: async (cmd, args) => {
-        fallbackCalls.push(args);
-        return { code: args.includes('chown') ? 1 : 0 };
-      },
-    });
-    expect(restoreRes.method).toBe('chmod-fallback');
-    expect(fallbackCalls[1][1]).toBe('chmod');
-  });
-
-  it('模拟 workflow 第 3 步：真实沙箱导出 patch 后经 validateExportedPatch 与 git apply --check/apply 应用成功', async () => {
+  it('模拟 workflow Job 2：真实沙箱导出 patch 后携带 rootCauseHash，经 validateExportedPatch 与 git diff --cached --raw -z 校验成功', async () => {
     const root = tmpDir('dt-patch-apply-');
     const repoDir = path.join(root, 'repo');
     fs.mkdirSync(path.join(repoDir, 'src'), { recursive: true });
@@ -738,6 +761,7 @@ describe('C7 沙箱子进程信号取消、同 UID 隔离包装、属主恢复�
       },
     });
     expect(res.outcome).toBe('ready_for_manual_pr');
+    expect(res.rootCauseHash).toBe(card.rootCauseHash);
     expect(res.childIsolation).toBe('env-only');
     const patchText = fs.readFileSync(res.patchFile, 'utf8');
     expect(validateExportedPatch(patchText, new Set(['src/calc.mjs', 'test/repro.test.mjs'])).ok).toBe(true);
@@ -745,13 +769,22 @@ describe('C7 沙箱子进程信号取消、同 UID 隔离包装、属主恢复�
     git(['checkout', '-b', res.branch]);
     git(['apply', '--check', patchText ? res.patchFile : '']);
     git(['apply', '--index', res.patchFile]);
-    const staged = git(['diff', '--cached', '--name-only']).split('\n').filter(Boolean).sort();
-    expect(staged).toEqual(['src/calc.mjs', 'test/repro.test.mjs']);
+    const rawZ = git(['-c', 'core.quotePath=false', 'diff', '--cached', '--raw', '-z']);
+    const tokens = rawZ.split('\0').filter(Boolean);
+    const staged = [];
+    for (let i = 0; i < tokens.length; i += 2) {
+      const m = tokens[i].match(/^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z][0-9]*)$/);
+      expect(m).toBeTruthy();
+      expect(['A', 'M']).toContain(m[3]);
+      expect(['100644', '100755']).toContain(m[2]);
+      staged.push(tokens[i + 1]);
+    }
+    expect(staged.sort()).toEqual(['src/calc.mjs', 'test/repro.test.mjs']);
     expect(staged.every((p) => !isProtectedPath(p))).toBe(true);
     expect(fs.readFileSync(path.join(repoDir, 'src/calc.mjs'), 'utf8')).toContain('a + b');
   }, 30_000);
 
-  it('git push 凭据通过单次 git env 的 credential helper 提供，argv 绝不出现 token 明文', async () => {
+  it('git push 凭据通过作用域限定 credential.https://github.com.helper + get 动作提供，且不回退 process.env', async () => {
     const secretToken = 'ghp_super_secret_push_token_1234567890';
     let pushCall = null;
     const fakeRunner = async (cmd, args, opts) => {
@@ -776,8 +809,30 @@ describe('C7 沙箱子进程信号取消、同 UID 隔离包装、属主恢复�
     expect(pushCall).not.toBeNull();
     expect(JSON.stringify(pushCall.args)).not.toContain(secretToken);
     expect(pushCall.args.join(' ')).not.toContain('extraheader');
+    expect(pushCall.args.join(' ')).toContain('credential.https://github.com.helper=');
+    expect(pushCall.args.join(' ')).toContain('test "$1" = get');
+    expect(pushCall.opts.env.GIT_CONFIG_NOSYSTEM).toBe('1');
+    expect(pushCall.opts.env.GIT_TERMINAL_PROMPT).toBe('0');
     expect(pushCall.opts.env.DEFECT_TRIAGE_PUSH_TOKEN).toBe(secretToken);
     expect(pushCall.opts.allowEnvKeys).toContain('DEFECT_TRIAGE_PUSH_TOKEN');
+
+    // 当 env 未显式提供 GITHUB_TOKEN 时，绝不隐式回退读取 process.env.GITHUB_TOKEN
+    const prevGh = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = 'ambient-process-env-token-must-not-be-used';
+    try {
+      pushCall = null;
+      const pushNoEnvToken = buildDefaultPushBranch({
+        runner: fakeRunner,
+        env: { PATH: '/usr/bin' },
+        commandTimeoutMs: 5000,
+      });
+      await pushNoEnvToken({ branch: 'fix/ai-defect-notok', remote: 'origin', repoRoot: '/tmp' });
+      expect(pushCall.opts.env.DEFECT_TRIAGE_PUSH_TOKEN).toBeUndefined();
+      expect(pushCall.opts.allowEnvKeys).toEqual([]);
+    } finally {
+      if (prevGh === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevGh;
+    }
 
     // 真实 runCommand 验证 allowEnvKeys 生效、普通敏感键仍剥离
     const r = await runCommand(
@@ -853,45 +908,87 @@ describe('C7 沙箱子进程信号取消、同 UID 隔离包装、属主恢复�
 });
 
 describe('P2/P3 safeTicketId、Webhook 时间戳、AI SSRF 与响应限长、Workflow 静态契约', () => {
-  it('safeTicketId 对超长 ID 使用哈希后缀防碰撞，短 ID 保持兼容', () => {
+  it('safeTicketId 对超长 ID 与特殊字符清洗均追加哈希后缀防碰撞，纯安全短 ID 保持原样', () => {
     const common = 'a'.repeat(90);
     const id1 = safeTicketId(common + '-one');
     const id2 = safeTicketId(common + '-two');
     expect(id1).not.toBe(id2);
     expect(id1.length).toBeLessThanOrEqual(80);
+    // 特殊字符清洗后可能同名的不同原始 ID 互不碰撞
+    const c1 = safeTicketId('a/b');
+    const c2 = safeTicketId('a:b');
+    const c3 = safeTicketId('a-b');
+    expect(new Set([c1, c2, c3]).size).toBe(3);
+    expect(c3).toBe('a-b');
+    expect(safeTicketId('e2e-bug-1')).toBe('e2e-bug-1');
     expect(safeTicketId('normal-ticket_123')).toBe('normal-ticket_123');
     expect(safeTicketId('a'.repeat(80))).toBe('a'.repeat(80));
   });
 
-  it('通用 HMAC 请求携带过期/畸形 x-defect-timestamp 返回 401，新鲜或不带时间戳放行', async () => {
+  it('携带 x-defect-timestamp 时强制将 timestamp 纳入 HMAC，篡改时间戳或仅签 body 均 401', async () => {
     const secret = 'dt-ts-secret';
     const now = Date.now();
     const body = JSON.stringify({ ticketId: 'ts-ticket-1', title: '咨询' });
-    const sig = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
-    expect(verifyWebhookSignature({ rawBody: body, secret, headers: { 'x-defect-signature': sig, 'x-defect-timestamp': String(now - 10 * 60 * 1000) } })).toBe(false);
+    const bodyOnlySig = 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+    const tsSig = (ts) => 'sha256=' + computeTimestampedHmacSha256(ts, body, secret);
+
+    // 携带 x-defect-timestamp 但仅签 body → 拒绝（防改头重放）
+    expect(
+      verifyWebhookSignature({
+        rawBody: body,
+        secret,
+        nowMs: now,
+        headers: { 'x-defect-signature': bodyOnlySig, 'x-defect-timestamp': String(now) },
+      })
+    ).toBe(false);
+    // 签名用旧时间戳，头改新时间戳 → 拒绝
+    expect(
+      verifyWebhookSignature({
+        rawBody: body,
+        secret,
+        nowMs: now,
+        headers: {
+          'x-defect-signature': tsSig(String(now - 10_000)),
+          'x-defect-timestamp': String(now),
+        },
+      })
+    ).toBe(false);
+    // 过期时间戳 → 拒绝
+    expect(
+      verifyWebhookSignature({
+        rawBody: body,
+        secret,
+        nowMs: now,
+        headers: {
+          'x-defect-signature': tsSig(String(now - 10 * 60 * 1000)),
+          'x-defect-timestamp': String(now - 10 * 60 * 1000),
+        },
+      })
+    ).toBe(false);
 
     const server = createDefectWebhookServer({ secret, logger: { error() {} }, stateDir: tmpDir('dt-wh-ts-') });
     servers.push(server);
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${server.address().port}/webhook/defect`;
-    const post = (ts) =>
+    const post = (ts, sig) =>
       fetch(url, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           'x-defect-signature': sig,
-          ...(ts ? { 'x-defect-timestamp': ts } : {}),
+          ...(ts !== null ? { 'x-defect-timestamp': ts } : {}),
         },
         body,
       });
-    expect((await post(String(now - 10 * 60 * 1000))).status).toBe(401);
-    expect((await post('not-a-number')).status).toBe(401);
-    expect((await post(String(now))).status).toBe(202);
-    // 同 body 第二次无时间戳触发幂等 duplicate 200，证明不带时间戳仍兼容
-    expect((await post('')).status).toBe(200);
+    expect((await post(String(now - 10 * 60 * 1000), tsSig(String(now - 10 * 60 * 1000)))).status).toBe(401);
+    expect((await post('not-a-number', bodyOnlySig)).status).toBe(401);
+    expect((await post(String(now), bodyOnlySig)).status).toBe(401);
+    expect((await post(String(now), tsSig(String(now)))).status).toBe(202);
+    // 不带时间戳的旧自定义签名仍兼容（触发同 body 幂等 duplicate 200）
+    expect((await post(null, bodyOnlySig)).status).toBe(200);
   });
 
-  it('AI SSRF 拦截 site-local/CIDR 补充段与整数 IP，响应先 text 限长再 parse 且超时受限', async () => {
+  it('AI SSRF 拦截 site-local/CIDR 补充段与整数 IP，流式读取超 4MB 立即 cancel 且超时受限', async () => {
     for (const u of [
       'https://[fec0::1]/v1',
       'https://[feff::1]/v1',
@@ -908,38 +1005,62 @@ describe('P2/P3 safeTicketId、Webhook 时间戳、AI SSRF 与响应限长、Wor
       apiKey: 'k',
       apiUrl: 'https://api.example.com/v1',
       model: 'm',
-      fetchImpl: async () => ({
-        status: 200,
-        text: async () => JSON.stringify({ choices: [{ message: { content: '文本解析OK' } }] }),
-      }),
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content: '流式解析OK' } }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
     });
-    expect(await okClient([{ role: 'user', content: 'hi' }])).toBe('文本解析OK');
+    expect(await okClient([{ role: 'user', content: 'hi' }])).toBe('流式解析OK');
 
-    const hugeClient = createHttpAiClient({
+    // 流式超 4MB 边读边控：超限立即 cancel() 不读完整个流
+    let pulledChunks = 0;
+    let cancelled = false;
+    const hugeStreamClient = createHttpAiClient({
       apiKey: 'k',
       apiUrl: 'https://api.example.com/v1',
       model: 'm',
       fetchImpl: async () => ({
         status: 200,
-        text: async () => ' '.repeat(4 * 1024 * 1024 + 10),
+        body: new ReadableStream({
+          pull(controller) {
+            pulledChunks += 1;
+            controller.enqueue(new Uint8Array(1024 * 1024)); // 每次 1MB
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
       }),
     });
-    await expect(hugeClient([])).rejects.toThrow('AI_RESPONSE_TOO_LARGE');
+    await expect(hugeStreamClient([])).rejects.toThrow('AI_RESPONSE_TOO_LARGE');
+    expect(cancelled).toBe(true);
+    expect(pulledChunks).toBeLessThanOrEqual(6);
 
-    const slowClient = createHttpAiClient({
+    // 流式超时同样取消 reader
+    let timeoutCancelled = false;
+    const slowStreamClient = createHttpAiClient({
       apiKey: 'k',
       apiUrl: 'https://api.example.com/v1',
       model: 'm',
       timeoutMs: 60,
       fetchImpl: async () => ({
         status: 200,
-        text: () => new Promise(() => {}),
+        body: new ReadableStream({
+          pull() {
+            return new Promise(() => {});
+          },
+          cancel() {
+            timeoutCancelled = true;
+          },
+        }),
       }),
     });
-    await expect(slowClient([])).rejects.toThrow('AI_REQUEST_TIMEOUT');
+    await expect(slowStreamClient([])).rejects.toThrow('AI_REQUEST_TIMEOUT');
+    expect(timeoutCancelled).toBe(true);
   });
 
-  it('workflow 第三方 Action 固定真实 40 位 commit SHA，沙箱步骤无 GitHub token 且不开启远端推送', async () => {
+  it('workflow 双 Job VM 隔离、全部第三方 Action 固定 40 位 SHA、Job 2 零 AI/pnpm 执行且严格 --raw -z 验暂存', async () => {
     const yaml = await loadYaml();
     const raw = fs.readFileSync('.github/workflows/defect-triage-hitl.yml', 'utf8');
     const doc = yaml.load(raw);
@@ -948,16 +1069,49 @@ describe('P2/P3 safeTicketId、Webhook 时间戳、AI SSRF 与响应限长、Wor
         if (step.uses) expect(step.uses).toMatch(/@[0-9a-f]{40}(\s|$)/);
       }
     }
-    const steps = doc.jobs.approved_fix.steps;
-    const sandboxStep = steps.find((s) => String(s.name || '').includes('no GitHub token'));
+
+    // Job 1: approved_fix_sandbox（仅只读权限，无 write 权限）
+    const job1 = doc.jobs.approved_fix_sandbox;
+    expect(job1).toBeTruthy();
+    expect(job1.permissions).toEqual({ contents: 'read', issues: 'read' });
+    expect(job1.outputs.outcome).toBeTruthy();
+    expect(job1.outputs.base_sha).toBeTruthy();
+    expect(job1.outputs.artifact_name).toBeTruthy();
+
+    const sandboxStep = job1.steps.find((s) => String(s.name || '').includes('no GitHub token'));
     expect(sandboxStep).toBeTruthy();
     expect(sandboxStep.env.GITHUB_TOKEN).toBe('');
     expect(sandboxStep.env.GH_TOKEN).toBe('');
     expect(String(sandboxStep.env.DEFECT_TRIAGE_ENABLE_REMOTE_PR)).toBe('0');
     expect(sandboxStep.run).not.toContain('--allow-remote-pr');
-    const guardStep = steps.find((s) => String(s.name || '').startsWith('Verify main repo clean'));
-    expect(guardStep.run).toContain('git apply --check');
-    expect(guardStep.run).toContain('validateExportedPatch');
-    expect(guardStep.run).toContain('credential.helper');
+
+    // Job 2: approved_fix_publish_pr（独立干净 VM，写权限仅在此 Job，绝不运行 pnpm/AI 代码）
+    const job2 = doc.jobs.approved_fix_publish_pr;
+    expect(job2).toBeTruthy();
+    expect(job2.needs).toEqual(['approved_fix_sandbox']);
+    expect(job2.permissions).toEqual({
+      contents: 'write',
+      'pull-requests': 'write',
+      issues: 'write',
+    });
+    const checkoutStep = job2.steps.find((s) => String(s.uses || '').startsWith('actions/checkout@'));
+    expect(checkoutStep.with.ref).toContain('needs.approved_fix_sandbox.outputs.base_sha');
+    expect(checkoutStep.with['persist-credentials']).toBe(false);
+
+    const downloadStep = job2.steps.find((s) =>
+      String(s.uses || '').startsWith('actions/download-artifact@')
+    );
+    expect(downloadStep).toBeTruthy();
+    expect(downloadStep.uses).toMatch(/^actions\/download-artifact@[0-9a-f]{40}/);
+    expect(downloadStep.with.path).toBe('/tmp/hitl-artifact');
+
+    const publishStep = job2.steps.find((s) => String(s.name || '').includes('Gate 2'));
+    expect(publishStep.run).toContain('git apply --check');
+    expect(publishStep.run).toContain('validateExportedPatch');
+    expect(publishStep.run).toContain("'--raw', '-z'");
+    expect(publishStep.run).toContain('credential.https://github.com.helper');
+    expect(publishStep.run).toContain('test "$1" = get');
+    expect(publishStep.run).toContain('GIT_CONFIG_NOSYSTEM');
+    expect(publishStep.run).not.toContain('pnpm');
   });
 });

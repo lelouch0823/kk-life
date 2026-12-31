@@ -175,12 +175,57 @@ export function createHttpAiClient({
         throw new Error(`AI_HTTP_${res?.status ?? 'UNKNOWN'}`);
       }
 
-      // 先读取文本并限制响应体积（4MB），再 JSON.parse；读取过程同样受超时 Promise 约束
-      const maxResponseChars = 4 * 1024 * 1024;
+      // 流式读取响应并实时限制字节上限（4MB），超限或超时立即 cancel 响应流防内存打爆
+      const maxResponseBytes = 4 * 1024 * 1024;
       let data;
-      if (typeof res.text === 'function') {
+      if (res?.body && typeof res.body.getReader === 'function') {
+        const reader = res.body.getReader();
+        const chunks = [];
+        let totalBytes = 0;
+        try {
+          while (true) {
+            const { done, value } = await Promise.race([reader.read(), timeoutPromise]);
+            if (done) break;
+            if (value !== undefined && value !== null) {
+              const buf = Buffer.isBuffer(value)
+                ? value
+                : value instanceof Uint8Array
+                  ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+                  : Buffer.from(String(value), 'utf8');
+              totalBytes += buf.byteLength;
+              if (totalBytes > maxResponseBytes) {
+                try {
+                  await reader.cancel('AI_RESPONSE_TOO_LARGE');
+                } catch {
+                  // ignore cancel error
+                }
+                throw new Error('AI_RESPONSE_TOO_LARGE');
+              }
+              chunks.push(buf);
+            }
+          }
+          const bodyText = Buffer.concat(chunks, totalBytes).toString('utf8');
+          data = JSON.parse(bodyText);
+        } catch (err) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel error
+          }
+          throw err;
+        } finally {
+          try {
+            reader.releaseLock?.();
+          } catch {
+            // ignore releaseLock error
+          }
+        }
+      } else if (typeof res.text === 'function') {
         const bodyText = await Promise.race([res.text(), timeoutPromise]);
-        if (typeof bodyText !== 'string' || bodyText.length > maxResponseChars) {
+        if (
+          typeof bodyText !== 'string' ||
+          Buffer.byteLength(bodyText, 'utf8') > maxResponseBytes
+        ) {
           throw new Error('AI_RESPONSE_TOO_LARGE');
         }
         data = JSON.parse(bodyText);

@@ -128,7 +128,7 @@ describe('usePreorderPrecheck', () => {
     expect(requestSales).toHaveBeenCalledTimes(1);
     const signal = requestSales.mock.calls[0][1].signal;
 
-    await runPrecheck(null);
+    await expect(runPrecheck(null)).resolves.toBeNull();
     expect(signal.aborted).toBe(true);
     expect(result.value).toBeNull();
     expect(loading.value).toBe(false);
@@ -218,11 +218,20 @@ describe('usePreorderPrecheck', () => {
     };
     const sigB = signatureOfPrecheckPayload(payloadB);
 
-    // 数量或交期变化签名同样变化
+    // 数量、行交期或顶层交期变化签名同样变化
     const payloadA2Qty = {
       lines: [{ key: 'single', productId: 'p-a', variantId: 'v-a', quantity: 3, deadline: '' }],
     };
     expect(sigA).not.toBe(signatureOfPrecheckPayload(payloadA2Qty));
+
+    const payloadATopDeadline = {
+      deadline: '2026-12-25',
+      lines: [{ key: 'single', productId: 'p-a', variantId: 'v-a', quantity: 1, deadline: '' }],
+    };
+    expect(sigA).not.toBe(signatureOfPrecheckPayload(payloadATopDeadline));
+    expect(signatureOfPrecheckPayload(payloadATopDeadline)).not.toBe(
+      signatureOfPrecheckPayload({ ...payloadATopDeadline, deadline: '2026-12-30' })
+    );
 
     expect(computePrecheckDisplayResult(result, sigA, sigB, () => '商品B')).toBeNull();
     expect(computePrecheckDisplayResult(result, '', sigA, () => '商品A')).toBeNull();

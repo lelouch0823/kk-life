@@ -288,4 +288,24 @@ describe('PreorderRulePrecheckSummary', () => {
       '期望交期格式无效'
     );
   });
+
+  it('renders neutral loading badge instead of green ok badge when loading with no result', () => {
+    const loadingWrap = mount(PreorderRulePrecheckSummary, {
+      props: { loading: true, result: null },
+    });
+    expect(loadingWrap.find('[data-testid="preorder-rule-precheck"]').exists()).toBe(true);
+    const badge = loadingWrap.get('[data-testid="precheck-severity-badge"]');
+    expect(badge.text()).toContain('加载中');
+    expect(badge.text()).not.toContain('规则检查通过');
+    expect(badge.classes()).toContain('bg-(--bg-muted)');
+    expect(badge.classes()).not.toContain('bg-(--color-success-bg)');
+
+    // 已有结果且处于重新加载时，保持原结果严重度徽章，不误退回中性态
+    const refreshingWrap = mount(PreorderRulePrecheckSummary, {
+      props: { loading: true, result: makeResult([makeLine()], { maxSeverity: 'warning' }) },
+    });
+    expect(refreshingWrap.get('[data-testid="precheck-severity-badge"]').text()).toContain(
+      '存在提醒项'
+    );
+  });
 });

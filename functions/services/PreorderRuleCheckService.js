@@ -332,15 +332,17 @@ export class PreorderRuleCheckService {
           excludedStoreIds.length > 0
             ? 'AND sib.store_id NOT IN (SELECT value FROM json_each(?))'
             : '';
-        // 按变体分区取 Top-N 共享现货门店，避免全局 LIMIT 2000 被高库存变体挤占导致低库存变体截断
-        // 每分块最多 60 变体 × 10 门店 = 600 行，天然低于预算上限
+        // 按变体分区取 Top-N 共享现货门店，避免全局 LIMIT 2000 被高库存变体挤占导致低库存变体截断；
+        // 同步通过窗口聚合计算全网真实有货门店数与总可调拨件数（零额外扫表，避免 >10 家门店被截断误报）
         const stmt = this.db.prepare(
           `WITH ranked AS (
              SELECT sib.variant_id, sib.store_id, sib.on_hand,
                     st.name AS store_name, st.code AS store_code,
+                    COUNT(*) OVER (PARTITION BY sib.variant_id) AS total_peer_store_count,
+                    SUM(sib.on_hand) OVER (PARTITION BY sib.variant_id) AS total_peer_on_hand,
                     ROW_NUMBER() OVER (
                       PARTITION BY sib.variant_id
-                      ORDER BY sib.on_hand DESC, st.sort_order ASC, st.name ASC
+                      ORDER BY sib.on_hand DESC, st.sort_order ASC, st.name ASC, st.code ASC
                     ) AS rn
              FROM store_inventory_balances sib
              JOIN stores st ON st.id = sib.store_id
@@ -351,10 +353,11 @@ export class PreorderRuleCheckService {
                AND sib.variant_id IN (SELECT value FROM json_each(?))
                ${excludeClause}
            )
-           SELECT variant_id, store_id, on_hand, store_name, store_code
+           SELECT variant_id, store_id, on_hand, store_name, store_code,
+                  total_peer_store_count, total_peer_on_hand
            FROM ranked
            WHERE rn <= ${MAX_PEER_STORES_PER_LINE}
-           ORDER BY variant_id ASC, on_hand DESC, store_name ASC, store_code ASC`
+           ORDER BY variant_id ASC, rn ASC`
         );
         const bound =
           excludedStoreIds.length > 0
@@ -376,14 +379,12 @@ export class PreorderRuleCheckService {
       if (!buckets.has(row.variant_id)) {
         buckets.set(row.variant_id, {
           stores: [],
-          peerStoreCount: 0,
-          totalAvailableQty: 0,
+          peerStoreCount: Math.max(0, Math.trunc(Number(row.total_peer_store_count) || 0)),
+          totalAvailableQty: Math.max(0, Math.trunc(Number(row.total_peer_on_hand) || 0)),
         });
       }
       const bucket = buckets.get(row.variant_id);
       const onHand = Math.max(0, Math.trunc(Number(row.on_hand) || 0));
-      bucket.peerStoreCount += 1;
-      bucket.totalAvailableQty += onHand;
       if (bucket.stores.length < MAX_PEER_STORES_PER_LINE) {
         bucket.stores.push({
           storeId: row.store_id,

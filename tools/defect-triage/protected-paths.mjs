@@ -17,7 +17,7 @@ export const PROTECTED_PATH_PATTERNS = Object.freeze([
   '.env / .env.*（环境密钥配置）',
   'functions/lib/authz/generated/**（OPA 编译产物）',
   'test/setup/** 与 test/helpers/**（共享测试基础设施）',
-  'vitest.config.* / eslint.config.* / vite.config.* / playwright.config.* / tsconfig*.json（测试、构建与检查门禁配置）',
+  'vitest.config.* / eslint.config.* / vite.config.* / playwright.config.* / prettier.config.* / tsconfig*.json（测试、构建与检查门禁配置）',
 ]);
 
 export const PROTECTED_BASENAMES = new Set([
@@ -53,7 +53,9 @@ const EXTRA_PROTECTED_BASENAMES = Object.freeze([
   'pnpmfile.cjs',
   '.gitmodules',
   '.gitattributes',
+  '.gitignore',
   'agents.md',
+  'claude.md',
   '.dev.vars',
 ]);
 
@@ -63,8 +65,10 @@ const EXTRA_PROTECTED_DIR_PREFIXES = Object.freeze([
   '.trellis/',
   '.agent/',
   '.agents/',
+  '.augment/',
   '.claude/',
   '.codex/',
+  '.defect-triage/',
 ]);
 
 // 内部统一小写查找表，保留上方导出常量原值以兼容外部引用
@@ -76,6 +80,10 @@ const LOWER_PROTECTED_DIR_PREFIXES = [
     [...PROTECTED_DIR_PREFIXES, ...EXTRA_PROTECTED_DIR_PREFIXES].map((s) => s.toLowerCase())
   ),
 ];
+const LOWER_PROTECTED_EXACT_DIRS = new Set([
+  'tools',
+  ...LOWER_PROTECTED_DIR_PREFIXES.map((prefix) => prefix.replace(/\/+$/, '')),
+]);
 
 export const DEFAULT_MAX_CHANGED_FILES = 12;
 export const DEFAULT_MAX_PATCH_BYTES = 200 * 1024;
@@ -116,6 +124,7 @@ export function isProtectedPath(input) {
     return true;
   }
 
+  if (LOWER_PROTECTED_EXACT_DIRS.has(lower)) return true;
   for (const prefix of LOWER_PROTECTED_DIR_PREFIXES) {
     if (lower.startsWith(prefix)) return true;
   }
@@ -125,8 +134,10 @@ export function isProtectedPath(input) {
   if (/^wrangler\..+\.toml$/.test(base)) return true;
   if (base === '.env' || base.startsWith('.env.') || base.startsWith('.dev.vars.')) return true;
   if (/^tsconfig(\..+)?\.json$/.test(base)) return true;
-  if (/^(?:vitest|eslint|vite)\.config\.[cm]?[jt]s$/.test(base)) return true;
-  if (/^playwright\.config\.[cm]?[jt]s$/.test(base)) return true;
+  if (/^(?:vitest|eslint|vite|playwright)(?:\.[^/]+)?\.config\.[cm]?[jt]s$/i.test(base)) {
+    return true;
+  }
+  if (/^prettier(?:\.[^/]+)?\.config\.[a-z0-9]+$/i.test(base)) return true;
 
   return false;
 }

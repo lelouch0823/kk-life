@@ -846,4 +846,142 @@ describe('OrderPreorderTriagePanel', () => {
     expect(postKeys[3]).toBeTruthy();
     expect(postKeys[3]).not.toBe(postKeys[0]);
   });
+
+  it('resumes loading and polling on first reactivation for a dynamically v-if mounted panel inside KeepAlive', async () => {
+    vi.useFakeTimers();
+    const { defineComponent, ref, KeepAlive } = await import('vue');
+
+    const InnerPage = defineComponent({
+      components: { OrderPreorderTriagePanel },
+      props: { ready: { type: Boolean, default: false } },
+      template:
+        '<div><OrderPreorderTriagePanel v-if="ready" order-id="order-1" can-manage /></div>',
+    });
+
+    const Host = defineComponent({
+      components: { InnerPage, KeepAlive },
+      setup() {
+        const active = ref(true);
+        const ready = ref(false);
+        return { active, ready };
+      },
+      template: '<KeepAlive><InnerPage v-if="active" :ready="ready" /></KeepAlive>',
+    });
+
+    mocks.requestAuth.mockImplementation(async () =>
+      jsonResponse(makePrecheckData([makeItem({ status: 'pending', candidates: [] })]))
+    );
+
+    const host = trackWrapper(mount(Host));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(0);
+
+    // 父页处于激活态后通过 v-if 动态挂载面板（仅触发 onMounted，不会触发首次 onActivated）
+    host.vm.ready = true;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+
+    // 切离缓存：停用并停止轮询
+    host.vm.active = false;
+    await host.vm.$nextTick();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+
+    // 首次切回激活：不能吞掉，必须立即恢复拉取并恢复 5s 轮询
+    host.vm.active = true;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(3);
+  });
+
+  it('rotates Idempotency-Key when requestAuth throws a 409 AppError', async () => {
+    const postKeys = [];
+    let attempt = 0;
+    mocks.requestAuth.mockImplementation(async (_url, options) => {
+      if (options?.method === 'POST') {
+        postKeys.push(options.headers['Idempotency-Key']);
+        attempt += 1;
+        if (attempt === 1) {
+          const err = new Error('状态冲突');
+          err.status = 409;
+          throw err;
+        }
+        if (attempt === 2) {
+          const err = new Error('参数错误');
+          err.response = { status: 400 };
+          throw err;
+        }
+        return jsonResponse({ resultId: 'res-1', status: 'sourcing_confirmed' });
+      }
+      return jsonResponse(makePrecheckData([makeItem()]));
+    });
+
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
+    await flushPromises();
+
+    expect(postKeys).toHaveLength(3);
+    expect(postKeys[0]).toBeTruthy();
+    expect(postKeys[1]).toBeTruthy();
+    expect(postKeys[2]).toBeTruthy();
+    expect(postKeys[1]).not.toBe(postKeys[0]);
+    expect(postKeys[2]).not.toBe(postKeys[1]);
+  });
+
+  it('keeps pending polling chain alive with backoff after a manual refresh fails and clears error on orderId switch', async () => {
+    vi.useFakeTimers();
+    const pendingData = makePrecheckData([makeItem({ status: 'pending', candidates: [] })]);
+    let failNext = false;
+    mocks.requestAuth.mockImplementation(async () => {
+      if (failNext) {
+        failNext = false;
+        throw new Error('manual refresh failed');
+      }
+      return jsonResponse(pendingData);
+    });
+
+    const wrapper = mountPanel({ orderId: 'order-1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(1);
+
+    // 在 5s 定时器触发前手动点击刷新且失败：不应中断 pending 轮询链
+    await vi.advanceTimersByTimeAsync(2000);
+    failNext = true;
+    await wrapper.get('[aria-label="刷新预审"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(2);
+    expect(wrapper.get('[data-testid="triage-inline-error"]').text()).toContain(
+      'manual refresh failed'
+    );
+
+    // 首次失败退避至 10s：5s 时不触发，10s 时自动恢复静默轮询
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(3);
+
+    // 恢复成功后回到正常 5s 周期
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth).toHaveBeenCalledTimes(4);
+
+    // 再触发一次失败产生错误，然后切换 orderId，确认旧错误被立即清空
+    failNext = true;
+    await wrapper.get('[aria-label="刷新预审"]').trigger('click');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wrapper.find('[data-testid="triage-inline-error"]').exists()).toBe(true);
+
+    mocks.requestAuth.mockImplementation(() => new Promise(() => {}));
+    await wrapper.setProps({ orderId: 'order-2' });
+    await wrapper.vm.$nextTick();
+    expect(wrapper.find('[data-testid="order-preorder-triage-panel-error"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="order-preorder-triage-panel-loading"]').exists()).toBe(true);
+  });
 });

@@ -23,11 +23,12 @@ async function seedStore({
   hasLocal = 1,
   allowPeerView = null,
   shareToPeers = 1,
+  sortOrder = 0,
 }) {
   await db
     .prepare(
-      `INSERT INTO stores (id, code, name, is_active, has_local_inventory, allow_cross_store_inventory_view, share_inventory_to_peers, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO stores (id, code, name, is_active, has_local_inventory, allow_cross_store_inventory_view, share_inventory_to_peers, sort_order, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       id,
@@ -37,6 +38,7 @@ async function seedStore({
       hasLocal,
       allowPeerView,
       shareToPeers,
+      sortOrder,
       FIXED_NOW,
       FIXED_NOW
     )
@@ -251,6 +253,101 @@ describe('PreorderRuleCheckService cross-store transfer visibility & cost isolat
     expect(transfer.totalAvailableQty).toBeNull();
     expect(transfer.stores[0].inStock).toBe(true);
     expect(transfer.stores[0].onHand).toBeNull();
+  });
+
+  it('returns true network peerStoreCount and totalAvailableQty when >10 peer stores have stock, capping stores at 10 ordered by on_hand DESC then sort_order ASC', async () => {
+    const suffix = uid('s12');
+    const stAnchor = `store-anchor-${suffix}`;
+    await seedStore({
+      id: stAnchor,
+      name: `锚点店-${suffix}`,
+      hasLocal: 1,
+      allowPeerView: 1,
+      shareToPeers: 1,
+      sortOrder: 0,
+    });
+
+    const pid = `prod-${suffix}`;
+    const vid = `var-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid, moq: 1, orderStep: 1, packSize: 1 });
+    await setStoreStock(stAnchor, vid, 99); // 本店不计入他店
+
+    // 构造 12 家有货友店：前 4 家库存同为 10，特意让名称字母顺序与 sort_order 相反以验证外层 ORDER BY rn ASC 保留 sort_order 顺序
+    const peerSpecs = [
+      { idx: 1, name: 'Z-优先店1', onHand: 10, sortOrder: 1 },
+      { idx: 2, name: 'Y-优先店2', onHand: 10, sortOrder: 2 },
+      { idx: 3, name: 'X-优先店3', onHand: 10, sortOrder: 3 },
+      { idx: 4, name: 'W-优先店4', onHand: 10, sortOrder: 4 },
+      { idx: 5, name: 'A-高库存店', onHand: 25, sortOrder: 50 },
+      { idx: 6, name: 'B-次高库存店', onHand: 15, sortOrder: 40 },
+      { idx: 7, name: 'C-门店7', onHand: 8, sortOrder: 7 },
+      { idx: 8, name: 'D-门店8', onHand: 7, sortOrder: 8 },
+      { idx: 9, name: 'E-门店9', onHand: 6, sortOrder: 9 },
+      { idx: 10, name: 'F-门店10', onHand: 5, sortOrder: 10 },
+      { idx: 11, name: 'G-截断店11', onHand: 4, sortOrder: 11 },
+      { idx: 12, name: 'H-截断店12', onHand: 3, sortOrder: 12 },
+    ];
+    for (const spec of peerSpecs) {
+      const sid = `store-p${spec.idx}-${suffix}`;
+      await seedStore({
+        id: sid,
+        name: spec.name,
+        hasLocal: 1,
+        allowPeerView: 1,
+        shareToPeers: 1,
+        sortOrder: spec.sortOrder,
+      });
+      await setStoreStock(sid, vid, spec.onHand);
+    }
+
+    const expectedTotalQty = peerSpecs.reduce((sum, s) => sum + s.onHand, 0); // 113
+
+    const resExact = await service.evaluateLines({
+      lines: [{ key: 'l1', variantId: vid, productId: pid, quantity: 1 }],
+      storeId: stAnchor,
+      scope: { mode: 'global', storeIds: null, canViewCost: true },
+      viewerStoreIds: [],
+    });
+    const transferExact = resExact.lines[0].transfer;
+    expect(transferExact.status).toBe('available');
+    expect(transferExact.peerStoreCount).toBe(12);
+    expect(transferExact.totalAvailableQty).toBe(expectedTotalQty);
+    expect(transferExact.stores).toHaveLength(10);
+    // 验证排序严格遵循 on_hand DESC, sort_order ASC（同为 10 件的 4 家店按 sortOrder 1->2->3->4 排列，而非字母 W->X->Y->Z）
+    expect(transferExact.stores.map((s) => s.storeName)).toEqual([
+      'A-高库存店',
+      'B-次高库存店',
+      'Z-优先店1',
+      'Y-优先店2',
+      'X-优先店3',
+      'W-优先店4',
+      'C-门店7',
+      'D-门店8',
+      'E-门店9',
+      'F-门店10',
+    ]);
+
+    // availability_only 模式同样保留全网 12 家真实门店数，不泄露总件数和单店件数
+    await db
+      .prepare(
+        `INSERT INTO SystemSettings ("key", "value", category, description, "updatedAt")
+         VALUES (?, 'availability_only', 'inventory', 'test', ?)
+         ON CONFLICT("key") DO UPDATE SET "value" = 'availability_only', "updatedAt" = excluded."updatedAt"`
+      )
+      .bind(CROSS_STORE_VISIBILITY_SETTING_KEY, FIXED_NOW)
+      .run();
+    const resAvail = await service.evaluateLines({
+      lines: [{ key: 'l1', variantId: vid, productId: pid, quantity: 1 }],
+      storeId: stAnchor,
+      scope: null,
+      viewerStoreIds: [stAnchor],
+    });
+    expect(resAvail.lines[0].transfer.peerStoreCount).toBe(12);
+    expect(resAvail.lines[0].transfer.totalAvailableQty).toBeNull();
+    expect(resAvail.lines[0].transfer.stores).toHaveLength(10);
+    expect(resAvail.lines[0].transfer.stores.every((s) => s.onHand === null && s.inStock)).toBe(
+      true
+    );
   });
 });
 

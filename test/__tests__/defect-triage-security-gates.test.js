@@ -477,7 +477,7 @@ describe('Webhook 两阶段去重、失败可重投与超时取消', () => {
     const payload = {
       action: 'labeled',
       label: { name: 'hitl:approved-fix' },
-      sender: { login: 'human-maintainer-wang' },
+      sender: { login: 'human-maintainer-wang', type: 'User' },
       repository: { full_name: 'org/repo' },
       issue: {
         number: 21,
@@ -494,6 +494,107 @@ describe('Webhook 两阶段去重、失败可重投与超时取消', () => {
     expect(ticket.status).toBe('approved_for_fix');
     expect(ticket.approvalMethod).toBe('github_label');
     expect(ticket.labelActor).toBe('human-maintainer-wang');
+
+    // Bot / 非 User sender.type 一律拒绝审批
+    const botPayload = {
+      ...payload,
+      sender: { login: 'pretend-human', type: 'Bot' },
+      issue: { ...payload.issue, number: 22 },
+    };
+    const botTicketId = buildGithubTicketId('org/repo', 22);
+    const botCard = makeCard(botTicketId, { createdAt: Date.now() - 60_000 });
+    store.saveTicket({
+      ticketId: botTicketId,
+      title: botCard.title,
+      labels: ['bug'],
+      status: TICKET_STATUS.AWAITING_GATE1_APPROVAL,
+    });
+    store.saveCard(botCard);
+    const rBot = await postSigned(`http://127.0.0.1:${port}/webhook/defect`, secret, botPayload);
+    expect(rBot.status).toBe(200);
+    expect(rBot.body.result.approved).toBe(false);
+    expect(rBot.body.result.reasonCode).toBe('GATE1_NON_USER_LABEL_ACTOR');
+    expect(store.getTicket(botTicketId).status).toBe('awaiting_gate1_approval');
+  });
+
+  it('CLI serve 配置 GitHub token 时强制校验审批人仓库权限，且校验根因卡保护路径', async () => {
+    const stateDir = makeTempDir('dt-serve-perm-');
+    const store = new StateStore({ stateDir });
+    const ticketId = buildGithubTicketId('org/repo', 31);
+    const card = makeCard(ticketId, { createdAt: Date.now() - 60_000 });
+    store.saveTicket({
+      ticketId,
+      title: card.title,
+      labels: ['bug'],
+      status: TICKET_STATUS.AWAITING_GATE1_APPROVAL,
+    });
+    store.saveCard(card);
+
+    // 走私保护路径的卡（ticket 32）
+    const badTicketId = buildGithubTicketId('org/repo', 32);
+    const badCard = makeCard(badTicketId, {
+      createdAt: Date.now() - 60_000,
+      candidateFiles: ['package.json'],
+    });
+    store.saveTicket({
+      ticketId: badTicketId,
+      title: badCard.title,
+      labels: ['bug'],
+      status: TICKET_STATUS.AWAITING_GATE1_APPROVAL,
+    });
+    store.saveCard(badCard);
+
+    const permSpy = vi.fn(async ({ username }) => ({
+      allowed: username === 'maintainer-alice',
+      permission: username === 'maintainer-alice' ? 'write' : 'read',
+    }));
+    const secret = 'serve-perm-secret-456';
+    const io = { stdout: () => {}, stderr: () => {} };
+    const handle = await main(
+      ['serve', '--state-dir', stateDir, '--repo-root', process.cwd(), '--port', '0'],
+      {
+        env: { DEFECT_TRIAGE_WEBHOOK_SECRET: secret, GITHUB_TOKEN: 'gh-tok' },
+        returnHandle: true,
+        verifyGithubApproverPermission: permSpy,
+        ...io,
+      }
+    );
+    servers.push(handle.server);
+    const port = handle.server.address().port;
+
+    // 无仓库写权限用户被拒绝
+    const rReadOnly = await postSigned(`http://127.0.0.1:${port}/webhook/defect`, secret, {
+      action: 'labeled',
+      label: { name: 'hitl:approved-fix' },
+      sender: { login: 'outsider-read', type: 'User' },
+      repository: { full_name: 'org/repo' },
+      issue: { number: 31, title: card.title, body: 'b', labels: ['hitl:approved-fix'] },
+    });
+    expect(rReadOnly.body.result.approved).toBe(false);
+    expect(rReadOnly.body.result.reasonCode).toBe('GATE1_LABEL_ACTOR_NO_REPO_PERMISSION');
+    expect(permSpy).toHaveBeenCalledTimes(1);
+
+    // 走私保护路径卡直接被 validateCardPathsForRepo 拦截
+    const rBadCard = await postSigned(`http://127.0.0.1:${port}/webhook/defect`, secret, {
+      action: 'labeled',
+      label: { name: 'hitl:approved-fix' },
+      sender: { login: 'maintainer-alice', type: 'User' },
+      repository: { full_name: 'org/repo' },
+      issue: { number: 32, title: badCard.title, body: 'b', labels: ['hitl:approved-fix'] },
+    });
+    expect(rBadCard.body.result.approved).toBe(false);
+    expect(rBadCard.body.result.reasonCode).toBe('CARD_PROTECTED_PATH');
+
+    // write 权限用户 + 合法卡通过
+    const rWrite = await postSigned(`http://127.0.0.1:${port}/webhook/defect`, secret, {
+      action: 'labeled',
+      label: { name: 'hitl:approved-fix' },
+      sender: { login: 'maintainer-alice', type: 'User' },
+      repository: { full_name: 'org/repo' },
+      issue: { number: 31, title: card.title, body: 'b', labels: ['hitl:approved-fix'] },
+    });
+    expect(rWrite.body.result.approved).toBe(true);
+    expect(rWrite.body.result.permissionVerified).toBe(true);
   });
 });
 

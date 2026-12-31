@@ -764,8 +764,12 @@ const load = async (options = {}) => {
   } catch (err) {
     if (seq !== loadSeq || controller.signal.aborted) return;
     error.value = extractErrorMessage(err, t('common.networkError', '网络错误'));
-    if (silent) {
-      // 连续轮询失败指数退避（5s→10s→20s→40s→60s），成功后归零
+    if (
+      !isDeactivated &&
+      !disposed &&
+      displayTriageItems.value.some((item) => item?.status === 'pending')
+    ) {
+      // 连续静默轮询或手动刷新失败均维持指数退避（5s→10s→20s→40s→60s），成功后归零
       pollFailCount += 1;
       syncPolling();
     }
@@ -787,14 +791,10 @@ onMounted(() => {
   void load();
 });
 
-// keep-alive 初次挂载时 onMounted 与 onActivated 都会触发，首次 onActivated 跳过避免重复请求
-let hasActivatedOnce = false;
+// 直系 KeepAlive 首挂载时 isDeactivated 为 false 自动跳过；动态 v-if 子组件切离后首次切回必恢复
 onActivated(() => {
+  if (!isDeactivated) return;
   isDeactivated = false;
-  if (!hasActivatedOnce) {
-    hasActivatedOnce = true;
-    return;
-  }
   if (hasLoadedOnce.value) {
     void load({ silent: true });
   } else {
@@ -804,6 +804,7 @@ onActivated(() => {
 
 onDeactivated(() => {
   isDeactivated = true;
+  pollFailCount = 0;
   stopPolling();
   loadSeq += 1;
   if (abortController) {
@@ -818,15 +819,17 @@ watch(
   (next, prev) => {
     if (next !== prev) {
       loadSeq += 1;
+      pollFailCount = 0;
       stopPolling();
       if (abortController) {
         abortController.abort();
         abortController = null;
       }
-      // 切换订单上下文时立即清空旧订单数据、备注与变体选择，避免跨单串数据
+      // 切换订单上下文时立即清空旧订单数据、错误、备注与变体选择，避免跨单串数据
       precheckData.value = null;
       queueItems.value = [];
       queueTotal.value = 0;
+      error.value = '';
       hasLoadedOnce.value = false;
       Object.keys(noteByResultId).forEach((key) => delete noteByResultId[key]);
       Object.keys(selectedVariantByCandidate).forEach(
@@ -990,6 +993,9 @@ const runWriteAction = async (key, url, body, successMessage) => {
     await load({ silent: true });
     if (props.orderId) emit('refresh-order');
   } catch (err) {
+    const errStatus = Number(err?.status || err?.response?.status || 0);
+    // 4xx 业务终态（含 requestAuth 抛出的 4xx AppError）下次视为新意图；5xx/网络异常保留键供重试
+    if (errStatus >= 400 && errStatus < 500) writeKeyTracker.reset();
     addToast({
       message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
       type: 'error',

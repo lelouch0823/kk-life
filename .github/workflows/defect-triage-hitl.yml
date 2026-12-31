@@ -6,7 +6,8 @@ name: AI Defect Triage HITL (Dual-Gate)
 #    workflow 从 GitHub timeline API 读取真实打标 actor 与时间，并核验该 actor 具备仓库 write/maintain/admin 权限；
 # 3. 隔离沙箱 `git worktree` 先红后绿 TDD + 高危目录写保护 + 全量门禁（pnpm lint / pnpm qa:all）+ 超重试熔断自动清理；
 # 4. 卡点二（PR Merge Gate）：修复全绿后仅推送 `fix/ai-defect-*` 分支并创建待 Review PR，绝不执行任何自动合并。
-# 5. 不可信测试子进程在无 GITHUB_TOKEN 的步骤内运行；测试后先审计主仓 tracked 文件零改动，再导入模块执行带 token 操作。
+# 5. 双 Job VM 级隔离：Job 1（approved_fix_sandbox）仅持有 contents:read / issues:read 运行沙箱并导出最小化 patch 工件；
+#    Job 2（approved_fix_publish_pr）在全新干净 VM 上持有写权限，绝不执行任何 AI 代码或 npm/pnpm 脚本，仅校验并 apply patch 后建 PR。
 
 on:
   issues:
@@ -139,18 +140,23 @@ jobs:
           path: .defect-triage/
           retention-days: 14
 
-  approved_fix:
-    name: Gate-1 Approved Sandbox TDD & PR (Never Auto-Merge)
+  approved_fix_sandbox:
+    name: Gate-1 Approved Sandbox TDD (Read-Only VM, Patch Only)
     if: ${{ (github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'hitl:approved-fix') || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
-      contents: write
-      pull-requests: write
-      issues: write
+      contents: read
+      issues: read
     concurrency:
       group: defect-triage-job-fix-${{ github.event.issue.number || github.event.inputs.issue_number }}
       cancel-in-progress: false
+    outputs:
+      outcome: ${{ steps.handoff.outputs.outcome }}
+      issue_number: ${{ steps.handoff.outputs.issue_number }}
+      ticket_id: ${{ steps.handoff.outputs.ticket_id }}
+      base_sha: ${{ steps.handoff.outputs.base_sha }}
+      artifact_name: ${{ steps.handoff.outputs.artifact_name }}
 
     steps:
       - name: Checkout repository (full history for worktree base)
@@ -178,7 +184,7 @@ jobs:
           sudo install -m 0755 /tmp/opa_linux_amd64_static /usr/local/bin/opa
           rm -f /tmp/opa_linux_amd64_static
 
-      - name: Recover root cause card & timeline Gate-1 audit evidence
+      - name: Recover root cause card & timeline Gate-1 audit evidence (read-only API)
         id: ctx
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -186,9 +192,10 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number || github.event.inputs.issue_number }}
         run: |
           set -euo pipefail
-          git rev-parse HEAD > /tmp/base-sha.txt
+          BASE_SHA=$(git rev-parse HEAD)
+          printf '%s\n' "$BASE_SHA" > /tmp/base-sha.txt
           node tools/defect-triage/cli.mjs github-context --repo "$GITHUB_REPOSITORY" --issue-number "$ISSUE_NUMBER" --repo-root "$GITHUB_WORKSPACE" --state-dir .defect-triage > /tmp/gh-context.json
-          node --input-type=module <<'EOF'
+          BASE_SHA="$BASE_SHA" node --input-type=module <<'EOF'
           import fs from 'node:fs';
           const ctx = JSON.parse(fs.readFileSync('/tmp/gh-context.json', 'utf8'));
           if (!ctx.hasCard || !ctx.ticketId) {
@@ -208,9 +215,11 @@ jobs:
           const oneLine = (v) => String(v || '').replace(/[\r\n]+/g, '');
           const lines = [
             `ticket_id=${oneLine(ctx.ticketId)}`,
+            `root_cause_hash=${oneLine(ctx.rootCauseHash)}`,
             `label_actor=${oneLine(ctx.labelActor)}`,
             `label_applied_at=${oneLine(ctx.labelAppliedAt)}`,
             `label_permission=${oneLine(ctx.labelPermission)}`,
+            `base_sha=${oneLine(process.env.BASE_SHA)}`,
           ];
           fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join('\n') + '\n');
           EOF
@@ -247,40 +256,187 @@ jobs:
           if [ -f .defect-triage/fix-result.json ]; then
             cat .defect-triage/fix-result.json || true
           fi
-          # 本步骤不携带任何 GitHub token 且绝不推送；统一交下一步审计主仓干净后汇报与建 PR
+          # 本 Job 无任何写权限 Token 且绝不推送；下一步打包最小化 handoff 工件交由干净 Job 2 复检并建 PR
           exit 0
 
-      - name: Verify main repo clean, apply verified patch, push and open PR (Gate 2)
+      - name: Prepare minimal handoff artifact (patch + fix-handoff.json)
+        id: handoff
+        env:
+          GITHUB_TOKEN: ''
+          GH_TOKEN: ''
+          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.inputs.issue_number }}
+          TICKET_ID: ${{ steps.ctx.outputs.ticket_id }}
+          CTX_ROOT_CAUSE_HASH: ${{ steps.ctx.outputs.root_cause_hash }}
+          BASE_SHA: ${{ steps.ctx.outputs.base_sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/hitl-handoff
+          mkdir -p /tmp/hitl-handoff
+          node --input-type=module <<'EOF'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { sanitizeBotText } from './tools/defect-triage/github-bridge.mjs';
+          import { validateExportedPatch } from './tools/defect-triage/sandbox.mjs';
+
+          const cleanField = (v, max = 500) =>
+            sanitizeBotText(String(v ?? ''), max).replace(/`/g, '').replace(/\s+/g, ' ').trim();
+
+          const issueNumber = String(process.env.ISSUE_NUMBER || '').trim();
+          const ticketId = String(process.env.TICKET_ID || '').trim();
+          const baseSha = String(process.env.BASE_SHA || '').trim();
+          const ctxHash = String(process.env.CTX_ROOT_CAUSE_HASH || '').trim();
+          const artifactName = `defect-triage-handoff-${issueNumber || 'unknown'}-${process.env.RUN_ID || '0'}-${process.env.RUN_ATTEMPT || '1'}`;
+
+          const stderrTail = fs.existsSync('.defect-triage/fix-stderr.log')
+            ? fs.readFileSync('.defect-triage/fix-stderr.log', 'utf8').slice(-600)
+            : '';
+          const exitCode = fs.existsSync('.defect-triage/fix-exit-code.txt')
+            ? Number(String(fs.readFileSync('.defect-triage/fix-exit-code.txt', 'utf8')).trim()) || 0
+            : 1;
+
+          let result;
+          try {
+            result = JSON.parse(fs.readFileSync('.defect-triage/fix-result.json', 'utf8'));
+            if (!result || typeof result !== 'object') throw new Error('non-object result');
+          } catch (err) {
+            result = {
+              outcome: 'error',
+              reasonCode: 'CLI_EMPTY_OR_INVALID_JSON_OUTPUT',
+              message: String(err?.message || err).slice(0, 200),
+            };
+          }
+
+          let outcome = String(result.outcome || 'error');
+          let reasonCode = String(result.reasonCode || '');
+          let patchRelPath = null;
+          let summary = '';
+
+          if (outcome === 'ready_for_manual_pr' && result.patchFile) {
+            const reportsRoot = path.resolve('.defect-triage', 'reports');
+            const patchAbs = path.resolve(String(result.patchFile));
+            if (
+              patchAbs.startsWith(reportsRoot + path.sep) &&
+              patchAbs.endsWith('.patch') &&
+              fs.existsSync(patchAbs) &&
+              !fs.lstatSync(patchAbs).isSymbolicLink()
+            ) {
+              const patchText = fs.readFileSync(patchAbs, 'utf8');
+              const pv = validateExportedPatch(patchText, null);
+              if (pv.ok) {
+                fs.writeFileSync('/tmp/hitl-handoff/fix.patch', patchText, 'utf8');
+                patchRelPath = 'fix.patch';
+                summary = 'AI 沙箱先红后绿 TDD 与全量门禁通过，已产出待复检 patch。';
+              } else {
+                outcome = 'error';
+                reasonCode = `PATCH_PRECHECK_FAILED:${pv.reasonCode}`;
+                summary = `沙箱导出 patch 预检失败（${cleanField(pv.reasonCode)}）。`;
+              }
+            } else {
+              outcome = 'error';
+              reasonCode = 'INVALID_PATCH_FILE_PATH';
+              summary = '沙箱产出的 patch 文件路径不合法。';
+            }
+          } else if (outcome === 'fused') {
+            summary = `⚠️ AI 沙箱修复超重试熔断（${cleanField(reasonCode)}），隔离 worktree 已自动清理并通知人工接管，未创建 PR。`;
+          } else if (outcome === 'blocked_gate1') {
+            summary = `🛑 Gate 1 拦截：${cleanField(reasonCode)}（未通过人工根因审批校验，未执行任何修改）。`;
+          } else if (reasonCode === 'CLI_EMPTY_OR_INVALID_JSON_OUTPUT') {
+            summary = `⚠️ 沙箱 CLI 输出异常（${cleanField(stderrTail || '无 stderr 输出')}）。`;
+          } else {
+            summary = `ℹ️ 沙箱运行结果：${cleanField(outcome || result.status || reasonCode)}（详见 Actions 日志与报告工件）。`;
+          }
+
+          const handoff = {
+            outcome,
+            ticketId: String(result.ticketId || ticketId),
+            rootCauseHash: String(result.rootCauseHash || ctxHash || ''),
+            branch: outcome === 'ready_for_manual_pr' ? String(result.branch || '') : '',
+            baseSha,
+            patchRelPath,
+            reasonCode: cleanField(reasonCode, 200),
+            summary: cleanField(summary, 1000),
+            exitCode,
+          };
+          fs.writeFileSync('/tmp/hitl-handoff/fix-handoff.json', JSON.stringify(handoff, null, 2) + '\n');
+
+          const oneLine = (v) => String(v || '').replace(/[\r\n]+/g, '');
+          const lines = [
+            `outcome=${oneLine(handoff.outcome)}`,
+            `issue_number=${oneLine(issueNumber)}`,
+            `ticket_id=${oneLine(handoff.ticketId)}`,
+            `base_sha=${oneLine(baseSha)}`,
+            `artifact_name=${oneLine(artifactName)}`,
+          ];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, lines.join('\n') + '\n');
+          EOF
+
+      - name: Upload minimal handoff artifact (patch + fix-handoff.json only)
+        if: ${{ steps.handoff.outputs.artifact_name != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.handoff.outputs.artifact_name }}
+          path: /tmp/hitl-handoff/
+          retention-days: 14
+
+      - name: Upload sandbox diagnostic reports for traceability
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: defect-triage-fix-reports-${{ github.event.issue.number || github.event.inputs.issue_number || github.run_id }}
+          path: |
+            .defect-triage/reports/
+            .defect-triage/fix-result.json
+            .defect-triage/fix-exit-code.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
+  approved_fix_publish_pr:
+    name: Gate-2 Clean VM Patch Verification & PR Publish (Never Auto-Merge)
+    needs: [approved_fix_sandbox]
+    if: ${{ always() && needs.approved_fix_sandbox.result == 'success' && needs.approved_fix_sandbox.outputs.outcome != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    concurrency:
+      group: defect-triage-job-publish-${{ needs.approved_fix_sandbox.outputs.issue_number || github.run_id }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout trusted base commit on clean VM (no AI code executed)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.approved_fix_sandbox.outputs.base_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js (zero npm/pnpm install)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Download minimal handoff artifact outside workspace
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.approved_fix_sandbox.outputs.artifact_name }}
+          path: /tmp/hitl-artifact
+
+      - name: Re-validate patch, apply on clean base, push and open PR (Gate 2)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-          ISSUE_NUMBER: ${{ github.event.issue.number || github.event.inputs.issue_number }}
+          ISSUE_NUMBER: ${{ needs.approved_fix_sandbox.outputs.issue_number }}
+          EXPECTED_BASE_SHA: ${{ needs.approved_fix_sandbox.outputs.base_sha }}
+          EXPECTED_TICKET_ID: ${{ needs.approved_fix_sandbox.outputs.ticket_id }}
+          EXPECTED_OUTCOME: ${{ needs.approved_fix_sandbox.outputs.outcome }}
           ALLOW_REMOTE_PR_FLAG: ${{ (github.event_name == 'issues' || inputs.allow_remote_pr == true) && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          BASE_SHA=$(cat /tmp/base-sha.txt)
-          NOW_SHA=$(git rev-parse HEAD)
-          if [ "$BASE_SHA" != "$NOW_SHA" ]; then
-            echo "Main repo HEAD changed during sandbox; refusing token step." >&2
-            exit 1
-          fi
-          if ! git -c core.hooksPath=/dev/null diff --quiet || ! git -c core.hooksPath=/dev/null diff --cached --quiet; then
-            echo "Main repo tracked files modified during sandbox; refusing token step." >&2
-            exit 1
-          fi
-          STATUS_OUT=$(git -c core.hooksPath=/dev/null status --porcelain --untracked-files=normal)
-          while IFS= read -r line; do
-            if [ -z "$line" ]; then continue; fi
-            case "$line" in
-              "?? .defect-triage/"|"?? .defect-triage") ;;
-              *)
-                echo "Unexpected workspace entry after sandbox, refusing token step: $line" >&2
-                exit 1
-                ;;
-            esac
-          done <<< "$STATUS_OUT"
-
           node --input-type=module <<'EOF'
           import fs from 'node:fs';
           import path from 'node:path';
@@ -290,12 +446,14 @@ jobs:
             createGithubPullRequestViaApi,
             sanitizeBotText,
           } from './tools/defect-triage/github-bridge.mjs';
-          import { validateExportedPatch, parseDiffHeaderPaths } from './tools/defect-triage/sandbox.mjs';
+          import { validateExportedPatch } from './tools/defect-triage/sandbox.mjs';
           import { isProtectedPath, normalizeRelPath } from './tools/defect-triage/protected-paths.mjs';
 
           const repoFullName = process.env.GITHUB_REPOSITORY;
           const issueNumber = Number(process.env.ISSUE_NUMBER);
           const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+          const expectedBaseSha = String(process.env.EXPECTED_BASE_SHA || '').trim();
+          const expectedOutcome = String(process.env.EXPECTED_OUTCOME || '').trim();
           const allowRemote = process.env.ALLOW_REMOTE_PR_FLAG === 'true';
 
           const cleanField = (v, max = 500) =>
@@ -315,7 +473,13 @@ jobs:
             const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
               encoding: 'utf8',
               shell: false,
-              env: { ...process.env, ...extraEnv },
+              env: {
+                ...process.env,
+                GIT_CONFIG_NOSYSTEM: '1',
+                GIT_CONFIG_GLOBAL: '/dev/null',
+                GIT_TERMINAL_PROMPT: '0',
+                ...extraEnv,
+              },
               maxBuffer: 20 * 1024 * 1024,
             });
             return {
@@ -325,69 +489,98 @@ jobs:
             };
           };
 
-          const stderrTail = fs.existsSync('.defect-triage/fix-stderr.log')
-            ? fs.readFileSync('.defect-triage/fix-stderr.log', 'utf8').slice(-600)
-            : '';
-          const exitCode = Number(String(fs.readFileSync('.defect-triage/fix-exit-code.txt', 'utf8')).trim()) || 0;
-          let result;
-          try {
-            result = JSON.parse(fs.readFileSync('.defect-triage/fix-result.json', 'utf8'));
-            if (!result || typeof result !== 'object') throw new Error('non-object result');
-          } catch (err) {
-            result = {
-              outcome: 'error',
-              reasonCode: 'CLI_EMPTY_OR_INVALID_JSON_OUTPUT',
-              message: String(err?.message || err).slice(0, 200),
-            };
-          }
-
-          const summaryForFailure = () => {
-            if (result.outcome === 'fused') {
-              return `⚠️ AI 沙箱修复超重试熔断（${cleanField(result.reasonCode)}），隔离 worktree 已自动清理并通知人工接管，未创建 PR。`;
+          const parseCachedRawZ = (rawStdout) => {
+            const tokens = String(rawStdout || '').split('\0');
+            if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop();
+            const entries = [];
+            for (let i = 0; i < tokens.length; ) {
+              const meta = tokens[i];
+              const m = meta.match(/^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z][0-9]*)$/);
+              if (!m) throw new Error('Unparseable git diff --cached --raw -z record');
+              const newMode = m[2];
+              const status = m[3];
+              if (status !== 'A' && status !== 'M') {
+                throw new Error(`Forbidden staged git status: ${status}`);
+              }
+              if (newMode !== '100644' && newMode !== '100755') {
+                throw new Error(`Forbidden staged file mode: ${newMode}`);
+              }
+              const filePath = tokens[i + 1];
+              if (!filePath) throw new Error('Missing path in git diff --cached --raw -z');
+              entries.push({ status, newMode, path: filePath });
+              i += 2;
             }
-            if (result.outcome === 'blocked_gate1') {
-              return `🛑 Gate 1 拦截：${cleanField(result.reasonCode)}（未通过人工根因审批校验，未执行任何修改）。`;
-            }
-            if (result.reasonCode === 'CLI_EMPTY_OR_INVALID_JSON_OUTPUT') {
-              return `⚠️ 沙箱 CLI 输出异常（${cleanField(stderrTail || '无 stderr 输出')}）。`;
-            }
-            return `ℹ️ 沙箱运行结果：${cleanField(result.outcome || result.status || result.reasonCode)}（详见 Actions 日志与报告工件）。`;
+            return entries;
           };
 
           try {
-            if (result.outcome !== 'ready_for_manual_pr' || !result.patchFile) {
-              await postComment(summaryForFailure());
-              process.exitCode = exitCode || 1;
+            if (!/^[0-9a-f]{40}$/i.test(expectedBaseSha)) {
+              throw new Error('Invalid expected base_sha from sandbox job');
+            }
+            const headRes = runGit(['rev-parse', 'HEAD']);
+            if (headRes.code !== 0 || headRes.stdout.trim().toLowerCase() !== expectedBaseSha.toLowerCase()) {
+              throw new Error('Clean VM HEAD does not match sandbox base_sha');
+            }
+
+            const artifactRoot = path.resolve('/tmp/hitl-artifact');
+            const handoffPath = path.join(artifactRoot, 'fix-handoff.json');
+            if (!fs.existsSync(handoffPath) || fs.lstatSync(handoffPath).isSymbolicLink()) {
+              throw new Error('Missing or invalid fix-handoff.json in artifact');
+            }
+            const handoff = JSON.parse(fs.readFileSync(handoffPath, 'utf8'));
+            if (!handoff || typeof handoff !== 'object') {
+              throw new Error('Malformed fix-handoff.json');
+            }
+            if (String(handoff.baseSha || '').toLowerCase() !== expectedBaseSha.toLowerCase()) {
+              throw new Error('Handoff baseSha mismatch');
+            }
+            if (String(handoff.outcome || '') !== expectedOutcome) {
+              throw new Error('Handoff outcome mismatch');
+            }
+
+            if (handoff.outcome !== 'ready_for_manual_pr') {
+              const fallbackSummary =
+                cleanField(handoff.summary, 1000) ||
+                `⚠️ 沙箱运行未通过（${cleanField(handoff.outcome || handoff.reasonCode)}），未创建 PR。`;
+              await postComment(fallbackSummary);
+              process.exitCode = Number(handoff.exitCode) || 1;
             } else if (!allowRemote) {
-              const summary = `✅ AI 沙箱本地修复已通过先红后绿与门禁，patch 已导出至报告工件（当前未开启远端 PR 开关，未推送分支）。`;
+              const summary =
+                '✅ AI 沙箱本地修复已通过先红后绿与门禁，patch 已导出至报告工件（当前未开启远端 PR 开关，未推送分支）。';
               await postComment(summary);
               fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || '/dev/null', summary + '\n');
             } else {
-              const reportsRoot = path.resolve('.defect-triage', 'reports');
-              const patchAbs = path.resolve(String(result.patchFile));
-              if (!patchAbs.startsWith(reportsRoot + path.sep) || !patchAbs.endsWith('.patch') || !fs.existsSync(patchAbs)) {
-                throw new Error('Invalid patchFile path from sandbox result');
+              if (handoff.patchRelPath !== 'fix.patch') {
+                throw new Error('Unexpected patchRelPath in fix-handoff.json');
               }
+              const patchAbs = path.resolve(artifactRoot, handoff.patchRelPath);
+              if (
+                !patchAbs.startsWith(artifactRoot + path.sep) ||
+                !fs.existsSync(patchAbs) ||
+                fs.lstatSync(patchAbs).isSymbolicLink()
+              ) {
+                throw new Error('Invalid patch file in downloaded artifact');
+              }
+              const rootCauseHash = String(handoff.rootCauseHash || '').trim();
+              if (!/^[a-f0-9]{64}$/i.test(rootCauseHash)) {
+                throw new Error('Missing or invalid rootCauseHash in fix-handoff.json');
+              }
+
               const patchText = fs.readFileSync(patchAbs, 'utf8');
               const pv = validateExportedPatch(patchText, null);
               if (!pv.ok) throw new Error(`Patch re-validation failed: ${pv.reasonCode}`);
 
               const changedPaths = new Set();
-              for (const line of patchText.split('\n')) {
-                if (!line.startsWith('diff --git ')) continue;
-                const hp = parseDiffHeaderPaths(line);
-                if (!hp) throw new Error('Unparseable diff header in patch');
-                for (const p of [hp.oldPath, hp.newPath]) {
-                  const norm = normalizeRelPath(p);
-                  if (!norm || isProtectedPath(norm)) throw new Error(`Protected path in patch: ${p}`);
-                  changedPaths.add(norm);
-                }
+              for (const p of pv.files || []) {
+                const norm = normalizeRelPath(p);
+                if (!norm || isProtectedPath(norm)) throw new Error(`Protected path in patch: ${p}`);
+                changedPaths.add(norm);
               }
               if (changedPaths.size === 0 || changedPaths.size > 12) {
                 throw new Error('Unexpected patch file count');
               }
 
-              const branchName = String(result.branch || '');
+              const branchName = String(handoff.branch || '');
               if (!/^fix\/ai-defect-[a-zA-Z0-9-]{1,100}$/.test(branchName)) {
                 throw new Error('Unsafe generated branch name');
               }
@@ -399,9 +592,25 @@ jobs:
               const doApply = runGit(['apply', '--index', '--whitespace=nowarn', patchAbs]);
               if (doApply.code !== 0) throw new Error('git apply failed: ' + doApply.stderr.slice(-300));
 
-              const staged = runGit(['diff', '--cached', '--name-only']);
-              const stagedPaths = staged.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
-              if (stagedPaths.length === 0 || stagedPaths.some((p) => !changedPaths.has(p) || isProtectedPath(p))) {
+              const rawStaged = runGit(['-c', 'core.quotePath=false', 'diff', '--cached', '--raw', '-z']);
+              if (rawStaged.code !== 0) {
+                throw new Error('git diff --cached --raw -z failed: ' + rawStaged.stderr.slice(-300));
+              }
+              const stagedEntries = parseCachedRawZ(rawStaged.stdout);
+              const stagedPaths = new Set();
+              for (const entry of stagedEntries) {
+                const norm = normalizeRelPath(entry.path);
+                if (!norm || isProtectedPath(norm)) {
+                  throw new Error(`Protected or invalid staged path: ${entry.path}`);
+                }
+                stagedPaths.add(norm);
+              }
+              if (
+                stagedPaths.size === 0 ||
+                stagedPaths.size > 12 ||
+                stagedPaths.size !== changedPaths.size ||
+                [...stagedPaths].some((p) => !changedPaths.has(p))
+              ) {
                 throw new Error('Staged paths mismatch after patch apply');
               }
 
@@ -414,7 +623,7 @@ jobs:
 
               const pushArgs = [
                 '-c', 'credential.helper=',
-                '-c', 'credential.helper=!f() { echo username=x-access-token; echo "password=$DT_PUSH_TOKEN"; }; f',
+                '-c', 'credential.https://github.com.helper=!f() { test "$1" = get && printf "username=x-access-token\\npassword=%s\\n" "$DT_PUSH_TOKEN"; }; f',
                 'push', '-u', '--', 'origin', branchName,
               ];
               const pushed = runGit(pushArgs, { DT_PUSH_TOKEN: token });
@@ -422,21 +631,15 @@ jobs:
                 throw new Error('git push failed (exit ' + pushed.code + ')');
               }
 
-              const prBody = `## AI 缺陷修复（HITL 双卡点产出）\n\n- 根因哈希：\`${cleanField(result.rootCauseHash || '', 80)}\`\n- 变更文件数：${stagedPaths.length}\n- 先红后绿与门禁报告详见沙箱工件。\n\n> **Gate 2 人工合并声明**：本 PR 仅创建待审核，绝不自动合并。`;
+              const prBody = `## AI 缺陷修复（HITL 双卡点产出）\n\n- 根因哈希：\`${cleanField(rootCauseHash, 80)}\`\n- 变更文件数：${stagedPaths.size}\n- 先红后绿与门禁报告详见沙箱工件。\n\n> **Gate 2 人工合并声明**：本 PR 仅创建待审核，绝不自动合并。`;
               const pr = await createGithubPullRequestViaApi({
                 repoFullName,
                 baseBranch: 'main',
                 branchName,
-                title: `fix(ai-defect): ${cleanField(result.ticketId || 'sandbox fix', 100)}`,
+                title: `fix(ai-defect): ${cleanField(handoff.ticketId || 'sandbox fix', 100)}`,
                 body: prBody,
                 token,
               });
-              result.outcome = 'pr_created';
-              result.status = 'awaiting_human_pr_merge';
-              result.prUrl = pr.prUrl;
-              result.prNumber = pr.prNumber;
-              result.pushed = true;
-              fs.writeFileSync('.defect-triage/fix-result.json', JSON.stringify(result, null, 2) + '\n');
 
               const summary = `✅ AI 沙箱修复已全绿（先红后绿 TDD + 全量门禁通过），已创建待 Review PR：${cleanField(pr.prUrl || '', 300)}\n\n> **Gate 2**：请研发人工审核并决定是否合并，系统不会自动合并。`;
               await postComment(summary);
@@ -448,15 +651,3 @@ jobs:
             process.exitCode = 1;
           }
           EOF
-
-      - name: Upload sandbox reports, patches and logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: defect-triage-fix-reports-${{ github.event.issue.number || github.event.inputs.issue_number || github.run_id }}
-          path: |
-            .defect-triage/reports/
-            .defect-triage/fix-result.json
-            .defect-triage/fix-exit-code.txt
-          if-no-files-found: ignore
-          retention-days: 30

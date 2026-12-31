@@ -1493,6 +1493,112 @@ describe('PreorderVisualTriageService 状态/归档/超时/合单加固回归', 
     });
   });
 
+  it('prepareConfirmLink rolls back whole batch via changes()=0 when ordered_qty is concurrently modified on a confirmed order', async () => {
+    const f = await makeReadyFixture({ status: 'confirmed', qty: 4 });
+    const svc = new PreorderVisualTriageService(db);
+    const prepared = await svc.prepareConfirmLink({ resultId: f.resultId, variantId: f.vId });
+
+    // 并发请求在 confirmLink 落库前修改了订单行 ordered_qty（4 -> 7）
+    await db.prepare('UPDATE order_lines SET ordered_qty = 7 WHERE id = ?').bind(f.lineId).run();
+
+    await expect(db.batch(prepared.statements)).rejects.toSatisfy((err) =>
+      isPreviousWriteAssertionError(err)
+    );
+
+    const triage = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(f.resultId)
+      .first();
+    expect(triage.status).toBe('ready');
+    const line = await db
+      .prepare('SELECT variant_id, ordered_qty FROM order_lines WHERE id = ?')
+      .bind(f.lineId)
+      .first();
+    expect(line.variant_id).toBeNull();
+    expect(Number(line.ordered_qty)).toBe(7);
+    const inv = await db
+      .prepare('SELECT reserved FROM inventory_balances WHERE variant_id = ?')
+      .bind(f.vId)
+      .first();
+    expect(Number(inv.reserved)).toBe(0);
+    const resRows = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM order_line_reservations WHERE order_line_id = ?')
+      .bind(f.lineId)
+      .first();
+    expect(Number(resRows.cnt)).toBe(0);
+  });
+
+  it('prepareConfirmSourcing and prepareRerun enforce SQL-level active order guard on concurrent void/archive while allowing production orders', async () => {
+    const svc = new PreorderVisualTriageService(db);
+
+    // 并发作废订单 -> prepareConfirmSourcing SQL 守卫触发 changes()=0 回滚
+    const fSrc = await makeReadyFixture({ status: 'confirmed' });
+    const preparedSrc = await svc.prepareConfirmSourcing({
+      resultId: fSrc.resultId,
+      note: '并发作废寻源测试',
+    });
+    await db.prepare("UPDATE orders SET status = 'void' WHERE id = ?").bind(fSrc.orderId).run();
+    await expect(db.batch(preparedSrc.statements)).rejects.toSatisfy((err) =>
+      isPreviousWriteAssertionError(err)
+    );
+    const srcRow = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(fSrc.resultId)
+      .first();
+    expect(srcRow.status).toBe('ready');
+
+    // 并发归档订单 -> prepareRerun SQL 守卫触发 changes()=0 回滚，且不写入新 Outbox
+    const fRerun = await makeReadyFixture({ status: 'pending' });
+    const preparedRerun = await svc.prepareRerun({
+      resultId: fRerun.resultId,
+      note: '并发归档重跑测试',
+    });
+    await db
+      .prepare('UPDATE orders SET archived_at = ? WHERE id = ?')
+      .bind(NOW, fRerun.orderId)
+      .run();
+    await expect(db.batch(preparedRerun.statements)).rejects.toSatisfy((err) =>
+      isPreviousWriteAssertionError(err)
+    );
+    const rerunRow = await db
+      .prepare('SELECT status, run_seq FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(fRerun.resultId)
+      .first();
+    expect(rerunRow.status).toBe('ready');
+    expect(Number(rerunRow.run_seq)).toBe(1);
+    const rerunEvents = await db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM domain_outbox WHERE aggregate_id = ? AND event_type = 'preorder_visual_triage_requested'"
+      )
+      .bind(fRerun.orderId)
+      .first();
+    expect(Number(rerunEvents.cnt)).toBe(0);
+
+    // production 状态属于活跃态（与前置内存校验一致），confirmSourcing 与 rerun 均可正常落库
+    const fProd = await makeReadyFixture({ status: 'production' });
+    const prodSrc = await svc.prepareConfirmSourcing({ resultId: fProd.resultId });
+    await db.batch(prodSrc.statements);
+    expect(
+      (
+        await db
+          .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+          .bind(fProd.resultId)
+          .first()
+      ).status
+    ).toBe('sourcing_confirmed');
+
+    const prodRerun = await svc.prepareRerun({ resultId: fProd.resultId });
+    await db.batch(prodRerun.statements);
+    expect(
+      (
+        await db
+          .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+          .bind(fProd.resultId)
+          .first()
+      ).status
+    ).toBe('pending');
+  });
+
   it('excludes archived orders from queue/list/Outbox consumption and skips bound or cancelled lines in Outbox', async () => {
     const active = await makeReadyFixture({ status: 'pending' });
     const archived = await makeReadyFixture({ status: 'pending' });

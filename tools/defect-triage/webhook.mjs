@@ -12,12 +12,8 @@ import { StateStore } from './state-store.mjs';
 import { adaptWebhookPayload } from './adapters.mjs';
 import { TICKET_STATUS } from './ticket-status.mjs';
 
-const SIGNATURE_HEADERS = [
-  'x-hub-signature-256',
-  'x-defect-signature',
-  'x-signature-256',
-  'x-lark-signature',
-];
+const NATIVE_BODY_ONLY_SIGNATURE_HEADERS = ['x-hub-signature-256', 'x-lark-signature'];
+const CUSTOM_SIGNATURE_HEADERS = ['x-defect-signature', 'x-signature-256'];
 
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
@@ -25,6 +21,23 @@ function sha256Hex(buf) {
 
 export function computeHmacSha256(rawBody, secret) {
   return crypto.createHmac('sha256', String(secret)).update(rawBody).digest('hex');
+}
+
+/**
+ * 计算带时间戳绑定的自定义 Webhook HMAC-SHA256：HMAC(secret, `${timestamp}.${rawBody}`)。
+ */
+export function computeTimestampedHmacSha256(timestamp, rawBody, secret) {
+  const ts = String(timestamp ?? '').trim();
+  const bodyBuf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody ?? ''), 'utf8');
+  return crypto
+    .createHmac('sha256', String(secret))
+    .update(Buffer.concat([Buffer.from(`${ts}.`, 'utf8'), bodyBuf]))
+    .digest('hex');
+}
+
+function getNormalizedHeader(lowerHeaders, name) {
+  const v = lowerHeaders[name];
+  return Array.isArray(v) ? v[0] : v;
 }
 
 /**
@@ -36,9 +49,7 @@ export function isWebhookTimestampFresh(headers = {}, nowMs = Date.now(), window
   for (const [key, value] of Object.entries(headers || {})) {
     lowerHeaders[String(key).toLowerCase()] = value;
   }
-  const rawTs = Array.isArray(lowerHeaders['x-defect-timestamp'])
-    ? lowerHeaders['x-defect-timestamp'][0]
-    : lowerHeaders['x-defect-timestamp'];
+  const rawTs = getNormalizedHeader(lowerHeaders, 'x-defect-timestamp');
   if (rawTs === undefined || rawTs === null) return true;
   const trimmed = String(rawTs).trim();
   if (!/^\d+(\.\d+)?$/.test(trimmed)) return false;
@@ -48,27 +59,62 @@ export function isWebhookTimestampFresh(headers = {}, nowMs = Date.now(), window
   return Math.abs(Number(nowMs) - tsMs) <= windowMs;
 }
 
-export function verifyWebhookSignature({ rawBody, headers = {}, secret, nowMs = Date.now() }) {
+function matchesExpectedDigest(rawValue, expectedBuf) {
+  const values = Array.isArray(rawValue) ? rawValue : [rawValue];
+  for (const entry of values) {
+    if (typeof entry !== 'string') continue;
+    const trimmed = entry.trim();
+    const hex = trimmed.startsWith('sha256=') ? trimmed.slice('sha256='.length) : trimmed;
+    if (!/^[a-fA-F0-9]{64}$/.test(hex)) continue;
+    const providedBuf = Buffer.from(hex, 'hex');
+    if (providedBuf.length !== 32) continue;
+    if (crypto.timingSafeEqual(expectedBuf, providedBuf)) return true;
+  }
+  return false;
+}
+
+export function verifyWebhookSignature({
+  rawBody,
+  headers = {},
+  secret,
+  nowMs = Date.now(),
+  requireTimestamp = false,
+}) {
   if (!secret) return false;
   if (!isWebhookTimestampFresh(headers, nowMs)) return false;
   const bodyBuf = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(String(rawBody ?? ''), 'utf8');
-  const expectedBuf = crypto.createHmac('sha256', secret).update(bodyBuf).digest();
   const lowerHeaders = {};
   for (const [key, value] of Object.entries(headers || {})) {
     lowerHeaders[String(key).toLowerCase()] = value;
   }
-  for (const headerName of SIGNATURE_HEADERS) {
-    const rawValue = lowerHeaders[headerName];
-    const values = Array.isArray(rawValue) ? rawValue : [rawValue];
-    for (const entry of values) {
-      if (typeof entry !== 'string') continue;
-      const trimmed = entry.trim();
-      const hex = trimmed.startsWith('sha256=') ? trimmed.slice('sha256='.length) : trimmed;
-      if (!/^[a-fA-F0-9]{64}$/.test(hex)) continue;
-      const providedBuf = Buffer.from(hex, 'hex');
-      if (providedBuf.length !== 32) continue;
-      if (crypto.timingSafeEqual(expectedBuf, providedBuf)) return true;
+
+  const rawTs = getNormalizedHeader(lowerHeaders, 'x-defect-timestamp');
+  const hasTimestamp = rawTs !== undefined && rawTs !== null;
+  const trimmedTs = hasTimestamp ? String(rawTs).trim() : '';
+
+  const bodyOnlyExpected = crypto.createHmac('sha256', secret).update(bodyBuf).digest();
+
+  // GitHub / 飞书等原生签名头按原生 rawBody 协议验签（如同时携带过期 x-defect-timestamp 上方已拦截）
+  for (const headerName of NATIVE_BODY_ONLY_SIGNATURE_HEADERS) {
+    if (matchesExpectedDigest(lowerHeaders[headerName], bodyOnlyExpected)) return true;
+  }
+
+  // 自定义签名头：当携带 x-defect-timestamp 时，强制将 timestamp 纳入 HMAC(`${ts}.${rawBody}`)防改头重放
+  if (hasTimestamp) {
+    const tsExpected = crypto
+      .createHmac('sha256', secret)
+      .update(Buffer.concat([Buffer.from(`${trimmedTs}.`, 'utf8'), bodyBuf]))
+      .digest();
+    for (const headerName of CUSTOM_SIGNATURE_HEADERS) {
+      if (matchesExpectedDigest(lowerHeaders[headerName], tsExpected)) return true;
     }
+    return false;
+  }
+
+  if (requireTimestamp) return false;
+
+  for (const headerName of CUSTOM_SIGNATURE_HEADERS) {
+    if (matchesExpectedDigest(lowerHeaders[headerName], bodyOnlyExpected)) return true;
   }
   return false;
 }
@@ -181,6 +227,7 @@ export function createDefectWebhookServer(options = {}) {
   const logger = options.logger || console;
   const handlerTimeoutMs =
     Number(options.handlerTimeoutMs) > 0 ? Number(options.handlerTimeoutMs) : 30000;
+  const requireTimestamp = Boolean(options.requireTimestamp);
 
   const stateStore =
     options.stateStore ||
@@ -274,7 +321,14 @@ export function createDefectWebhookServer(options = {}) {
 
       if (finished || rawBuf === null) return;
 
-      if (!verifyWebhookSignature({ rawBody: rawBuf, headers: req.headers, secret })) {
+      if (
+        !verifyWebhookSignature({
+          rawBody: rawBuf,
+          headers: req.headers,
+          secret,
+          requireTimestamp,
+        })
+      ) {
         sendJson(401, { ok: false, error: 'invalid_signature' });
         return;
       }

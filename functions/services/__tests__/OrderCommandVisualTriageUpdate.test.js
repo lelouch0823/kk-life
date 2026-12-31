@@ -72,13 +72,14 @@ async function insertTriageRow({
   imageFileId,
   status,
   reviewedBy = null,
+  resolvedVariantId = null,
 }) {
   await db
     .prepare(
-      `INSERT INTO preorder_visual_triage_results (id, order_id, order_line_id, image_file_id, status, reviewed_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO preorder_visual_triage_results (id, order_id, order_line_id, image_file_id, status, reviewed_by, resolved_variant_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .bind(resultId, orderId, lineId, imageFileId, status, reviewedBy, NOW, NOW)
+    .bind(resultId, orderId, lineId, imageFileId, status, reviewedBy, resolvedVariantId, NOW, NOW)
     .run();
 }
 
@@ -401,12 +402,26 @@ describe('OrderCommandService 显式行重写的视觉预审保留与重建', ()
     expect(events2.results).toHaveLength(1);
   });
 
-  it('buildOrderUpdateVisualTriageStatements 保留换图的 linked 卡且严格服从预算裁剪', async () => {
+  it('buildOrderUpdateVisualTriageStatements 保留仍绑定的 linked 卡，且在预算边界绝不超限（含 98 基础语句边界）', async () => {
     const lineLinked = uid('lLink');
     const lineNew = uid('lNew');
+    const lineStale = uid('lStale');
+    const pId = uid('prodKeep');
+    const vId = uid('varKeep');
+    await db
+      .prepare('INSERT INTO products (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .bind(pId, '保留商品2', NOW, NOW)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, status, created_at, updated_at) VALUES (?, ?, 'SKU-KEEP2', 1000, 'active', ?, ?)"
+      )
+      .bind(vId, pId, NOW, NOW)
+      .run();
+
     const { orderId, fileId: fileA } = await seedOrderFixture({
       lineSpecs: [
-        { id: lineLinked, variantId: null, name: '行1', quantity: 1 },
+        { id: lineLinked, productId: pId, variantId: vId, name: '行1', quantity: 1 },
         { id: lineNew, variantId: null, name: '行2', quantity: 1 },
       ],
     });
@@ -416,6 +431,7 @@ describe('OrderCommandService 显式行重写的视觉预审保留与重建', ()
       lineId: lineLinked,
       imageFileId: fileA,
       status: 'linked',
+      resolvedVariantId: vId,
     });
     const fileB = uid('fileB2');
     await db
@@ -426,10 +442,10 @@ describe('OrderCommandService 显式行重写的视觉预审保留与重建', ()
       .run();
 
     const lines = [
-      { id: lineLinked, variantId: null, mainImageId: fileB },
+      { id: lineLinked, variantId: vId, mainImageId: fileB },
       { id: lineNew, variantId: null, mainImageId: fileB },
     ];
-    // linked 卡即使换图也保留，但新行需要新建 -> 只有 1 个 targetsToCreate
+    // 仍处未取消已绑定且变体匹配的 linked 卡即使换图也保留，仅新无标行需要新建占位
     const sync1 = await buildOrderUpdateVisualTriageStatements(db, {
       orderId,
       normalizedLines: lines,
@@ -440,7 +456,7 @@ describe('OrderCommandService 显式行重写的视觉预审保留与重建', ()
     expect(sync1.statements).toHaveLength(1); // 仅 1 条新行占位 INSERT（无清理语句）
     expect(sync1.outboxStatements).toHaveLength(2); // outbox 事件 + consumer job
 
-    // 预算不足时连占位+Outbox(3条)都放不下 -> 全部省略且不产生 Outbox
+    // 预算不足以容纳占位+Outbox(3条) -> 全部省略且不产生 Outbox
     const sync2 = await buildOrderUpdateVisualTriageStatements(db, {
       orderId,
       normalizedLines: lines,
@@ -450,6 +466,280 @@ describe('OrderCommandService 显式行重写的视觉预审保留与重建', ()
     });
     expect(sync2.statements).toHaveLength(0);
     expect(sync2.outboxStatements).toHaveLength(0);
+
+    // 模拟存在待清理孤儿卡且总剩余预算为 0（如 98 条基础语句 + 2 条幂等槽位）-> 安全降级为 0 条，绝不突破 100 触发 400
+    await insertTriageRow({
+      resultId: uid('triOrphan'),
+      orderId,
+      lineId: lineStale,
+      imageFileId: fileA,
+      status: 'ready',
+    });
+    const syncZeroBudget = await buildOrderUpdateVisualTriageStatements(db, {
+      orderId,
+      normalizedLines: lines,
+      headerImageId: fileB,
+      maxStatementBudget: 2,
+      extraStatementSlots: 2,
+    });
+    expect(syncZeroBudget.statements.length + syncZeroBudget.outboxStatements.length).toBe(0);
+    expect(syncZeroBudget.orphanedRemovedCount).toBe(0);
+
+    // 预算恰好剩余 1 条（maxStatementBudget=3, extraStatementSlots=2）-> 优先执行 1 条清理语句，省略新建
+    const syncOneBudget = await buildOrderUpdateVisualTriageStatements(db, {
+      orderId,
+      normalizedLines: lines,
+      headerImageId: fileB,
+      maxStatementBudget: 3,
+      extraStatementSlots: 2,
+    });
+    expect(syncOneBudget.statements).toHaveLength(1);
+    expect(syncOneBudget.outboxStatements).toHaveLength(0);
+    expect(syncOneBudget.orphanedRemovedCount).toBe(1);
+  });
+
+  it('解绑 SKU 后旧 linked 卡被清理并按需为无标实拍行重建 pending 占位与 Outbox；取消行或换绑其他 SKU 也清理旧 linked 卡', async () => {
+    const lineId = uid('unbindLine');
+    const pId = uid('prodUnbind');
+    const v1 = uid('varUnbind1');
+    const v2 = uid('varUnbind2');
+    await db
+      .prepare('INSERT INTO products (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)')
+      .bind(pId, '解绑测试商品', NOW, NOW)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, status, created_at, updated_at) VALUES (?, ?, 'SKU-UB1', 800, 'active', ?, ?), (?, ?, 'SKU-UB2', 900, 'active', ?, ?)"
+      )
+      .bind(v1, pId, NOW, NOW, v2, pId, NOW, NOW)
+      .run();
+
+    const { orderId, fileId } = await seedOrderFixture({
+      lineSpecs: [{ id: lineId, productId: pId, variantId: v1, name: '原已关联行', quantity: 2 }],
+    });
+    await db
+      .prepare('UPDATE orders SET product_id = ?, variant_id = ? WHERE id = ?')
+      .bind(pId, v1, orderId)
+      .run();
+    const oldTriageId = uid('triLinkedOld');
+    await insertTriageRow({
+      resultId: oldTriageId,
+      orderId,
+      lineId,
+      imageFileId: fileId,
+      status: 'linked',
+      reviewedBy: '买手甲',
+      resolvedVariantId: v1,
+    });
+
+    const orderRepo = new OrderRepository(db);
+    const cmdSvc = new OrderCommandService(db);
+    const order = await orderRepo.findById(orderId);
+    // 非显式将订单行解绑回无标
+    const prepared = await cmdSvc.prepareManagedOrderUpdateBatch({
+      order,
+      finalUpdates: {},
+      payloadProductId: null,
+      normalizedVariantId: null,
+      allowedFields: [],
+      actor: { type: 'admin', id: 'admin-1', name: 'Admin' },
+      extraStatementSlots: 2,
+    });
+    expect(prepared.hasMutations).toBe(true);
+    await db.batch(prepared.statements);
+
+    const triAfterUnbind = await db
+      .prepare('SELECT id, status, image_file_id, resolved_variant_id FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(orderId)
+      .all();
+    expect(triAfterUnbind.results).toHaveLength(1);
+    expect(triAfterUnbind.results[0].id).not.toBe(oldTriageId);
+    expect(triAfterUnbind.results[0]).toMatchObject({
+      status: 'pending',
+      image_file_id: fileId,
+      resolved_variant_id: null,
+    });
+
+    const events = await db
+      .prepare(
+        "SELECT id FROM domain_outbox WHERE aggregate_id = ? AND event_type = 'preorder_visual_triage_requested'"
+      )
+      .bind(orderId)
+      .all();
+    expect(events.results).toHaveLength(1);
+
+    // 换绑为另一个 SKU (v2) 或已取消行：旧 linked(v1) 卡同样必须清理且不重建 pending
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'linked', resolved_variant_id = ? WHERE order_id = ?")
+      .bind(v1, orderId)
+      .run();
+    const rebindSync = await buildOrderUpdateVisualTriageStatements(db, {
+      orderId,
+      normalizedLines: [{ id: lineId, variantId: v2, mainImageId: fileId }],
+      headerImageId: fileId,
+      maxStatementBudget: 20,
+      extraStatementSlots: 2,
+    });
+    expect(rebindSync.statements).toHaveLength(1); // 仅 1 条 DELETE，无新建占位
+    expect(rebindSync.outboxStatements).toHaveLength(0);
+
+    const cancelSync = await buildOrderUpdateVisualTriageStatements(db, {
+      orderId,
+      normalizedLines: [
+        { id: lineId, variantId: v1, mainImageId: fileId, displayStatus: 'cancelled' },
+      ],
+      headerImageId: fileId,
+      maxStatementBudget: 20,
+      extraStatementSlots: 2,
+    });
+    expect(cancelSync.statements).toHaveLength(1); // 仅 1 条 DELETE
+    expect(cancelSync.outboxStatements).toHaveLength(0);
+  });
+
+  it('清空附件 fileIds: []、显式行不带图且未传 fileIds 或改外链时清理旧非 linked 预审卡且不重建占位', async () => {
+    // 场景 1：非显式更新清空附件 fileIds: []
+    const line1 = uid('clearImgLine');
+    const { orderId: ord1, fileId: file1 } = await seedOrderFixture({
+      lineSpecs: [{ id: line1, variantId: null, name: '清空附件行', quantity: 2 }],
+    });
+    await db
+      .prepare(
+        "INSERT INTO order_files (id, order_id, file_id, section, sort_order, added_at) VALUES (?, ?, ?, 'product', 0, ?)"
+      )
+      .bind(uid('of'), ord1, file1, NOW)
+      .run();
+    await insertTriageRow({
+      resultId: uid('triClear1'),
+      orderId: ord1,
+      lineId: line1,
+      imageFileId: file1,
+      status: 'sourcing_confirmed',
+    });
+
+    const orderRepo = new OrderRepository(db);
+    const cmdSvc = new OrderCommandService(db);
+    const order1 = await orderRepo.findById(ord1);
+    const p1 = await cmdSvc.prepareManagedOrderUpdateBatch({
+      order: order1,
+      finalUpdates: {},
+      fileIds: [],
+      allowedFields: [],
+      actor: { type: 'admin', id: 'admin-1', name: 'Admin' },
+      extraStatementSlots: 2,
+    });
+    await db.batch(p1.statements);
+
+    const tri1 = await db
+      .prepare('SELECT id FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(ord1)
+      .all();
+    expect(tri1.results).toHaveLength(0);
+    const line1After = await db
+      .prepare('SELECT snapshot_image FROM order_lines WHERE id = ?')
+      .bind(line1)
+      .first();
+    expect(line1After.snapshot_image).toBeNull();
+
+    // 场景 2：显式行重写未带 mainImageId 且未传 fileIds（mutations.js 落库 snapshot_image = NULL），旧非 linked 卡同步清理
+    const line2 = uid('explicitNoImgLine');
+    const { orderId: ord2, fileId: file2 } = await seedOrderFixture({
+      lineSpecs: [{ id: line2, variantId: null, name: '显式去图行', quantity: 2 }],
+    });
+    await insertTriageRow({
+      resultId: uid('triClear2'),
+      orderId: ord2,
+      lineId: line2,
+      imageFileId: file2,
+      status: 'ready',
+    });
+    const order2 = await orderRepo.findById(ord2);
+    const p2 = await cmdSvc.prepareManagedOrderUpdateBatch({
+      order: order2,
+      finalUpdates: {
+        lines: [{ id: line2, variantId: null, name: '显式去图行', quantity: 3 }],
+      },
+      allowedFields: ['lines'],
+      actor: { type: 'admin', id: 'admin-1', name: 'Admin' },
+      extraStatementSlots: 2,
+    });
+    await db.batch(p2.statements);
+
+    const line2After = await db
+      .prepare('SELECT snapshot_image FROM order_lines WHERE id = ?')
+      .bind(line2)
+      .first();
+    expect(line2After.snapshot_image).toBeNull();
+    const tri2 = await db
+      .prepare('SELECT id FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(ord2)
+      .all();
+    expect(tri2.results).toHaveLength(0);
+
+    // 场景 3：改外链 URL 时清理旧非 linked 卡且不重建
+    const line3 = uid('extImgLine');
+    const { orderId: ord3, fileId: file3 } = await seedOrderFixture({
+      lineSpecs: [{ id: line3, variantId: null, name: '外链行', quantity: 1 }],
+    });
+    await insertTriageRow({
+      resultId: uid('triClear3'),
+      orderId: ord3,
+      lineId: line3,
+      imageFileId: file3,
+      status: 'pending',
+    });
+    const extSync = await buildOrderUpdateVisualTriageStatements(db, {
+      orderId: ord3,
+      normalizedLines: [
+        { id: line3, variantId: null, mainImageId: 'https://cdn.example.com/photo.jpg' },
+      ],
+      headerImageId: 'https://cdn.example.com/photo.jpg',
+      maxStatementBudget: 20,
+      extraStatementSlots: 2,
+    });
+    expect(extSync.statements).toHaveLength(1);
+    expect(extSync.outboxStatements).toHaveLength(0);
+    await db.batch(extSync.statements);
+    const tri3 = await db
+      .prepare('SELECT id FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(ord3)
+      .all();
+    expect(tri3.results).toHaveLength(0);
+  });
+
+  it('非显式更新透传行级 cancelled_qty > 0，清理部分取消行的旧非 linked 卡且不重建占位', async () => {
+    const lineId = uid('partCancelLine');
+    const { orderId, fileId } = await seedOrderFixture({
+      lineSpecs: [{ id: lineId, variantId: null, name: '部分取消行', quantity: 5 }],
+    });
+    await db
+      .prepare('UPDATE order_lines SET cancelled_qty = 2 WHERE id = ?')
+      .bind(lineId)
+      .run();
+    await insertTriageRow({
+      resultId: uid('triPartCancel'),
+      orderId,
+      lineId,
+      imageFileId: fileId,
+      status: 'ready',
+    });
+
+    const orderRepo = new OrderRepository(db);
+    const cmdSvc = new OrderCommandService(db);
+    const order = await orderRepo.findById(orderId);
+    const prepared = await cmdSvc.prepareManagedOrderUpdateBatch({
+      order,
+      finalUpdates: { remark: '仅改备注触发同步' },
+      allowedFields: ['remark'],
+      actor: { type: 'admin', id: 'admin-1', name: 'Admin' },
+      extraStatementSlots: 2,
+    });
+    await db.batch(prepared.statements);
+
+    const tri = await db
+      .prepare('SELECT id FROM preorder_visual_triage_results WHERE order_id = ?')
+      .bind(orderId)
+      .all();
+    expect(tri.results).toHaveLength(0);
   });
 });
 

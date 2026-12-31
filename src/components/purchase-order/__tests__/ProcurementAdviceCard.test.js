@@ -574,6 +574,8 @@ describe('ProcurementAdviceCard', () => {
     const qtyEl = wrapper.get('[data-testid="procurement-advice-baseline-qty"]');
     expect(qtyEl.text()).toContain('无解');
     expect(qtyEl.text()).not.toContain('0');
+    expect(qtyEl.classes()).toContain('text-xs');
+    expect(qtyEl.classes()).not.toContain('text-lg');
     expect(wrapper.text()).not.toContain('原始 13 · 已按 MOQ/箱规对齐');
 
     await wrapper.get('[data-testid="procurement-advice-breakdown-toggle"]').trigger('click');
@@ -594,5 +596,132 @@ describe('ProcurementAdviceCard', () => {
     expect(wrapper.get('[data-testid="procurement-advice-error"]').text()).toContain(
       'ADVICE_QUOTA_EXHAUSTED'
     );
+  });
+
+  it('degrades gracefully when res.json() throws and prioritizes json.error over json.message on !res.ok', async () => {
+    mockRequestAuth
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({
+          success: true,
+          data: buildData(),
+          error: 'PRIMARY_ERROR_CODE',
+          message: 'secondary message',
+        }),
+      });
+
+    const wrapper = mount(ProcurementAdviceCard, { props: { items: defaultItems } });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="procurement-advice-error"]').text()).toContain(
+      zhPurchaseOrder.advice.loadFailed
+    );
+
+    await wrapper.get('[data-testid="procurement-advice-retry"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="procurement-advice-baseline"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="procurement-advice-error"]').text()).toContain(
+      'PRIMARY_ERROR_CODE'
+    );
+  });
+
+  it('does not abort an in-flight refresh=1 request when expanding from collapsed state', async () => {
+    let resolveRefresh = null;
+    let refreshSignal = null;
+    mockRequestAuth.mockImplementation(
+      (_url, options) =>
+        new Promise((resolve, reject) => {
+          refreshSignal = options.signal;
+          resolveRefresh = resolve;
+          options.signal?.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        })
+    );
+
+    const wrapper = mount(ProcurementAdviceCard, {
+      props: { items: defaultItems, defaultCollapsed: true },
+    });
+    await flushPromises();
+    expect(mockRequestAuth).not.toHaveBeenCalled();
+
+    // 折叠态点击刷新发起 refresh=1
+    await wrapper.get('[data-testid="procurement-advice-refresh"]').trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(1);
+    expect(
+      new URL(mockRequestAuth.mock.calls[0][0], 'http://localhost').searchParams.get('refresh')
+    ).toBe('1');
+    expect(refreshSignal.aborted).toBe(false);
+
+    // 请求在途中展开卡片：不能 abort 掉 refresh=1，也不能发起第二个普通查询
+    await wrapper.get('[data-testid="procurement-advice-toggle"]').trigger('click');
+    await wrapper.vm.$nextTick();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(1);
+    expect(refreshSignal.aborted).toBe(false);
+
+    // refresh=1 返回后直接展示结果
+    resolveRefresh(okResponse(buildData({ baselineQty: 77 })));
+    await flushPromises();
+    expect(wrapper.get('[data-testid="procurement-advice-baseline-qty"]').text()).toContain('77');
+    expect(wrapper.get('[data-testid="procurement-advice-baseline-qty"]').classes()).toContain(
+      'text-lg'
+    );
+    expect(wrapper.get('[data-testid="procurement-advice-baseline-qty"]').classes()).not.toContain(
+      'text-xs'
+    );
+  });
+
+  it('preserves selected item when props.items reference changes but still contains current item key', async () => {
+    mockRequestAuth.mockResolvedValue(okResponse(buildData()));
+    const wrapper = mount(ProcurementAdviceCard, {
+      props: {
+        items: [
+          { productId: 'p1', variantId: 'v1', name: 'A' },
+          { productId: 'p2', variantId: 'v2', name: 'B' },
+        ],
+      },
+    });
+    await flushPromises();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(1);
+
+    // 选中第二项 p2:v2
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '1');
+    await flushPromises();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(2);
+    expect(
+      new URL(mockRequestAuth.mock.calls[1][0], 'http://localhost').searchParams.get('productId')
+    ).toBe('p2');
+
+    // 父组件刷新列表产生新数组引用，且 p2:v2 移到下标 2：仍保留选中 p2:v2 且不重复发请求
+    await wrapper.setProps({
+      items: [
+        { productId: 'p0', variantId: 'v0', name: '新增前置项' },
+        { productId: 'p1', variantId: 'v1', name: 'A' },
+        { productId: 'p2', variantId: 'v2', name: 'B（更新名称）' },
+      ],
+    });
+    await flushPromises();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(2);
+    expect(wrapper.findComponent(Select).props('modelValue')).toBe('2');
+
+    // 新数组不再包含 p2:v2 → 回退到 0 并加载新第 0 项
+    await wrapper.setProps({
+      items: [{ productId: 'p9', variantId: 'v9', name: '全新商品' }],
+    });
+    await flushPromises();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(3);
+    expect(
+      new URL(mockRequestAuth.mock.calls[2][0], 'http://localhost').searchParams.get('productId')
+    ).toBe('p9');
   });
 });

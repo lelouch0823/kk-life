@@ -109,6 +109,7 @@ export function adaptWebhookPayload({
         label,
         isApprovalLabel: label === 'hitl:approved-fix',
         actor: String(payload.sender?.login || ''),
+        actorType: payload.sender?.type ? String(payload.sender.type) : null,
         labels: ticket.labels,
         ticket,
         labelAppliedAt: eventLabelTime,

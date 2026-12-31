@@ -6,7 +6,7 @@ const isAbortError = (err) =>
   Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
 
 /**
- * 计算预检请求 payload 的身份签名（含门店与各行商品/规格/数量/交期）。
+ * 计算预检请求 payload 的身份签名（含门店、顶层交期与各行商品/规格/数量/交期）。
  * 只有当前表单与最近成功返回的预检签名完全一致时，才允许展示/采纳该结果。
  */
 export function signatureOfPrecheckPayload(payload) {
@@ -14,6 +14,7 @@ export function signatureOfPrecheckPayload(payload) {
   const rawLines = Array.isArray(payload.lines) ? payload.lines : [];
   return JSON.stringify({
     storeId: payload.storeId || null,
+    deadline: payload.deadline || '',
     lines: rawLines.map((line) => ({
       key: line?.key ?? line?.lineKey ?? '',
       productId: line?.productId || null,
@@ -90,7 +91,8 @@ export function usePreorderPrecheck(options = {}) {
     }
 
     if (!payload || typeof payload !== 'object') {
-      return clearPrecheck();
+      clearPrecheck();
+      return null;
     }
 
     const payloadSignature = signatureOfPrecheckPayload(payload);

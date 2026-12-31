@@ -285,10 +285,18 @@ const visible = computed(() => lines.value.length > 0 || props.loading);
 
 const maxSeverity = computed(() => {
   if (props.result?.summary?.maxSeverity) return props.result.summary.maxSeverity;
+  if (props.loading && !props.result?.summary) return 'loading';
   return 'ok';
 });
 
 const severityMeta = computed(() => {
+  if (maxSeverity.value === 'loading') {
+    return {
+      badgeClass: 'border-(--border-color) bg-(--bg-muted) text-(--text-secondary)',
+      icon: 'clock',
+      label: t('common.loading', '加载中...'),
+    };
+  }
   if (maxSeverity.value === 'redline') {
     return {
       badgeClass: 'border-(--border-danger) bg-(--color-danger-bg) text-(--color-danger-text)',
