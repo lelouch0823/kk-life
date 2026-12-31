@@ -80,7 +80,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 | 目录 | 职责与定位 |
 |---|---|
 | `shared/utils/` | 跨前后端纯逻辑工具层（必须保持纯净，无框架/运行时耦合） |
-| `migrations/` | D1 数据库 Schema 唯一真源（当前终态已同步至 `0130_`，新迁移按目录最大前缀顺序递增，提交前必经 `init-database-bootstrap-consistency.test.js` 全量规范化对拍） |
+| `migrations/` | D1 数据库 Schema 唯一真源（当前终态已同步至 `0133_`，新迁移按目录最大前缀顺序递增，提交前必经 `init-database-bootstrap-consistency.test.js` 全量规范化对拍） |
 | `policy/` | OPA 鉴权策略真源（`authz.rego`、`metadata.json`、`tests/`），编译产物输出至 `functions/lib/authz/generated/policy-artifact.{js,wasm}` |
 | `scripts/qa/` | 静态契约与工程门禁脚本（聚合入口 `pnpm qa:all`） |
 | `test/`、`e2e/` | 后端/集成/real-api 测试套件（`vitest.real-api.config.js` 独立分层防假绿）与 Playwright E2E 冒烟测试 |
@@ -147,7 +147,7 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 ### 4.3 D1 数据库、迁移与 Schema 治理
 
-1. **迁移唯一真源**：Schema 一切以 `migrations/` 为准（当前终态同步至 `0130_`，新迁移按目录最大前缀递增；提交前必跑 `pnpm db:migrations:check-prefix` 与 `pnpm qa:check-db-guardrails`，严禁在 `scripts/migrations/` 新增 `.sql`）；`scripts/init-database.sql` 与 `functions/types/entities.ts`（含 `DatabaseTableRowMap` 全表映射）同步至最新终态并受 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 全量规范化对拍（列/类型/非空/默认值/FK/CHECK/索引完整 SQL/触发器与视图体/78 条标准品类树种子行/TS 可空性）强约束（**仍以 `migrations/` 为 Schema 唯一真源**）。
+1. **迁移唯一真源**：Schema 一切以 `migrations/` 为准（当前终态同步至 `0133_`，新迁移按目录最大前缀递增；提交前必跑 `pnpm db:migrations:check-prefix` 与 `pnpm qa:check-db-guardrails`，严禁在 `scripts/migrations/` 新增 `.sql`）；`scripts/init-database.sql` 与 `functions/types/entities.ts`（含 `DatabaseTableRowMap` 全表映射）同步至最新终态并受 `scripts/__tests__/init-database-bootstrap-consistency.test.js` 全量规范化对拍（列/类型/非空/默认值/FK/CHECK/索引完整 SQL/触发器与视图体/78 条标准品类树种子行/TS 可空性）强约束（**仍以 `migrations/` 为 Schema 唯一真源**）。
 2. **禁止破坏性父表重建**：**严禁**对被 `ON DELETE CASCADE`/`SET NULL`/`RESTRICT` 引用的父表执行 `DROP TABLE` 重建；含 `CREATE TRIGGER` 的迁移必须与非幂等 DDL 分离；FTS5 索引重建统一使用 `INSERT INTO xxx_fts(xxx_fts) VALUES('rebuild')`。
 3. **D1 批处理与参数硬上限**：单次 `env.DB.batch()` ≤ 100 语句；单条 SQL 绑定参数 ≤ 100（含 N 个固定参数的 `IN` 块上限 `<= 100 - N`，推荐 ≤ 90 且逐块独立查询）；`executeBatchChunks`（`functions/lib/db/batch.js`）**跨块不原子**，聚合写与单条库存变更严禁跨块拆解。
 4. **原子并发守卫**：乐观锁与容量校验必须下沉 SQL `WHERE` 或 `INSERT ... SELECT ... WHERE`，并紧跟 `SELECT json_extract(CASE WHEN changes() = 1 THEN '{}' ELSE 'not-json' END, '$')`（或 `buildPreviousWriteAssertionStatement`）断言回滚（`malformed json` 统一映射为 409）。
