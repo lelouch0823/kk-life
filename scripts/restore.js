@@ -6,7 +6,7 @@
  * 特性：
  * - 基于 scripts/init-database.sql + SQLite PRAGMA foreign_key_list 动态构建全业务表拓扑排序
  * - 对自引用表（categories / folders / spaces 等）按父先子后拓扑排序
- * - --clear-first 删表后自动重放 scripts/init-database.sql 重建完整 Schema 再灌数据
+ * - --clear-first 从初始化脚本提取空结构，严格导入、核对行数后再补缺省项
  * - 任一批次或阶段失败立即中止并返回非 0，绝不吞错报告成功
  * - 通过 execFileSync('pnpm', ['wrangler', ...]) 参数数组调用，杜绝 shell 注入
  * - 完整转义 SQL 标识符，过滤 NaN/Infinity，支持 BLOB ({ __d1_blob_base64__ } / Uint8Array) 无损还原
@@ -196,9 +196,9 @@ export function toSqlValue(value) {
 }
 
 /**
- * 生成 INSERT OR IGNORE 语句（表名与列名严格双引号转义；可选按目标表可写列白名单自动跳过生成列）
+ * 增量导入保留目标记录；全量导入不允许静默跳过冲突。生成列由 SQLite 计算。
  */
-export function generateInsertSql(tableName, row, allowedColumns = null) {
+export function generateInsertSql(tableName, row, allowedColumns = null, { strict = false } = {}) {
   const rawColumns = Object.keys(row);
   const columns =
     allowedColumns instanceof Set && allowedColumns.size > 0
@@ -210,7 +210,8 @@ export function generateInsertSql(tableName, row, allowedColumns = null) {
   const quotedTable = quoteSqlIdentifier(tableName);
   const quotedCols = columns.map((col) => quoteSqlIdentifier(col)).join(', ');
   const values = columns.map((col) => toSqlValue(row[col])).join(', ');
-  return `INSERT OR IGNORE INTO ${quotedTable} (${quotedCols}) VALUES (${values});`;
+  const insert = strict ? 'INSERT' : 'INSERT OR IGNORE';
+  return `${insert} INTO ${quotedTable} (${quotedCols}) VALUES (${values});`;
 }
 
 // ============================================================================
@@ -283,7 +284,8 @@ export function buildSchemaRestorePlanFromSql(initSql) {
 
     const masterRows = db
       .prepare(
-        `SELECT type, name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL`
+        `SELECT type, name, tbl_name, sql FROM sqlite_master
+         WHERE name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY rowid`
       )
       .all();
 
@@ -315,13 +317,18 @@ export function buildSchemaRestorePlanFromSql(initSql) {
 
     const selfForeignKeys = new Map();
     const insertableColumns = new Map();
+    const generatedColumns = new Map();
+    const seeds = new Map();
     for (const table of orderedTables) {
-      // PRAGMA table_info 仅返回可写入的常规列，自动排除 SQLite VIRTUAL/STORED 生成列（如 spaces.sku 等）
-      const colRows = db.prepare(`PRAGMA table_info(${quoteSqlIdentifier(table)})`).all();
-      insertableColumns.set(
-        table,
-        new Set(colRows.map((col) => col.name).filter(Boolean))
-      );
+      const quoted = quoteSqlIdentifier(table);
+      const columns = db.prepare(`PRAGMA table_xinfo(${quoted})`).all();
+      const writable = columns.filter((col) => !col.hidden).map((col) => col.name);
+      insertableColumns.set(table, new Set(writable));
+      generatedColumns.set(table, new Set(columns.filter((col) => col.hidden).map((col) => col.name)));
+
+      // 这里只读初始化脚本创建的内存库，不读取目标库或执行备份里的 schema。
+      const rows = db.prepare(`SELECT ${writable.map(quoteSqlIdentifier).join(', ')} FROM ${quoted}`).all();
+      if (rows.length) seeds.set(table, rows);
 
       const fks = db
         .prepare(`PRAGMA foreign_key_list(${quoteSqlIdentifier(table)})`)
@@ -335,17 +342,21 @@ export function buildSchemaRestorePlanFromSql(initSql) {
 
     const ftsTables = [
       ...new Set([
-        ...REQUIRED_FTS5_REBUILD_TABLES.filter(
-          (name) => ftsTablesSet.size === 0 || ftsTablesSet.has(name)
-        ),
+        ...REQUIRED_FTS5_REBUILD_TABLES.filter((name) => ftsTablesSet.has(name)),
         ...[...ftsTablesSet].sort(),
       ]),
     ];
 
+    // 不能按分号或种子段落切分原 SQL：触发器内有分号，种子之后仍有 DDL。
+    // 只重放显式结构，FTS 影子表和自动索引由 SQLite 自行生成。
+    const owners = new Set([...businessTables, ...virtualTables, ...views]);
     return {
       tables: orderedTables,
       selfForeignKeys,
       insertableColumns,
+      generatedColumns,
+      seeds,
+      ddl: masterRows.filter((row) => owners.has(row.tbl_name)),
       ftsTables,
       views: views.sort(),
       virtualTables: [...virtualTables].sort(),
@@ -445,13 +456,67 @@ export function buildDropSchemaSql(schemaPlan) {
 }
 
 export function buildFtsRebuildSql(ftsTables = REQUIRED_FTS5_REBUILD_TABLES) {
-  const tables = ftsTables && ftsTables.length > 0 ? ftsTables : REQUIRED_FTS5_REBUILD_TABLES;
-  return tables
+  return ftsTables
     .map((table) => {
       const q = quoteSqlIdentifier(table);
       return `INSERT INTO ${q}(${q}) VALUES('rebuild');`;
     })
     .join('\n');
+}
+
+// 只延后会抢写备份关联行的触发器，保留业务校验。旧备份缺少投影表时仍由触发器派生。
+const TRIGGER_TARGETS = [
+  ['trg_order_summary_projection_', 'order_summary_projection'],
+  ['trg_webhook_event_subscriptions_', 'webhook_event_subscriptions'],
+  ['trg_ura_sync_salesperson_active_', 'salespersons'],
+];
+
+function planFullRestore(plan, data) {
+  const schema = [];
+  const deferred = [];
+  for (const { type, name, sql } of plan.ddl) {
+    const delay = type === 'trigger' && TRIGGER_TARGETS.some(
+      ([prefix, table]) => name.startsWith(prefix) && Object.hasOwn(data, table)
+    );
+    (delay ? deferred : schema).push(`${sql};`);
+  }
+
+  const checks = [];
+  const defaults = [];
+  const supplementalFolders = [];
+  for (const table of plan.tables) {
+    if (!Object.hasOwn(data, table)) continue;
+    const rows = data[table]?.rows;
+    if (!Array.isArray(rows)) throw new Error(`表 ${table} 缺少有效 rows 数组`);
+    const writable = plan.insertableColumns.get(table);
+    const generated = plan.generatedColumns.get(table);
+    for (const row of rows) {
+      const columns = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : [];
+      if (!columns.some((key) => writable.has(key))) throw new Error(`表 ${table} 存在无效记录`);
+      const unknown = columns.find((key) => !writable.has(key) && !generated.has(key));
+      if (unknown) throw new Error(`表 ${table} 存在未知列 ${unknown}`);
+    }
+
+    // 已备份的品类（包括空表）完全以快照为准，不复活用户删除的品类。
+    // 保留目录可能被子目录、文件引用，缺失的必须参与父先子后排序；设置仍在核验后补。
+    if (table === 'folders' || table === 'SystemSettings') {
+      const key = table === 'folders' ? 'id' : 'key';
+      const supplied = new Set(rows.map((row) => row[key]));
+      for (const seed of plan.seeds.get(table) || []) {
+        if (supplied.has(seed[key])) continue;
+        if (table === 'folders') supplementalFolders.push(seed);
+        else defaults.push(generateInsertSql(table, seed, writable, { strict: true }));
+      }
+    }
+
+    // 在目标库断言实际行数，不能把 Wrangler 文件执行成功当作所有行均已写入。
+    const expectedCount = rows.length + (table === 'folders' ? supplementalFolders.length : 0);
+    checks.push(
+      `SELECT json_extract(CASE WHEN (SELECT COUNT(*) FROM ${quoteSqlIdentifier(table)}) = ${expectedCount} THEN '{}' ELSE 'not-json' END, '$');`
+    );
+  }
+  if (!checks.length) throw new Error('备份中没有可恢复的业务表');
+  return { schema, checks, defaults, deferred, supplementalFolders };
 }
 
 function buildWranglerExecuteArgs(parsed, filePath) {
@@ -479,7 +544,7 @@ const USAGE_TEXT = `
   -e, --env <name>        Wrangler 环境名称 (如 preview / production)
   -r, --remote            恢复到远程生产环境
   --dry-run               仅解析校验并打印拓扑恢复计划，不执行
-  --clear-first           恢复前清空目标库并自动重放 scripts/init-database.sql 重建 Schema (危险!)
+  --clear-first           清空目标库，重建空结构并严格恢复、核对备份 (危险!)
   --init-sql <path>       自定义 init-database.sql 路径
 
 示例:
@@ -505,7 +570,7 @@ export async function runRestoreCli(options = {}) {
   );
   const batchSize =
     Number.isInteger(options.batchSize) && options.batchSize > 0
-      ? options.batchSize
+      ? Math.min(options.batchSize, DEFAULT_BATCH_SIZE)
       : DEFAULT_BATCH_SIZE;
 
   // 1. 参数与文件校验
@@ -563,6 +628,17 @@ export async function runRestoreCli(options = {}) {
     }
   }
 
+  let fullRestore;
+  if (parsed.clearFirst) {
+    try {
+      if (unknownTables.length) throw new Error(`备份中存在未知表: ${unknownTables.join(', ')}`);
+      fullRestore = planFullRestore(schemaPlan, backup.data);
+    } catch (e) {
+      logImpl(`全量恢复预检失败: ${e.message}`, 'error');
+      return 1;
+    }
+  }
+
   if (parsed.dryRun) {
     logImpl('Dry-run 模式，以下是动态拓扑恢复计划:', 'info');
     for (const table of schemaPlan.tables) {
@@ -596,8 +672,16 @@ export async function runRestoreCli(options = {}) {
       });
     };
 
-    // 2. 清空数据库并重放 init-database.sql 重建完整 Schema
-    if (parsed.clearFirst) {
+    const runStatements = (filename, statements) => {
+      const file = path.join(tempDir, filename);
+      for (let i = 0; i < statements.length; i += DEFAULT_BATCH_SIZE) {
+        writeFileSyncImpl(file, `${statements.slice(i, i + DEFAULT_BATCH_SIZE).join('\n')}\n`, 'utf-8');
+        runWranglerSqlFile(file);
+      }
+    };
+
+    // 2. 清空数据库，只重建空结构
+    if (fullRestore) {
       if (!existsSyncImpl(initSqlPath)) {
         logImpl(`无法重建 Schema：未找到初始化脚本 ${initSqlPath}`, 'error');
         return 1;
@@ -614,14 +698,14 @@ export async function runRestoreCli(options = {}) {
         return 1;
       }
 
-      logImpl(`正在重放 Schema 初始化脚本: ${path.basename(initSqlPath)}...`, 'info');
+      logImpl(`正在从 ${path.basename(initSqlPath)} 重建空结构...`, 'info');
       try {
-        runWranglerSqlFile(initSqlPath);
+        runStatements('restore_schema.sql', fullRestore.schema);
       } catch (e) {
         logImpl(`重建 Schema 失败，已中止恢复: ${e.message}`, 'error');
         return 1;
       }
-      logImpl('Schema 重建完成', 'success');
+      logImpl('空结构重建完成', 'info');
     }
 
     for (const table of unknownTables) {
@@ -629,11 +713,14 @@ export async function runRestoreCli(options = {}) {
     }
 
     // 3. 按动态拓扑顺序恢复全部有效业务表
-    const tmpBatchFile = path.join(tempDir, 'restore_batch.sql');
-
     for (const table of schemaPlan.tables) {
-      const info = backup.data[table];
-      if (!info || !Array.isArray(info.rows) || info.rows.length === 0) {
+      // 旧备份整表缺失时，在该表的拓扑位置补种子，以便后续子表能引用默认父行。
+      const missing = fullRestore && !Object.hasOwn(backup.data, table);
+      let rows = missing ? schemaPlan.seeds.get(table) : backup.data[table]?.rows;
+      if (table === 'folders' && fullRestore?.supplementalFolders.length) {
+        rows = [...rows, ...fullRestore.supplementalFolders];
+      }
+      if (!Array.isArray(rows) || rows.length === 0) {
         continue;
       }
 
@@ -641,7 +728,7 @@ export async function runRestoreCli(options = {}) {
       try {
         orderedRows = prepareTableRowsForRestore(
           table,
-          info.rows,
+          rows,
           schemaPlan.selfForeignKeys.get(table)
         );
       } catch (e) {
@@ -650,8 +737,7 @@ export async function runRestoreCli(options = {}) {
       }
 
       const allowedColumns = schemaPlan.insertableColumns?.get(table) || null;
-      logImpl(`恢复表 ${table}: ${orderedRows.length} 条...`);
-      let restoredCount = 0;
+      logImpl(`${missing ? '补齐缺表种子' : '恢复表'} ${table}: ${orderedRows.length} 条...`);
 
       for (let i = 0; i < orderedRows.length; i += batchSize) {
         const batch = orderedRows.slice(i, i + batchSize);
@@ -659,42 +745,49 @@ export async function runRestoreCli(options = {}) {
 
         let sqlStatements;
         try {
-          sqlStatements = batch
-            .map((row) => generateInsertSql(table, row, allowedColumns))
-            .join('\n');
+          sqlStatements = batch.map((row) =>
+            generateInsertSql(table, row, allowedColumns, { strict: parsed.clearFirst })
+          );
         } catch (e) {
           logImpl(`表 ${table} 批次 ${batchNo} 生成 SQL 失败，已中止恢复: ${e.message}`, 'error');
           return 1;
         }
 
-        writeFileSyncImpl(tmpBatchFile, `${sqlStatements}\n`, 'utf-8');
-
         try {
-          runWranglerSqlFile(tmpBatchFile);
-          restoredCount += batch.length;
+          runStatements(missing ? 'restore_seeds.sql' : 'restore_batch.sql', sqlStatements);
         } catch (e) {
           logImpl(`表 ${table} 批次 ${batchNo} 执行失败，已中止恢复: ${e.message}`, 'error');
           return 1;
         }
       }
 
-      logImpl(`${table}: ${restoredCount}/${orderedRows.length} 条恢复成功`, 'success');
+      if (!fullRestore) {
+        logImpl(`${table}: 增量提交 ${orderedRows.length} 条，冲突行保留原值`, 'info');
+      }
+    }
+
+    if (fullRestore) {
+      try {
+        runStatements('restore_verify.sql', fullRestore.checks);
+        logImpl(`已核对 ${fullRestore.checks.length} 张备份表的实际行数`, 'info');
+        runStatements('restore_defaults.sql', fullRestore.defaults);
+        runStatements('restore_triggers.sql', fullRestore.deferred);
+      } catch (e) {
+        logImpl(`全量恢复核验或补齐缺省项、触发器失败，已中止恢复: ${e.message}`, 'error');
+        return 1;
+      }
     }
 
     // 4. 恢复末尾重建全部 FTS5 虚表索引
-    const ftsTables =
-      schemaPlan.ftsTables && schemaPlan.ftsTables.length > 0
-        ? schemaPlan.ftsTables
-        : REQUIRED_FTS5_REBUILD_TABLES;
-    const tmpFtsFile = path.join(tempDir, 'restore_fts_rebuild.sql');
-    writeFileSyncImpl(tmpFtsFile, `${buildFtsRebuildSql(ftsTables)}\n`, 'utf-8');
-
-    logImpl(`正在重建 FTS5 全文索引 (${ftsTables.join(', ')})...`, 'info');
-    try {
-      runWranglerSqlFile(tmpFtsFile);
-    } catch (e) {
-      logImpl(`重建 FTS5 索引失败，已中止恢复: ${e.message}`, 'error');
-      return 1;
+    const ftsTables = schemaPlan.ftsTables ?? REQUIRED_FTS5_REBUILD_TABLES;
+    if (ftsTables.length) {
+      logImpl(`正在重建 FTS5 全文索引 (${ftsTables.join(', ')})...`, 'info');
+      try {
+        runStatements('restore_fts_rebuild.sql', ftsTables.map((table) => buildFtsRebuildSql([table])));
+      } catch (e) {
+        logImpl(`重建 FTS5 索引失败，已中止恢复: ${e.message}`, 'error');
+        return 1;
+      }
     }
 
     logImpl('🎉 数据库恢复完成!', 'success');

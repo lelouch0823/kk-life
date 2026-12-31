@@ -9,6 +9,7 @@ import {
   DEFAULT_INIT_SQL_PATH,
   REQUIRED_FTS5_REBUILD_TABLES,
   buildFtsRebuildSql,
+  buildSchemaRestorePlanFromSql,
   generateInsertSql,
   loadSchemaRestorePlan,
   parseArgs,
@@ -20,6 +21,22 @@ import {
 } from '../restore.js';
 import { performStreamingBackup } from '../../functions/api/utils/backup-utils.js';
 import { createRealSqliteD1 } from '../../test/helpers/real-sqlite-d1.js';
+
+const visibilityKey = 'inventory.cross_store_visibility_mode';
+
+async function restoreInMemory(db, data, { clearFirst = true, schemaPlan } = {}) {
+  const logImpl = vi.fn();
+  const execFileSyncImpl = vi.fn((_bin, argv) => db.exec(readFileSync(argv.at(-1), 'utf8')));
+  const exitCode = await runRestoreCli({
+    args: ['backup.json.gz', ...(clearFirst ? ['--clear-first'] : [])],
+    schemaPlan,
+    existsSyncImpl: () => true,
+    readGzipJsonImpl: async () => ({ metadata: { version: '1.2' }, data }),
+    execFileSyncImpl,
+    logImpl,
+  });
+  return { exitCode, logImpl, execFileSyncImpl };
+}
 
 describe('restore script helpers & dynamic topology', () => {
   let tempDir = null;
@@ -219,20 +236,20 @@ describe('restore script helpers & dynamic topology', () => {
     expect(logImpl).toHaveBeenCalledWith('未知表 "unknown_table" 不在当前 Schema 中，将被跳过', 'warn');
   });
 
-  it('uses pnpm execFileSync argv arrays, replays init-database.sql on --clear-first, and aborts non-zero on batch failure', async () => {
+  it('uses pnpm argv arrays, rebuilds empty schema and aborts on the second failed data batch', async () => {
     const logImpl = vi.fn();
     const writtenFiles = new Map();
     const writeFileSyncImpl = vi.fn((filePath, content) => {
       writtenFiles.set(filePath, content);
     });
-    const execFileSyncImpl = vi
-      .fn()
-      .mockReturnValueOnce('drop ok') // 1. drop tables
-      .mockReturnValueOnce('init schema ok') // 2. replay init-database.sql
-      .mockReturnValueOnce('batch1 ok') // 3. blobs batch 1
-      .mockImplementationOnce(() => {
-        throw new Error('batch2 failed');
-      });
+    const batches = [];
+    const execFileSyncImpl = vi.fn((_bin, argv) => {
+      const file = argv.at(-1);
+      if (file.endsWith('/restore_batch.sql')) {
+        batches.push(writtenFiles.get(file));
+        if (batches.length === 2) throw new Error('batch2 failed');
+      }
+    });
 
     const hostileDbName = 'kk-life-db; rm -rf /';
     const exitCode = await runRestoreCli({
@@ -266,7 +283,9 @@ describe('restore script helpers & dynamic topology', () => {
 
     // 任一批次失败必须立即中止返回非 0，绝不吞错报告成功
     expect(exitCode).toBe(1);
-    expect(execFileSyncImpl).toHaveBeenCalledTimes(4);
+    expect(batches).toHaveLength(2);
+    expect(batches[0].match(/INSERT INTO "blobs"/g)).toHaveLength(100);
+    expect(execFileSyncImpl.mock.calls.at(-1)[1].at(-1)).toMatch(/restore_batch.sql$/);
 
     // 确认使用 execFileSync('pnpm', ['wrangler', ...]) 参数数组传递，恶意库名作为单参数无 shell 注入
     expect(execFileSyncImpl).toHaveBeenNthCalledWith(
@@ -275,11 +294,11 @@ describe('restore script helpers & dynamic topology', () => {
       ['wrangler', 'd1', 'execute', hostileDbName, '--env', 'preview', '--remote', '--file', '/tmp/restore-test-dir/restore_drop.sql'],
       { stdio: 'pipe', encoding: 'utf8' }
     );
-    // --clear-first 删表后立即自动重放 scripts/init-database.sql 重建 Schema
+    // --clear-first 不能直接重放包含种子的初始化文件
     expect(execFileSyncImpl).toHaveBeenNthCalledWith(
       2,
       'pnpm',
-      ['wrangler', 'd1', 'execute', hostileDbName, '--env', 'preview', '--remote', '--file', DEFAULT_INIT_SQL_PATH],
+      ['wrangler', 'd1', 'execute', hostileDbName, '--env', 'preview', '--remote', '--file', '/tmp/restore-test-dir/restore_schema.sql'],
       { stdio: 'pipe', encoding: 'utf8' }
     );
     expect(logImpl).toHaveBeenCalledWith(
@@ -339,7 +358,117 @@ describe('real node:sqlite end-to-end backup -> restore roundtrip (BLOB + self-r
     }
   });
 
-  it('losslessly round-trips full schema data including BLOB vectors, nested self-referencing tables, and FTS5 search', async () => {
+  it('兼容旧备份缺表，补默认父目录与缺失设置，由原触发器生成订阅，不复活已清空的品类', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const { exitCode } = await restoreInMemory(db, {
+        SystemSettings: { rows: [{ key: 'other', value: 'custom' }] },
+        categories: { rows: [] },
+        files: { rows: [{ id: 'f1', folder_id: 'root', name: 'sample', storage_key: 'k', created_at: 1 }] },
+        files_fts_data: { rows: [{ id: 1 }] },
+        webhooks: { rows: [{ id: 'w1', url: 'https://example.com', events: '["order.created"]', created_at: 1 }] },
+      });
+      expect(exitCode).toBe(0);
+      expect(db.prepare('SELECT value FROM SystemSettings WHERE key = ?').get(visibilityKey).value).toBe('off');
+      expect(db.prepare('SELECT id FROM categories').all()).toEqual([]);
+      expect(db.prepare('SELECT event_type FROM webhook_event_subscriptions').all()).toEqual([
+        { event_type: 'order.created' },
+      ]);
+      expect(db.prepare("SELECT name FROM files_fts WHERE files_fts MATCH 'sample'").get().name).toBe('sample');
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('旧备份只含部分目录时，先补缺失的保留父目录再恢复子目录和文件', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec('PRAGMA foreign_keys = ON');
+      const { exitCode } = await restoreInMemory(db, {
+        folders: { rows: [
+          { id: 'child', parent_id: 'root', name: '子目录', created_at: 1, updated_at: 1 },
+          { id: 'sys_root', name: '自定义', created_at: 1, updated_at: 1 },
+        ] },
+        files: { rows: [{ id: 'f1', folder_id: 'sys_products', name: 'sample', storage_key: 'k', created_at: 1 }] },
+      });
+      expect(exitCode).toBe(0);
+      expect(db.prepare("SELECT name FROM folders WHERE id = 'sys_root'").get().name).toBe('自定义');
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('增量模式保留已有值，插入新键且不把冲突行统计为恢复成功', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(readFileSync(DEFAULT_INIT_SQL_PATH, 'utf8'));
+      const { exitCode, logImpl } = await restoreInMemory(db, {
+        SystemSettings: { rows: [{ key: visibilityKey, value: 'exact_quantity' }, { key: 'new', value: 'v' }] },
+      }, { clearFirst: false });
+      expect(exitCode).toBe(0);
+      expect(db.prepare('SELECT key, value FROM SystemSettings ORDER BY key').all()).toEqual([
+        { key: visibilityKey, value: 'off' }, { key: 'new', value: 'v' },
+      ]);
+      expect(logImpl).not.toHaveBeenCalledWith(expect.stringContaining('2/2'), 'success');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('全量预检拒绝无效备份，清库前即中止', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const data of [
+        {}, { categories: {} }, { categories: { rows: [null] } },
+        { SystemSettings: { rows: [{ key: visibilityKey, typo: 'off' }] } },
+      ]) {
+        const { exitCode, execFileSyncImpl } = await restoreInMemory(db, data);
+        expect(exitCode).toBe(1);
+        expect(execFileSyncImpl).not.toHaveBeenCalled();
+      }
+    } finally {
+      db.close();
+    }
+  });
+
+  it('全量数据的唯一约束冲突不能被忽略', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const { exitCode, logImpl } = await restoreInMemory(db, {
+        SystemSettings: { rows: [{ key: visibilityKey, value: 'off' }, { key: visibilityKey, value: 'exact_quantity' }] },
+      });
+      expect(exitCode).toBe(1);
+      expect(logImpl).toHaveBeenCalledWith(expect.stringContaining('UNIQUE'), 'error');
+      expect(logImpl).not.toHaveBeenCalledWith('🎉 数据库恢复完成!', 'success');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('全量导入被触发器静默忽略时，实际行数核验失败，不能靠补种子蒙混过关', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const schemaPlan = buildSchemaRestorePlanFromSql(`
+        CREATE TABLE SystemSettings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO SystemSettings VALUES ('mode', 'off');
+        CREATE TRIGGER skip_setting BEFORE INSERT ON SystemSettings
+        WHEN NEW.value = 'custom' BEGIN SELECT RAISE(IGNORE); END;
+      `);
+      const { exitCode, logImpl } = await restoreInMemory(db, {
+        SystemSettings: { rows: [{ key: 'other', value: 'custom' }] },
+      }, { schemaPlan });
+      expect(exitCode).toBe(1);
+      expect(logImpl).toHaveBeenCalledWith(expect.stringContaining('核验'), 'error');
+      expect(db.prepare('SELECT * FROM SystemSettings').all()).toEqual([]);
+      expect(logImpl).not.toHaveBeenCalledWith('🎉 数据库恢复完成!', 'success');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('真实备份往返保留自定义配置、改名品类、关联行、BLOB、自引用层次和 FTS5', async () => {
     const sourceD1 = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
     const targetDb = new DatabaseSync(':memory:');
     targetDb.exec('PRAGMA foreign_keys = ON;');
@@ -350,6 +479,15 @@ describe('real node:sqlite end-to-end backup -> restore roundtrip (BLOB + self-r
 
       // 1. 在源库写入多层级自引用表、核心业务表与 BLOB 向量表
       await sourceD1.batch([
+        sourceD1
+          .prepare(`UPDATE SystemSettings SET value = 'exact_quantity', updatedAt = ? WHERE key = ?`)
+          .bind(nowMs, visibilityKey),
+        sourceD1.prepare(`UPDATE categories SET name = '店铺餐具', sort_order = 999 WHERE id = 'cat_tableware'`),
+        sourceD1.prepare(`DELETE FROM categories WHERE id = 'cat_tw_tray'`),
+        sourceD1.prepare(`UPDATE folders SET name = '店铺目录' WHERE id = 'root'`),
+        sourceD1.prepare(`INSERT INTO webhooks (id, url, events, created_at)
+          VALUES ('w1', 'https://example.com', '["order.created"]', 1)`),
+        sourceD1.prepare(`UPDATE webhook_event_subscriptions SET created_at = 123 WHERE webhook_id = 'w1'`),
         sourceD1
           .prepare(
             `INSERT INTO blobs (content_hash, size, mime_type, ref_count, created_at)
@@ -468,6 +606,7 @@ describe('real node:sqlite end-to-end backup -> restore roundtrip (BLOB + self-r
              VALUES (?, ?, ?, ?, ?, ?, 2, ?, ?)`
           )
           .bind('ol-1', 'ord-1', 'prod-1', 'var-1', 'Alexandre Porcelain Cup', 'SKU-ALX-1', nowMs, nowMs),
+        sourceD1.prepare(`UPDATE order_summary_projection SET updated_at = 456 WHERE order_id = 'ord-1'`),
       ]);
 
       // 2. 使用真实 backup-utils.js 执行 gzip 流式备份
@@ -523,6 +662,19 @@ describe('real node:sqlite end-to-end backup -> restore roundtrip (BLOB + self-r
 
       // 5. 逐项核验外键完整性、BLOB 字节级一致、自引用层次、多表记录与 4 张 FTS5 搜索
       expect(targetDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+      expect(targetDb.prepare('SELECT value, updatedAt FROM SystemSettings WHERE key = ?').get(visibilityKey))
+        .toEqual({ value: 'exact_quantity', updatedAt: nowMs });
+      expect(targetDb.prepare("SELECT name, sort_order FROM categories WHERE id = 'cat_tableware'").get())
+        .toEqual({ name: '店铺餐具', sort_order: 999 });
+      expect(targetDb.prepare("SELECT 1 FROM categories WHERE id = 'cat_tw_tray'").get()).toBeUndefined();
+      expect(targetDb.prepare("SELECT name FROM folders WHERE id = 'root'").get().name).toBe('店铺目录');
+      expect(targetDb.prepare("SELECT updated_at FROM order_summary_projection WHERE order_id = 'ord-1'").get().updated_at).toBe(456);
+      expect(targetDb.prepare('SELECT created_at FROM webhook_event_subscriptions').get().created_at).toBe(123);
+      // 延后创建的触发器在恢复完成后仍须正常工作。
+      targetDb.exec(`UPDATE webhooks SET events = '["order.updated"]' WHERE id = 'w1'`);
+      expect(targetDb.prepare('SELECT event_type FROM webhook_event_subscriptions').all()).toEqual([
+        { event_type: 'order.updated' },
+      ]);
 
       const restoredEmbedding = targetDb
         .prepare('SELECT vector_int8 FROM product_image_embeddings WHERE file_id = ?')
