@@ -2,10 +2,17 @@ import { inClause } from '../../api/utils/sql.js';
 import { chunkArray } from '../../lib/db/batch.js';
 
 export async function prefetchOrderLineStates(db, orderIds = []) {
+  return (await prefetchOrderLineSnapshots(db, orderIds)).states;
+}
+
+// 首行进度、需求计算和写入守卫必须来自同一次读取，不能再单独重查明细。
+export async function prefetchOrderLineSnapshots(db, orderIds = []) {
   const normalizedOrderIds = [
     ...new Set((Array.isArray(orderIds) ? orderIds : []).filter(Boolean)),
   ];
-  const states = new Map();
+  // null 表示已读且无行，避免兼容进度查询在同一准备流程中逐单重读。
+  const states = new Map(normalizedOrderIds.map((id) => [id, null]));
+  const linesByOrderId = new Map(normalizedOrderIds.map((id) => [id, []]));
 
   for (const idChunk of chunkArray(normalizedOrderIds, 90)) {
     const { results = [] } = await db
@@ -19,6 +26,7 @@ export async function prefetchOrderLineStates(db, orderIds = []) {
             snapshot_sku,
             snapshot_specs,
             snapshot_image,
+            display_status,
             ordered_qty,
             procured_qty,
             received_qty,
@@ -42,12 +50,13 @@ export async function prefetchOrderLineStates(db, orderIds = []) {
       .all();
 
     for (const row of results) {
-      if (Number(row?.row_num || 0) !== 1 || !row?.order_id) continue;
-      states.set(row.order_id, row);
+      if (!linesByOrderId.has(row?.order_id)) continue;
+      if (Number(row.row_num) === 1) states.set(row.order_id, row);
+      linesByOrderId.get(row.order_id).push(row);
     }
   }
 
-  return states;
+  return { states, linesByOrderId };
 }
 
 export function getPrefetchedOrderLineState(prefetchedStates, orderId) {

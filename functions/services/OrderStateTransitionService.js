@@ -18,7 +18,7 @@
  */
 
 import { generateId, now } from '../api/utils/id.js';
-import { chunkArray, executeAtomicBatch } from '../lib/db/batch.js';
+import { executeAtomicBatch } from '../lib/db/batch.js';
 import { D1_MAX_BATCH_SIZE } from '../api/utils/constants.js';
 import { BadRequestError, ConflictError } from '../lib/hono/errors.js';
 import { normalizeOrderStatus } from '../../shared/utils/order-state-machine.js';
@@ -59,32 +59,6 @@ function buildOutboxEventRecords(events = [], { timestamp, commandId, correlatio
     payload_json: JSON.stringify(event.payload || {}),
     occurred_at: timestamp,
   }));
-}
-
-async function fetchOrderLinesByOrderIds(db, orderIds = []) {
-  const uniqueIds = [...new Set((Array.isArray(orderIds) ? orderIds : []).filter(Boolean))];
-  const map = new Map();
-  if (uniqueIds.length === 0 || typeof db?.prepare !== 'function') return map;
-
-  for (const idChunk of chunkArray(uniqueIds, 90)) {
-    const placeholders = idChunk.map(() => '?').join(',');
-    const { results = [] } = await db
-      .prepare(
-        `SELECT id, order_id, product_id, variant_id, ordered_qty, shipped_qty, cancelled_qty
-         FROM order_lines
-         WHERE order_id IN (${placeholders})
-         ORDER BY created_at ASC, id ASC`
-      )
-      .bind(...idChunk)
-      .all();
-
-    for (const row of results) {
-      if (!row?.order_id) continue;
-      if (!map.has(row.order_id)) map.set(row.order_id, []);
-      map.get(row.order_id).push(row);
-    }
-  }
-  return map;
 }
 
 export class OrderStateTransitionService {
@@ -152,15 +126,13 @@ export class OrderStateTransitionService {
       };
     }
 
-    // P0-1：严禁盲信调用方入参 order.lines 旧快照！必须从 DB 实时重查 order_lines 与 order_line_reservations，
-    // 防止多行订单在并发 shipLine 后仍按旧 shipped_qty=0 释放全额 ordered_qty 盗扣他单预留。
-    const freshOrderLines = (await fetchOrderLinesByOrderIds(this.db, [order.id])).get(order.id) || [];
-    const orderLines =
-      freshOrderLines.length > 0
-        ? freshOrderLines
-        : Array.isArray(order?.lines) && order.lines.length > 0
-          ? order.lines
-          : [];
+    // 与 UPDATE orders 的同批守卫共用预取快照，不信任调用方旧行或无行订单的虚拟行。
+    const orderLines = statusPrepared.demandLines;
+    const fallback = {
+      productId: order.productId ?? null,
+      variantId: statusPrepared.currentOrder.variant_id ?? null,
+      quantity: statusPrepared.currentOrder.quantity ?? 0,
+    };
     const existingReservations =
       typeof this.demandService.queryOrderLineReservationsByOrderIds === 'function'
         ? (await this.demandService.queryOrderLineReservationsByOrderIds([order.id])).get(order.id) || []
@@ -176,16 +148,8 @@ export class OrderStateTransitionService {
         previousLines: orderLines,
         nextLines: nextOrderLines,
         existingReservations,
-        previousFallback: {
-          productId: order.productId ?? null,
-          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
-          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
-        },
-        nextFallback: {
-          productId: order.productId ?? null,
-          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
-          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
-        },
+        previousFallback: fallback,
+        nextFallback: fallback,
         timestamp,
       });
       demandStatements = builtDemand.statements;
@@ -196,16 +160,8 @@ export class OrderStateTransitionService {
         nextStatus: statusPrepared.toStatus,
         previousLines: orderLines,
         nextLines: nextOrderLines,
-        previousFallback: {
-          productId: order.productId ?? null,
-          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
-          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
-        },
-        nextFallback: {
-          productId: order.productId ?? null,
-          variantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
-          quantity: order.quantity ?? statusPrepared.currentOrder?.quantity ?? 0,
-        },
+        previousFallback: fallback,
+        nextFallback: fallback,
       });
       demandStatements = this.demandService.buildSyncStatements(demandTransitions, { timestamp })
         .statements;
@@ -213,8 +169,8 @@ export class OrderStateTransitionService {
     const affectedVariantIds = collectAffectedVariantIds({
       previousLines: orderLines,
       nextLines: orderLines,
-      previousVariantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
-      nextVariantId: order.variantId ?? statusPrepared.currentOrder?.variant_id ?? null,
+      previousVariantId: fallback.variantId,
+      nextVariantId: fallback.variantId,
     });
 
     const timelineActorType =
@@ -368,7 +324,7 @@ export class OrderStateTransitionService {
     }
 
     const transitionedIds = batchPrepared.transitionedOrders.map((row) => row.id);
-    const linesByOrderId = await fetchOrderLinesByOrderIds(this.db, transitionedIds);
+    const { linesByOrderId } = batchPrepared;
     const reservationsByOrderId =
       typeof this.demandService.queryOrderLineReservationsByOrderIds === 'function'
         ? await this.demandService.queryOrderLineReservationsByOrderIds(transitionedIds)

@@ -8,6 +8,8 @@ import {
 import { resolveVisualSearchConfig } from '../visual-search/config.js';
 import { SalesOrderApplicationService } from '../SalesOrderApplicationService.js';
 import { OrderCommandService } from '../OrderCommandService.js';
+import { OrderStateTransitionService } from '../OrderStateTransitionService.js';
+import { OrderRepository } from '../../repositories/OrderRepository.js';
 import {
   DOMAIN_OUTBOX_CONSUMER_REGISTRY,
   DOMAIN_OUTBOX_CONSUMERS,
@@ -1316,7 +1318,7 @@ describe('PreorderVisualTriage queue DTO, merge clue SQL and lease budget', () =
 });
 
 describe('PreorderVisualTriageService 状态/归档/超时/合单加固回归', () => {
-  async function makeReadyFixture({ status = 'confirmed', qty = 3 } = {}) {
+  async function makeReadyFixture({ status = 'confirmed', qty = 3, extraLines = 0 } = {}) {
     const sfx = uid('hard');
     const stId = `st-h-${sfx}`;
     await seedStore(stId, '加固门店');
@@ -1334,15 +1336,19 @@ describe('PreorderVisualTriageService 状态/归档/超时/合单加固回归', 
       .bind(vId, NOW)
       .run();
     const orderId = `o-h-${sfx}`;
-    const [lineId] = await seedOrder({
+    const lineIds = await seedOrder({
       orderId,
       orderNo: `ORD-H-${sfx}`,
       spId,
       storeId: stId,
       status,
       mainImageId: fileId,
-      lines: [{ name: '加固无标行', quantity: qty, imageFileId: fileId }],
+      lines: [
+        ...Array.from({ length: extraLines }, () => ({ quantity: 1 })),
+        { name: '加固无标行', quantity: qty, imageFileId: fileId },
+      ],
     });
+    const lineId = lineIds.at(-1);
     const resultId = await createPendingTriageRow({
       resultId: `tri-h-${sfx}`,
       orderId,
@@ -1355,6 +1361,118 @@ describe('PreorderVisualTriageService 状态/归档/超时/合单加固回归', 
       .run();
     return { stId, spId, fileId, pId, vId, orderId, lineId, resultId };
   }
+
+  const clock = { now: () => NOW };
+
+  async function prepareConfirmation(path, order, siblingId) {
+    if (path === '管理端编辑') {
+      return new OrderCommandService(db, clock).prepareManagedOrderUpdateBatch({
+        order,
+        finalUpdates: { status: 'confirmed' },
+        allowedFields: ['status'],
+      });
+    }
+    const service = new OrderStateTransitionService(db, clock);
+    if (path === '批量') {
+      const orders = siblingId ? [{ id: siblingId, status: 'pending' }, order] : [order];
+      return service.prepareBatchTransition({
+        orders,
+        ids: orders.map(({ id }) => id),
+        targetStatus: 'confirmed',
+      });
+    }
+    return service.prepareSingleTransition({ order, targetStatus: 'confirmed' });
+  }
+
+  function expectReservation(f, quantity) {
+    expect(db.sqlite.prepare('SELECT reserved FROM inventory_balances WHERE variant_id = ?').get(f.vId))
+      .toEqual({ reserved: quantity });
+    expect(db.sqlite.prepare(
+      'SELECT variant_id, held_qty FROM order_line_reservations WHERE order_line_id = ?'
+    ).all(f.lineId)).toEqual(quantity ? [{ variant_id: f.vId, held_qty: quantity }] : []);
+  }
+
+  it('管理端确认前订单已被删除时返回并发冲突', async () => {
+    const order = { id: uid('removed'), status: 'pending' };
+    await expect(prepareConfirmation('管理端编辑', order)).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  describe.each(['单笔', '批量', '管理端编辑'])('%s确认与归并同毫秒提交', (path) => {
+    async function prepareRace() {
+      // 批量用 100 行检验绑定参数预算，绑定非首行，头表规格及行数、总量均不变。
+      const f = await makeReadyFixture({ status: 'pending', qty: 2, extraLines: path === '批量' ? 99 : 0 });
+      const siblingId = uid('sibling');
+      if (path === '批量') {
+        await seedOrder({ orderId: siblingId, orderNo: siblingId, spId: f.spId, storeId: f.stId });
+      }
+      const order = await new OrderRepository(db).findById(f.orderId);
+      const confirm = () => prepareConfirmation(path, order, siblingId);
+      const triage = new PreorderVisualTriageService(db, clock);
+      const link = () => triage.prepareConfirmLink({ resultId: f.resultId, variantId: f.vId });
+      return { f, siblingId, confirm, link };
+    }
+
+    it('先绑定使旧确认整批回滚，重新准备时不信任调用方旧行', async () => {
+      const { f, siblingId, confirm, link } = await prepareRace();
+      const stale = await confirm();
+      await db.batch((await link()).statements);
+      await expect(db.batch(stale.statements)).rejects.toSatisfy(isPreviousWriteAssertionError);
+      const header = db.sqlite.prepare('SELECT status, updated_at FROM orders WHERE id = ?');
+      expect(header.get(f.orderId)).toEqual({ status: 'pending', updated_at: NOW });
+      if (path === '批量') {
+        expect(header.get(siblingId).status).toBe('pending');
+        expect(db.sqlite.prepare('SELECT id FROM order_timeline WHERE order_id = ?').all(siblingId)).toEqual([]);
+      }
+      expectReservation(f, 0);
+      const retry = await confirm();
+      await db.batch(retry.statements);
+      expect(header.get(f.orderId).status).toBe('confirmed');
+      if (path === '批量') expect(header.get(siblingId).status).toBe('confirmed');
+      expectReservation(f, 2);
+    });
+
+    it('先确认使旧绑定回滚，重新绑定时按已确认状态预留', async () => {
+      const { f, confirm, link } = await prepareRace();
+      const stale = await link();
+      await db.batch((await confirm()).statements);
+      await expect(db.batch(stale.statements)).rejects.toSatisfy(isPreviousWriteAssertionError);
+      expect(db.sqlite.prepare('SELECT variant_id FROM order_lines WHERE id = ?').get(f.lineId).variant_id).toBeNull();
+      expectReservation(f, 0);
+      await db.batch((await link()).statements);
+      expectReservation(f, 2);
+    });
+
+    it('无行旧订单以头表为准，拒绝同毫秒改量且不向虚拟行写入预留', async () => {
+      const f = await makeReadyFixture({ status: 'pending' });
+      const id = uid('legacy');
+      await seedOrder({ orderId: id, orderNo: id, spId: f.spId, storeId: f.stId });
+      db.sqlite.prepare('UPDATE orders SET product_id = ?, variant_id = ? WHERE id = ?')
+        .run(f.pId, f.vId, id);
+      const order = await new OrderRepository(db).findById(id);
+      expect(order.lines).toHaveLength(1);
+      const stale = await prepareConfirmation(path, order);
+      db.sqlite.prepare('UPDATE orders SET quantity = 4 WHERE id = ?').run(id);
+      await expect(db.batch(stale.statements)).rejects.toSatisfy(isPreviousWriteAssertionError);
+      const retry = await prepareConfirmation(path, order);
+      await db.batch(retry.statements);
+      expect(db.sqlite.prepare('SELECT status, quantity FROM orders WHERE id = ?').get(id))
+        .toEqual({ status: 'confirmed', quantity: 4 });
+      expect(db.sqlite.prepare('SELECT reserved FROM inventory_balances WHERE variant_id = ?').get(f.vId))
+        .toEqual({ reserved: 4 });
+      expect(db.sqlite.prepare('SELECT held_qty FROM order_line_reservations WHERE order_id = ?').all(id))
+        .toEqual([]);
+    });
+  });
+
+  it('行数、规格及总需求不变时也拒绝两行互换订购数量', async () => {
+    const f = await makeReadyFixture({ status: 'pending', qty: 2, extraLines: 1 });
+    const order = await new OrderRepository(db).findById(f.orderId);
+    const stale = await prepareConfirmation('管理端编辑', order);
+    db.sqlite.prepare('UPDATE order_lines SET ordered_qty = 3 - ordered_qty WHERE order_id = ?')
+      .run(f.orderId);
+    await expect(db.batch(stale.statements)).rejects.toSatisfy(isPreviousWriteAssertionError);
+    expect(db.sqlite.prepare('SELECT status FROM orders WHERE id = ?').get(f.orderId).status).toBe('pending');
+  });
 
   it('prepareConfirmLink rejects void/rejected/fulfilled/delivered orders and production status', async () => {
     for (const status of ['void', 'rejected', 'fulfilled', 'delivered', 'production']) {

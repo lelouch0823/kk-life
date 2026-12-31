@@ -23,6 +23,9 @@ describe('Order Utils Full Coverage Final', () => {
     // ==== 现有基础测试 ====
 
     it('should handle admin with NO salespersonId', async () => {
+      db.first
+        .mockResolvedValueOnce({ archived_at: null })
+        .mockResolvedValueOnce({ status: 'pending', variant_id: null, quantity: 1 });
       const options = {
         env,
         orderId: 'o1',
@@ -39,6 +42,9 @@ describe('Order Utils Full Coverage Final', () => {
     });
 
     it('should handle non-admin actor', async () => {
+      db.first
+        .mockResolvedValueOnce({ archived_at: null })
+        .mockResolvedValueOnce({ status: 'pending', variant_id: null, quantity: 1 });
       const options = {
         env,
         orderId: 'o1',

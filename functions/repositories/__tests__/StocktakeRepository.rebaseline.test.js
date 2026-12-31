@@ -55,17 +55,18 @@ function buildDb({
             const ids = statement.params || [];
             return {
               results: ids
-                .map((variantId) => {
+                .map((itemId) => {
+                  const variantId = pendingItems.find((item) => item.item_id === itemId)?.variant_id;
                   if (baselines[variantId] !== undefined) {
                     return {
-                      variant_id: variantId,
+                      item_id: itemId,
                       has_balance_row: 1,
                       on_hand: baselines[variantId],
                     };
                   }
                   if (variantOnlyBaselines[variantId] !== undefined) {
                     return {
-                      variant_id: variantId,
+                      item_id: itemId,
                       has_balance_row: 0,
                       on_hand: variantOnlyBaselines[variantId],
                     };
@@ -218,7 +219,8 @@ describe('StocktakeRepository.adjustInventory rebaselining (R1)', () => {
     const group = calls.batches[0];
     expect(group[0].sql).toContain('UPDATE stocktake_items SET adjusted_at');
     expect(group[1].sql).toContain('guard_ok');
-    expect(group.some((s) => s.sql.includes('inventory_balances'))).toBe(false);
+    expect(group.some((s) => s.sql.includes('UPDATE inventory_balances'))).toBe(false);
+    expect(group[2].sql).toContain('NOT EXISTS (SELECT 1 FROM inventory_balances');
     // 无余额行时也必须守卫 product_variants.stock_quantity 基线，杜绝无守卫并发穿透
     expect(group[2].sql).toContain(
       'UPDATE product_variants SET updated_at = updated_at WHERE id = ? AND COALESCE(stock_quantity, 0) = ?'

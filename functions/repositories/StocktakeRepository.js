@@ -16,11 +16,22 @@ import { ConflictError, NotFoundError } from '../lib/hono/errors.js';
 
 export const SAFE_IN_CHUNK_SIZE = 90;
 export const MAX_STOCKTAKE_ITEMS_LIMIT = 5000;
-export const WATERMARK_JSON_CHUNK_SIZE = 200;
 
 // 仅影响实物 on_hand 的台账事件白名单（与 InventoryProjectionService / cron/reconcile 一致，
 // 严格排除 reservation_hold / reservation_release / inventory_reserved / inventory_released）
 const PHYSICAL_STOCK_LEDGER_EVENT_SQL = `'purchase_received', 'purchase_arrival', 'manual_adjustment', 'order_shipment', 'order_unshipment', 'order_return_restock', 'order_return_cancelled', 'inventory_adjusted_reversal', 'inventory_correction'`;
+
+// 盘点纠偏不代表货物移动。与实盘同毫秒时无法证明先后，保守要求重盘；普通出入库仍严格按 > 计入。
+const OTHER_STOCKTAKE_CORRECTION_SQL = `il.event_type = 'manual_adjustment'
+  AND il.reference_type = 'stocktake'
+  AND il.reference_id IS NOT stocktake_items.stocktake_id
+  AND il.quantity_delta <> 0`;
+const HAS_OVERLAPPING_CORRECTION_SQL = `EXISTS (
+  SELECT 1 FROM inventory_ledger il
+  WHERE il.variant_id = stocktake_items.variant_id
+    AND il.occurred_at >= stocktake_items.counted_at
+    AND ${OTHER_STOCKTAKE_CORRECTION_SQL}
+)`;
 
 // 盘点调整/建单初始化认领的 stale 窗口：持有进程崩溃后遗留的 adjusting_at
 // 在该窗口后可被后续请求接管（与 command_idempotency 的 stale steal 语义一致）。
@@ -617,100 +628,68 @@ export class StocktakeRepository {
   }
 
   /**
-   * 批量读取变体当前库存基线与余额行存在标记（<= 90 参数分块）
+   * 按明细主键分块，同一条 SQL 读取库存基线和盘后流水，避免两次读取之间发生收货/冲销。
+   * 旧明细 counted_at 为空时不匹配流水，仍只按当前库存重基线。
    */
-  async findVariantBaselines(variantIds = []) {
+  async findVariantBaselines(itemIds = []) {
     const baselineMap = new Map();
-    for (const idChunk of chunkArray(variantIds, SAFE_IN_CHUNK_SIZE)) {
-      if (idChunk.length === 0) continue;
+    for (const idChunk of chunkArray(itemIds, SAFE_IN_CHUNK_SIZE)) {
       const placeholders = idChunk.map(() => '?').join(',');
-      const { results: baselineRows = [] } = await this.db
+      const { results = [] } = await this.db
         .prepare(
           `SELECT
-             pv.id AS variant_id,
+             stocktake_items.id AS item_id,
              pv.product_id,
-             CASE WHEN ib.variant_id IS NOT NULL THEN 1 ELSE 0 END AS has_balance_row,
-             COALESCE(ib.on_hand, pv.stock_quantity, 0) AS on_hand
-           FROM product_variants pv
+             ib.variant_id IS NOT NULL AS has_balance_row,
+             COALESCE(ib.on_hand, pv.stock_quantity, 0) AS on_hand,
+             MAX(CASE WHEN ${OTHER_STOCKTAKE_CORRECTION_SQL} THEN 1 ELSE 0 END) AS has_overlap,
+             SUM(CASE WHEN il.occurred_at > stocktake_items.counted_at
+                       AND il.reference_type IS NOT 'stocktake'
+                      THEN il.quantity_delta ELSE 0 END) AS post_count_delta
+           FROM stocktake_items
+           JOIN product_variants pv ON pv.id = stocktake_items.variant_id
            LEFT JOIN inventory_balances ib ON ib.variant_id = pv.id
-           WHERE pv.id IN (${placeholders})`
+           LEFT JOIN inventory_ledger il
+             ON il.variant_id = pv.id
+            AND il.occurred_at >= stocktake_items.counted_at
+            AND il.event_type IN (${PHYSICAL_STOCK_LEDGER_EVENT_SQL})
+           WHERE stocktake_items.id IN (${placeholders})
+           GROUP BY stocktake_items.id`
         )
         .bind(...idChunk)
         .all();
-      for (const row of baselineRows || []) {
-        baselineMap.set(row.variant_id, {
+      for (const row of results) {
+        baselineMap.set(row.item_id, {
           productId: row.product_id || null,
           onHand: Number(row.on_hand) || 0,
-          hasBalanceRow:
-            row.has_balance_row === undefined ? true : Boolean(row.has_balance_row),
+          hasBalanceRow: Boolean(row.has_balance_row),
+          hasOverlap: Boolean(row.has_overlap),
+          postCountDelta: Number(row.post_count_delta) || 0,
         });
       }
     }
     return baselineMap;
   }
 
-  /**
-   * INV-06：按盘点明细 `counted_at` 水位在 SQL 层汇总盘点后的合法台账增量，
-   * 使用 `json_each(?)` 下推聚合（仅 2 个绑定参数），严防大表拉内存且保留盘后收货/出库。
-   *
-   * @param {string} stocktakeId
-   * @param {Array<{ item_id: string, variant_id: string, counted_at: number }>} watermarkedItems
-   * @returns {Promise<Map<string, number>>} item_id -> post_count_delta
-   */
-  async findPostCountLedgerDeltas(stocktakeId, watermarkedItems = []) {
-    const deltaMap = new Map();
-    if (!Array.isArray(watermarkedItems) || watermarkedItems.length === 0) {
-      return deltaMap;
-    }
-
-    for (const itemChunk of chunkArray(watermarkedItems, WATERMARK_JSON_CHUNK_SIZE)) {
-      const payload = JSON.stringify(
-        itemChunk.map((item) => ({
-          item_id: item.item_id,
-          variant_id: item.variant_id,
-          counted_at: Number(item.counted_at),
-        }))
-      );
-      const { results = [] } = await this.db
-        .prepare(
-          `WITH item_watermarks AS (
-             SELECT
-               json_extract(value, '$.item_id') AS item_id,
-               json_extract(value, '$.variant_id') AS variant_id,
-               CAST(json_extract(value, '$.counted_at') AS INTEGER) AS counted_at
-             FROM json_each(?)
-           )
-           SELECT
-             iw.item_id AS item_id,
-             COALESCE(SUM(il.quantity_delta), 0) AS post_count_delta
-           FROM item_watermarks iw
-           LEFT JOIN inventory_ledger il
-             ON il.variant_id = iw.variant_id
-            AND il.event_type IN (${PHYSICAL_STOCK_LEDGER_EVENT_SQL})
-            AND il.occurred_at > iw.counted_at
-            AND NOT (
-              COALESCE(il.reference_type, '') = 'stocktake'
-              AND COALESCE(il.reference_id, '') = ?
-            )
-           GROUP BY iw.item_id`
-        )
-        .bind(payload, stocktakeId)
-        .all();
-
-      for (const row of results || []) {
-        if (row?.item_id) {
-          deltaMap.set(row.item_id, Number(row.post_count_delta) || 0);
-        }
-      }
-    }
-
-    return deltaMap;
+  // 断言回滚后区分必须重盘的纠偏与可以直接重试的库存漂移。
+  async findOverlappingVariant(stocktakeId) {
+    return this.db
+      .prepare(
+        `SELECT variant_id FROM stocktake_items
+         WHERE stocktake_id = ? AND adjusted_at IS NULL AND actual_qty IS NOT NULL
+           AND ${HAS_OVERLAPPING_CORRECTION_SQL}
+         LIMIT 1`
+      )
+      .bind(stocktakeId)
+      .first('variant_id');
   }
 
   buildMarkItemAdjustedStatement({ itemId, adjustedAt, systemQty, difference }) {
+    // 余额可能在纠偏后被真实出入库抵消回原值，提交时仍须独立复核重叠盘点。
     return this.db
       .prepare(
-        "UPDATE stocktake_items SET adjusted_at = ?, system_qty = ?, difference = ?, resolution_status = 'adjusted' WHERE id = ? AND adjusted_at IS NULL"
+        `UPDATE stocktake_items SET adjusted_at = ?, system_qty = ?, difference = ?, resolution_status = 'adjusted'
+         WHERE id = ? AND adjusted_at IS NULL AND NOT ${HAS_OVERLAPPING_CORRECTION_SQL}`
       )
       .bind(adjustedAt, systemQty, difference, itemId);
   }
@@ -745,7 +724,8 @@ export class StocktakeRepository {
     return [
       this.db
         .prepare(
-          'UPDATE product_variants SET updated_at = updated_at WHERE id = ? AND COALESCE(stock_quantity, 0) = ?'
+          `UPDATE product_variants SET updated_at = updated_at WHERE id = ? AND COALESCE(stock_quantity, 0) = ?
+           AND NOT EXISTS (SELECT 1 FROM inventory_balances WHERE variant_id = product_variants.id)`
         )
         .bind(variantId, baselineOnHand),
       buildPreviousWriteAssertionStatement(this.db),

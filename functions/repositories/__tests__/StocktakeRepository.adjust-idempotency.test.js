@@ -39,14 +39,14 @@ function buildDb({ pendingItems, failOnBatch }) {
           // 本测试模拟无漂移场景（基线 = 快照 system_qty）
           if (sql.includes('FROM inventory_balances') || sql.includes('LEFT JOIN inventory_balances')) {
             const ids = statement.params || [];
-            const byVariant = new Map(pendingItems.map((item) => [item.variant_id, item]));
+            const byItem = new Map(pendingItems.map((item) => [item.item_id, item]));
             return {
               results: ids
-                .filter((variantId) => byVariant.has(variantId))
-                .map((variantId) => ({
-                  variant_id: variantId,
+                .filter((itemId) => byItem.has(itemId))
+                .map((itemId) => ({
+                  item_id: itemId,
                   has_balance_row: 1,
-                  on_hand: byVariant.get(variantId).system_qty,
+                  on_hand: byItem.get(itemId).system_qty,
                 })),
             };
           }

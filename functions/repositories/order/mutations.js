@@ -19,6 +19,7 @@ import { D1_MAX_BATCH_SIZE } from '../../api/utils/constants.js';
 import { BadRequestError, ConflictError } from '../../lib/hono/errors.js';
 import {
   getPrefetchedOrderLineState,
+  prefetchOrderLineSnapshots,
   prefetchOrderLineStates,
 } from './line-prefetch.js';
 import { createOrderPayloadUpsertStatement, deriveOrderSummaryFields } from './payloads.js';
@@ -54,6 +55,34 @@ const FULFILLED_COMPLETENESS_GUARD_SQL =
   ' AND NOT EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND COALESCE(ol.shipped_qty, 0) < MAX(COALESCE(ol.ordered_qty, 0) - COALESCE(ol.cancelled_qty, 0), 0))';
 const CANCEL_SHIPPED_GUARD_SQL =
   ' AND NOT EXISTS (SELECT 1 FROM order_lines ol WHERE ol.order_id = orders.id AND COALESCE(ol.shipped_qty, 0) > 0)';
+
+// 只绑定一份紧凑快照，不随明细数增加 SQL 或占位符。行主键唯一，等行数且差集为空
+// 即逐行相等；EXCEPT 也能正确比较未绑定的 NULL，不依赖 updated_at 或行顺序。
+const DEMAND_COLUMNS = [
+  'id', 'product_id', 'variant_id', 'ordered_qty', 'shipped_qty', 'cancelled_qty',
+  'reserved_qty', 'procured_qty', 'received_qty',
+];
+const DEMAND_SNAPSHOT_GUARD_SQL = `
+  AND (SELECT COUNT(*) FROM order_lines WHERE order_id = orders.id) = ?
+  AND NOT EXISTS (
+    SELECT ${DEMAND_COLUMNS.join(', ')} FROM order_lines WHERE order_id = orders.id
+    EXCEPT
+    SELECT ${DEMAND_COLUMNS.map((_, i) => `json_extract(value, '$[${i}]')`).join(', ')}
+    FROM json_each(?)
+  )`;
+
+function buildOrderDemandGuard(lines, order) {
+  if (!lines.length) {
+    // 历史无行订单由头表推导需求，兼容 DTO 中的虚拟行不能作为真实行参与 CAS。
+    return {
+      clause: ` AND variant_id IS ? AND quantity IS ?
+                AND NOT EXISTS (SELECT 1 FROM order_lines WHERE order_id = orders.id)`,
+      params: [order?.variant_id ?? null, order?.quantity ?? null],
+    };
+  }
+  const snapshot = lines.map((line) => DEMAND_COLUMNS.map((column) => line[column]));
+  return { clause: DEMAND_SNAPSHOT_GUARD_SQL, params: [lines.length, JSON.stringify(snapshot)] };
+}
 
 /**
  * P1-2：历史 'delivered' 别名与规范态 'fulfilled' 互为规范等价集，
@@ -309,7 +338,8 @@ export async function prepareUpdateCompositeStatements(
   const statements = [];
   const normalizedStatus =
     status !== undefined ? normalizeOrderStatus(status) || status : undefined;
-  const orderLineStates = await prefetchOrderLineStates(db, [id]);
+  const { states: orderLineStates, linesByOrderId } = await prefetchOrderLineSnapshots(db, [id]);
+  const demandLines = status !== undefined ? linesByOrderId.get(id) || [] : undefined;
   const primaryOrderLineState = getPrefetchedOrderLineState(orderLineStates, id);
   const currentOrder = await db
     .prepare('SELECT status, variant_id, quantity FROM orders WHERE id = ?')
@@ -322,8 +352,7 @@ export async function prepareUpdateCompositeStatements(
       : null;
   if (
     normalizedExpectedStatus &&
-    currentOrder?.status &&
-    normalizeOrderStatus(currentOrder.status) !== normalizedExpectedStatus
+    normalizeOrderStatus(currentOrder?.status) !== normalizedExpectedStatus
   ) {
     throw new ConflictError('order status was modified concurrently');
   }
@@ -468,6 +497,11 @@ export async function prepareUpdateCompositeStatements(
     guardClause += ' AND updated_at = ?';
     params.push(Number(expectedUpdatedAt));
   }
+  if (demandLines !== undefined) {
+    const demandGuard = buildOrderDemandGuard(demandLines, currentOrder);
+    guardClause += demandGuard.clause;
+    params.push(...demandGuard.params);
+  }
   if (isCancelTransition) {
     guardClause += CANCEL_SHIPPED_GUARD_SQL;
   }
@@ -590,6 +624,7 @@ export async function prepareUpdateCompositeStatements(
     effectiveVariantId,
     normalizedLines,
     primaryOrderLineState,
+    demandLines,
   };
 }
 
@@ -720,7 +755,7 @@ export async function prepareUpdateStatusStatements(db, id, newStatus, actorType
   const timestamp = explicitTimestamp ?? now();
   const updateField = getUnreadOtherField(actorType);
   const normalizedNextStatus = normalizeOrderStatus(newStatus);
-  const orderLineStates = await prefetchOrderLineStates(db, [id]);
+  const { states: orderLineStates, linesByOrderId } = await prefetchOrderLineSnapshots(db, [id]);
   await assertOrderStatusCompatibleWithLines(db, id, normalizedNextStatus, orderLineStates);
   const currentOrder = await db
     .prepare('SELECT status, variant_id, quantity, archived_at FROM orders WHERE id = ?')
@@ -765,15 +800,17 @@ export async function prepareUpdateStatusStatements(db, id, newStatus, actorType
     (isFulfilledTransition ? FULFILLED_COMPLETENESS_GUARD_SQL : '');
   const guardedStatus = normalizedExpectedStatus || currentOrder.status;
   const statusGuard = buildOrderStatusEquivalenceGuard(guardedStatus);
+  const demandLines = linesByOrderId.get(id) || [];
+  const demandGuard = buildOrderDemandGuard(demandLines, currentOrder);
   const statusUpdateStatement = db
     .prepare(
       `
       UPDATE orders
       SET status = ?, ${updateField} = 1, updated_at = ?
-      WHERE id = ?${statusGuard.clause} AND archived_at IS NULL${extraGuards}
+      WHERE id = ?${statusGuard.clause} AND archived_at IS NULL${extraGuards}${demandGuard.clause}
       `
     )
-    .bind(normalizedNextStatus, timestamp, id, ...statusGuard.params);
+    .bind(normalizedNextStatus, timestamp, id, ...statusGuard.params, ...demandGuard.params);
 
   const primaryLine = getPrefetchedOrderLineState(orderLineStates, id);
   const lineProgressStatements = await buildCompatibilityLineProgressStatements(
@@ -791,6 +828,7 @@ export async function prepareUpdateStatusStatements(db, id, newStatus, actorType
     toStatus: normalizedNextStatus,
     currentOrder,
     orderLineStates,
+    demandLines,
     timestamp,
     statements: [
       statusUpdateStatement,
@@ -934,7 +972,7 @@ export async function prepareBatchUpdateStatusStatements(
     throw new BadRequestError(ARCHIVED_ORDER_MUTATION_MESSAGE);
   }
   const orderMap = new Map((existingOrders || []).map((row) => [row.id, row]));
-  const orderLineStates = await prefetchOrderLineStates(db, uniqueIds);
+  const { states: orderLineStates, linesByOrderId } = await prefetchOrderLineSnapshots(db, uniqueIds);
 
   const expectedStatusLookup =
     expectedStatusById instanceof Map
@@ -985,16 +1023,17 @@ export async function prepareBatchUpdateStatusStatements(
       order?.status ||
       null;
     const statusGuard = buildOrderStatusEquivalenceGuard(guardedStatus);
+    const demandGuard = buildOrderDemandGuard(linesByOrderId.get(id) || [], order);
 
     statements.push(
       db
         .prepare(
           `
           UPDATE orders SET status = ?, unread_by_sales = 1, updated_at = ?
-          WHERE id = ?${statusGuard.clause} AND archived_at IS NULL${extraGuards}
+          WHERE id = ?${statusGuard.clause} AND archived_at IS NULL${extraGuards}${demandGuard.clause}
           `
         )
-        .bind(normalizedNextStatus, timestamp, id, ...statusGuard.params)
+        .bind(normalizedNextStatus, timestamp, id, ...statusGuard.params, ...demandGuard.params)
     );
     statements.push(buildPreviousWriteAssertionStatement(db));
     const primaryLine = getPrefetchedOrderLineState(orderLineStates, id);
@@ -1029,6 +1068,7 @@ export async function prepareBatchUpdateStatusStatements(
     skippedOrders,
     existingOrders,
     orderLineStates,
+    linesByOrderId,
     timestamp,
   };
 }

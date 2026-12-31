@@ -376,9 +376,10 @@ export function syncImplicitSingleLineData(
 // ── 订单行状态查询 ──────────────────────────────────────────────────
 
 export async function getOrderLineState(db, orderId, prefetchedStates = null) {
-  const prefetchedState = getPrefetchedOrderLineState(prefetchedStates, orderId);
-  if (prefetchedState) return prefetchedState;
   if (!orderId) return null;
+  if (prefetchedStates instanceof Map && prefetchedStates.has(orderId)) {
+    return getPrefetchedOrderLineState(prefetchedStates, orderId);
+  }
 
   const prefetched = await prefetchOrderLineStates(db, [orderId]);
   return getPrefetchedOrderLineState(prefetched, orderId);

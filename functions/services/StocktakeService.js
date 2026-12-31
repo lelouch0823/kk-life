@@ -36,6 +36,10 @@ import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.j
 import { getDomainEventDefinition } from './DomainEventCatalog.js';
 import { InventoryService } from './InventoryService.js';
 
+function recountMessage(variantId) {
+  return `变体 ${variantId} 实盘后已被其他盘点单调整，请重新盘点并录入数量后再过账`;
+}
+
 function normalizeAdjustOptions(options) {
   if (typeof options === 'string') {
     return { adjustedBy: options };
@@ -348,30 +352,16 @@ export class StocktakeService {
     const affectedProductIdSet = new Set();
 
     if (pendingItems.length > 0) {
-      const variantIds = [
-        ...new Set(pendingItems.map((item) => item.variant_id).filter(Boolean)),
-      ];
-      const watermarkedItems = pendingItems.filter(
-        (item) => item.counted_at != null && Number.isFinite(Number(item.counted_at))
-      );
-
-      let baselineMap;
-      let postCountDeltaMap;
-      try {
-        baselineMap = await this.repo.findVariantBaselines(variantIds);
-        postCountDeltaMap =
-          watermarkedItems.length > 0
-            ? await this.repo.findPostCountLedgerDeltas(stocktakeId, watermarkedItems)
-            : new Map();
-      } catch (error) {
-        await this.repo.clearAdjustingClaim(stocktakeId, claimTimestamp);
-        throw error;
-      }
-
       const itemGroups = [];
       try {
+        const baselineMap = await this.repo.findVariantBaselines(
+          pendingItems.map((item) => item.item_id)
+        );
         for (const item of pendingItems) {
-          const baselineEntry = baselineMap.get(item.variant_id);
+          const baselineEntry = baselineMap.get(item.item_id);
+          if (baselineEntry?.hasOverlap) {
+            throw new ConflictError(recountMessage(item.variant_id));
+          }
           // P2-1：过账前识别已被硬删的缺失变体，标记为可审计终态 skipped_missing_variant，
           // 绝不回退 baselineOnHand = 0 或尝试写入缺失的 product_variants 导致整单失败
           if (!baselineEntry) {
@@ -399,9 +389,7 @@ export class StocktakeService {
           const actualQty = Number(item.actual_qty) || 0;
           const hasCountWatermark =
             item.counted_at != null && Number.isFinite(Number(item.counted_at));
-          const postCountDelta = hasCountWatermark
-            ? Number(postCountDeltaMap.get(item.item_id) || 0)
-            : 0;
+          const postCountDelta = baselineEntry.postCountDelta;
 
           // INV-06：以 counted_at 水位保留盘点后的合法收货/出库，避免抹掉盘后增量
           const targetOnHand = actualQty + postCountDelta;
@@ -412,19 +400,27 @@ export class StocktakeService {
           }
 
           const rebasedDelta = targetOnHand - baselineOnHand;
-          const markerStatement = this.repo.buildMarkItemAdjustedStatement({
-            itemId: item.item_id,
-            adjustedAt: claimTimestamp,
-            systemQty: baselineOnHand,
-            difference: rebasedDelta,
-          });
-          const markerAssertionStatement = buildPreviousWriteAssertionStatement(this.db);
+          // 零差额也必须把标记与基线 CAS 作为同一组（4 条）计入 D1 装箱预算。
+          const guardedMarker = [
+            this.repo.buildMarkItemAdjustedStatement({
+              itemId: item.item_id,
+              adjustedAt: claimTimestamp,
+              systemQty: baselineOnHand,
+              difference: rebasedDelta,
+            }),
+            buildPreviousWriteAssertionStatement(this.db),
+            ...this.repo.buildBaselineGuardStatements({
+              variantId: item.variant_id,
+              hasBalanceRow,
+              baselineOnHand,
+            }),
+          ];
 
           if (rebasedDelta === 0) {
             itemGroups.push({
               item,
-              productId: baselineEntry?.productId || null,
-              statements: [markerStatement, markerAssertionStatement],
+              productId: baselineEntry.productId,
+              statements: guardedMarker,
               variantWritten: false,
               absDelta: 0,
             });
@@ -453,21 +449,10 @@ export class StocktakeService {
             },
           });
 
-          const guardStatements = this.repo.buildBaselineGuardStatements({
-            variantId: item.variant_id,
-            hasBalanceRow,
-            baselineOnHand,
-          });
-
           itemGroups.push({
             item,
-            productId: baselineEntry?.productId || null,
-            statements: [
-              markerStatement,
-              markerAssertionStatement,
-              ...guardStatements,
-              ...built.statements,
-            ],
+            productId: baselineEntry.productId,
+            statements: [...guardedMarker, ...built.statements],
             variantWritten: true,
             absDelta: Math.abs(rebasedDelta),
           });
@@ -479,6 +464,25 @@ export class StocktakeService {
       }
 
       let appliedCount = 0;
+      const buildAdjustmentConflict = async (error) => {
+        const drifted = isPreviousWriteAssertionError(error);
+        // 诊断读取失败也不能丢失部分提交信息或把可重试的 409 变成 500。
+        const overlap = drifted
+          ? await this.repo.findOverlappingVariant(stocktakeId).catch(() => null)
+          : null;
+        const reason = drifted
+          ? '盘点调整期间库存已变动，请重试（重试将按最新库存重基线）。'
+          : `${error?.message || error}。`;
+        const conflict = new ConflictError(
+          `盘点调整部分完成（${appliedCount}/${itemGroups.length} 项）：` +
+            (overlap
+              ? recountMessage(overlap)
+              : `${reason}重试将从剩余未调整项继续，已调整项不会重复计入`)
+        );
+        conflict.appliedVariantIds = [...appliedVariantIds];
+        conflict.affectedProductIds = [...affectedProductIdSet];
+        return conflict;
+      };
       let chunkOutboxEmittedCount = 0;
       const chunkOutboxStatementCount =
         1 + (getDomainEventDefinition('stocktake_adjusted')?.consumers?.length || 0);
@@ -541,17 +545,7 @@ export class StocktakeService {
           ]);
         } catch (error) {
           await this.repo.clearAdjustingClaim(stocktakeId, claimTimestamp);
-          const baselineDrifted = isPreviousWriteAssertionError(error);
-          const conflictError = new ConflictError(
-            `盘点调整部分完成（0/${itemGroups.length} 项）：` +
-              (baselineDrifted
-                ? '盘点调整期间库存已变动，请重试（重试将按最新库存重基线）。'
-                : `${error?.message || error}。`) +
-              '重试将从剩余未调整项继续，已调整项不会重复计入'
-          );
-          conflictError.appliedVariantIds = [];
-          conflictError.affectedProductIds = [];
-          throw conflictError;
+          throw await buildAdjustmentConflict(error);
         }
 
         try {
@@ -682,17 +676,7 @@ export class StocktakeService {
         }
 
         await this.repo.clearAdjustingClaim(stocktakeId, claimTimestamp);
-        const baselineDrifted = isPreviousWriteAssertionError(error);
-        const conflictError = new ConflictError(
-          `盘点调整部分完成（${appliedCount}/${itemGroups.length} 项）：` +
-            (baselineDrifted
-              ? '盘点调整期间库存已变动，请重试（重试将按最新库存重基线）。'
-              : `${error?.message || error}。`) +
-            '重试将从剩余未调整项继续，已调整项不会重复计入'
-        );
-        conflictError.appliedVariantIds = [...appliedVariantIds];
-        conflictError.affectedProductIds = partialProductIds;
-        throw conflictError;
+        throw await buildAdjustmentConflict(error);
       }
     }
 

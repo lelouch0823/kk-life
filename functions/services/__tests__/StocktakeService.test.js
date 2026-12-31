@@ -59,6 +59,204 @@ async function seedProductAndVariants(db, variants = []) {
   }
 }
 
+describe('盘点过账并发守卫（真实 SQLite）', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function setup(variants = [{ id: 'v', stock: 10 }]) {
+    const db = createTestDb();
+    await seedProductAndVariants(db, variants);
+    let clock = 1710000300000;
+    vi.spyOn(Date, 'now').mockImplementation(() => ++clock);
+    const service = new StocktakeService(db);
+    const inventory = new InventoryService(db);
+
+    async function count(actualQty) {
+      const { id } = await service.create();
+      const { items } = await service.findById(id);
+      await service.updateItems(
+        id,
+        items.map((item) => ({ itemId: item.id, actualQty }))
+      );
+      return { id, itemId: items[0].id };
+    }
+
+    async function move(type, quantityDelta) {
+      const { statements } = await inventory.buildMutationStatements({
+        variantId: 'v',
+        type,
+        quantityDelta,
+      });
+      await db.batch(statements);
+    }
+
+    async function expectPending(id, stock) {
+      const row = await db
+        .prepare(
+          `
+        SELECT s.status, s.adjusting_at, si.adjusted_at, si.resolution_status,
+               pv.stock_quantity, ib.on_hand,
+               (SELECT COUNT(*) FROM domain_outbox WHERE aggregate_id = s.id) AS events,
+               (SELECT COUNT(*) FROM inventory_ledger WHERE reference_id = s.id) AS corrections
+        FROM stocktakes s JOIN stocktake_items si ON si.stocktake_id = s.id
+        JOIN product_variants pv ON pv.id = si.variant_id
+        JOIN inventory_balances ib ON ib.variant_id = pv.id
+        WHERE s.id = ?`
+        )
+        .bind(id)
+        .first();
+      expect(row).toEqual({
+        status: 'counting',
+        adjusting_at: null,
+        adjusted_at: null,
+        resolution_status: 'pending',
+        stock_quantity: stock,
+        on_hand: stock,
+        events: 0,
+        corrections: 0,
+      });
+    }
+
+    return { db, service, count, move, expectPending };
+  }
+
+  it.each([8, 12])('账面 10、两单均实盘 %i 件：无出入库时仅第一单可过账', async (qty) => {
+    const { db, service, count, expectPending } = await setup();
+    const first = await count(qty);
+    const stale = await count(qty);
+    await service.adjustInventory(first.id);
+    const batches = vi.spyOn(db, 'batch');
+    await expect(service.adjustInventory(stale.id)).rejects.toThrow(/其他盘点.*重新盘点/);
+    expect(batches).not.toHaveBeenCalled();
+    await expectPending(stale.id, qty);
+  });
+
+  it.each([8, 12])('重叠实盘 %i 件：拒绝重复纠偏，重盘后仍保留真实手工出入库', async (qty) => {
+    const { db, service, count, move, expectPending } = await setup();
+    const first = await count(qty);
+    const stale = await count(qty);
+    await move('purchase_received', 3);
+    await service.adjustInventory(first.id);
+    await move('order_shipment', -1);
+    await expect(service.adjustInventory(stale.id)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringMatching(/其他盘点.*重新盘点/),
+    });
+    await expectPending(stale.id, qty + 2);
+
+    await service.updateItems(stale.id, [{ itemId: stale.itemId, actualQty: qty + 2 }]);
+    await move('manual_adjustment', 4);
+    await move('manual_adjustment', -1);
+    await expect(service.adjustInventory(stale.id)).resolves.toMatchObject({ totalDelta: 0 });
+    expect(await db.prepare('SELECT on_hand FROM inventory_balances').first('on_hand')).toBe(
+      qty + 5
+    );
+  });
+
+  it.each([
+    ['purchase_received', 2],
+    ['inventory_adjusted_reversal', -2],
+  ])('%s 与读取交错，不能按旧余额误判零差额，重试按最新基线过账', async (type, delta) => {
+    const { db, service, count, move, expectPending } = await setup();
+    const { id } = await count(10 - delta);
+    const read = service.repo.findVariantBaselines.bind(service.repo);
+    vi.spyOn(service.repo, 'findVariantBaselines').mockImplementationOnce(async (...args) => {
+      const snapshot = await read(...args);
+      await move(type, delta);
+      return snapshot;
+    });
+    await expect(service.adjustInventory(id)).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('库存已变动，请重试'),
+    });
+    await expectPending(id, 10 + delta);
+    await expect(service.adjustInventory(id)).resolves.toMatchObject({ totalDelta: 2 });
+    expect(await db.prepare('SELECT on_hand FROM inventory_balances').first('on_hand')).toBe(10);
+    expect(await db.prepare('SELECT system_qty, difference FROM stocktake_items').first()).toEqual({
+      system_qty: 10 + delta,
+      difference: -delta,
+    });
+  });
+
+  it('真实零差额在提交前收货，回滚完成标记并允许重试，不产生盘点流水', async () => {
+    const { db, service, count, move, expectPending } = await setup();
+    const { id } = await count(10);
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, 'batch').mockImplementationOnce(async (stmts) => {
+      await move('purchase_received', 2);
+      return batch(stmts);
+    });
+    await expect(service.adjustInventory(id)).rejects.toThrow(/库存已变动，请重试/);
+    await expectPending(id, 12);
+    await expect(service.adjustInventory(id)).resolves.toMatchObject({ totalDelta: 0 });
+    expect(await db.prepare('SELECT system_qty, difference FROM stocktake_items').first()).toEqual({
+      system_qty: 12,
+      difference: 0,
+    });
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM inventory_ledger').first('n')).toBe(1);
+  });
+
+  it('零差额从变体库存取基线时，提交前新增余额行也须重试', async () => {
+    const { db, service, count } = await setup([{ id: 'v', stock: 10, createBalance: false }]);
+    const { id } = await count(10);
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, 'batch').mockImplementationOnce(async (stmts) => {
+      await db
+        .prepare(
+          `INSERT INTO inventory_balances (variant_id, on_hand, updated_at)
+           VALUES ('v', 10, ?)`
+        )
+        .bind(Date.now())
+        .run();
+      return batch(stmts);
+    });
+    await expect(service.adjustInventory(id)).rejects.toThrow(/库存已变动，请重试/);
+    expect(
+      await db.prepare('SELECT adjusted_at FROM stocktake_items').first('adjusted_at')
+    ).toBeNull();
+    await expect(service.adjustInventory(id)).resolves.toMatchObject({
+      adjustedCount: 1,
+      totalDelta: 0,
+    });
+  });
+
+  it('读完基线后其他盘点纠偏，即使被收货抵消回原余额也须重盘', async () => {
+    const { db, service, count, move, expectPending } = await setup();
+    const first = await count(8);
+    const stale = await count(8);
+    const batch = db.batch.bind(db);
+    vi.spyOn(db, 'batch').mockImplementationOnce(async (stmts) => {
+      await service.adjustInventory(first.id);
+      await move('purchase_received', 2);
+      return batch(stmts);
+    });
+    await expect(service.adjustInventory(stale.id)).rejects.toThrow(/其他盘点.*重新盘点/);
+    await expectPending(stale.id, 10);
+  });
+
+  it.each([
+    [24, [100]],
+    [25, [96, 4, 4]],
+    [101, [96, 96, 96, 96, 20, 4]],
+  ])('零差额 %i 项按完整守卫组装箱，终态和 Outbox 不超过 D1 预算', async (n, sizes) => {
+    const { db, service, count } = await setup(
+      Array.from({ length: n }, (_, i) => ({ id: `v-${i}`, stock: 10 }))
+    );
+    const { id } = await count(10);
+    const batches = vi.spyOn(db, 'batch');
+    await expect(service.adjustInventory(id)).resolves.toMatchObject({
+      adjustedCount: n,
+      totalDelta: 0,
+    });
+    expect(batches.mock.calls.map(([stmts]) => stmts.length)).toEqual(sizes);
+    expect(
+      await db
+        .prepare('SELECT COUNT(*) AS n FROM stocktake_items WHERE adjusted_at IS NOT NULL')
+        .first('n')
+    ).toBe(n);
+    expect(await db.prepare('SELECT COUNT(*) AS n FROM domain_outbox').first('n')).toBe(1);
+  });
+});
+
 describe('StocktakeService SOTA real-SQLite regressions (INV-06)', () => {
   it('preserves post-count receipt (+5) and post-count sale (-2) via counted_at watermark', async () => {
     const db = createTestDb();

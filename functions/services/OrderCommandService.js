@@ -526,14 +526,17 @@ export class OrderCommandService {
     });
 
     const nextStatus = statusChanged ? requestedNextStatus : currentStatus;
+    // 带状态流转的编辑必须使用仓储同批校验的明细；空数组表示旧订单确实无行。
+    const previousLines = compositePrepared.demandLines ?? (Array.isArray(order.lines) ? order.lines : []);
+    const previousVariantId = statusChanged ? compositePrepared.currentOrder.variant_id : order.variantId;
+    const previousQuantity = statusChanged ? compositePrepared.currentOrder.quantity : order.quantity;
     const nextVariantId =
-      normalizedVariantId !== undefined ? normalizedVariantId : order.variantId;
+      normalizedVariantId !== undefined ? normalizedVariantId : previousVariantId;
     const nextQuantity =
       compositePrepared.effectiveQuantity !== undefined
         ? compositePrepared.effectiveQuantity
-        : order.quantity;
+        : previousQuantity;
 
-    const previousLines = Array.isArray(order.lines) ? order.lines : [];
     const rawNextLinesForDemand = compositePrepared.hasExplicitLines
       ? compositePrepared.normalizedLines
       : previousLines.length > 1
@@ -581,8 +584,8 @@ export class OrderCommandService {
         existingReservations,
         previousFallback: {
           productId: order.productId,
-          variantId: order.variantId,
-          quantity: order.quantity,
+          variantId: previousVariantId,
+          quantity: previousQuantity,
         },
         nextFallback: {
           productId: payloadProductId !== undefined ? payloadProductId : order.productId,
@@ -602,8 +605,8 @@ export class OrderCommandService {
         nextLines: nextLinesForDemand,
         previousFallback: {
           productId: order.productId,
-          variantId: order.variantId,
-          quantity: order.quantity,
+          variantId: previousVariantId,
+          quantity: previousQuantity,
         },
         nextFallback: {
           productId: payloadProductId !== undefined ? payloadProductId : order.productId,
@@ -617,7 +620,7 @@ export class OrderCommandService {
 
     const previousVariantIds = collectAffectedVariantIds({
       previousLines,
-      previousVariantId: order.variantId,
+      previousVariantId,
     });
     const nextVariantIds = collectAffectedVariantIds({
       nextLines: nextLinesForDemand,
