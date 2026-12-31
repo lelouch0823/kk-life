@@ -10,6 +10,7 @@
  */
 
 import { hashObjectSha256 } from './state-store.mjs';
+import { TICKET_STATUS } from './ticket-status.mjs';
 
 export const GATE1_LABEL = 'hitl:approved-fix';
 export const GATE2_RULES = Object.freeze({
@@ -24,10 +25,7 @@ export function isBotActor(actor) {
   if (typeof actor !== 'string' || !actor.trim()) return true;
   const s = actor.trim().toLowerCase();
   return (
-    s.startsWith('bot') ||
-    s.endsWith('-bot') ||
-    s.includes('[bot]') ||
-    s.includes('github-actions')
+    s.startsWith('bot') || s.endsWith('-bot') || s.includes('[bot]') || s.includes('github-actions')
   );
 }
 
@@ -180,7 +178,7 @@ export function recordLocalApproval({ stateStore, rootCauseCard, approvedBy, not
     method: 'cli_local_approval',
     note: String(note || '').slice(0, 300),
   });
-  stateStore.updateTicketStatus(rootCauseCard.ticketId, 'approved_for_fix');
+  stateStore.updateTicketStatus(rootCauseCard.ticketId, TICKET_STATUS.APPROVED_FOR_FIX);
   return { ok: true, approval: record };
 }
 

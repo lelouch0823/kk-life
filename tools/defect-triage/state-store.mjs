@@ -11,6 +11,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertValidTicketStatus } from './ticket-status.mjs';
 
 export const DEFAULT_DEDUP_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_DEDUP_MAX_ENTRIES = 5000;
@@ -47,7 +48,10 @@ export function stableStringify(value) {
 }
 
 export function hashObjectSha256(obj) {
-  return crypto.createHash('sha256').update(stableStringify(obj) ?? 'null', 'utf8').digest('hex');
+  return crypto
+    .createHash('sha256')
+    .update(stableStringify(obj) ?? 'null', 'utf8')
+    .digest('hex');
 }
 
 function writeJsonAtomic(filePath, data) {
@@ -75,13 +79,15 @@ export class StateStore {
       throw new Error('StateStore requires stateDir');
     }
     this.stateDir = path.resolve(rawDir);
-    this.dedupTtlMs = Number(options?.dedupTtlMs) > 0 ? Number(options.dedupTtlMs) : DEFAULT_DEDUP_TTL_MS;
+    this.dedupTtlMs =
+      Number(options?.dedupTtlMs) > 0 ? Number(options.dedupTtlMs) : DEFAULT_DEDUP_TTL_MS;
     this.dedupMaxEntries =
       Number(options?.dedupMaxEntries) > 0
         ? Math.min(50000, Math.floor(Number(options.dedupMaxEntries)))
         : DEFAULT_DEDUP_MAX_ENTRIES;
+    this._inFlightDedup = new Set();
     fs.mkdirSync(this.stateDir, { recursive: true });
-    for (const sub of ['tickets', 'cards', 'approvals', 'reports']) {
+    for (const sub of ['tickets', 'cards', 'approvals', 'reports', '.locks']) {
       fs.mkdirSync(this._subDir(sub), { recursive: true });
     }
   }
@@ -135,6 +141,7 @@ export class StateStore {
   }
 
   updateTicketStatus(ticketId, status, extra = {}) {
+    assertValidTicketStatus(status);
     const existing = this.getTicket(ticketId) || { ticketId: safeTicketId(ticketId) };
     return this.saveTicket({
       ...existing,
@@ -169,56 +176,111 @@ export class StateStore {
     return this._fileIn('', 'feature-pool.json');
   }
 
-  upsertFeaturePoolItem(item = {}) {
-    const poolPath = this._featurePoolPath();
-    const current = readJsonSafe(poolPath, []);
-    const list = Array.isArray(current) ? current : [];
-    const id = String(item.id || item.ticketId || hashObjectSha256(item).slice(0, 16));
-    const now = Date.now();
-    const normalized = { ...item, id, updatedAt: now };
-    const idx = list.findIndex((entry) => String(entry?.id) === id);
-    let deduplicated = false;
-    if (idx >= 0) {
-      normalized.createdAt = list[idx].createdAt || now;
-      list[idx] = normalized;
-      deduplicated = true;
-    } else {
-      normalized.createdAt = item.createdAt || now;
-      list.push(normalized);
+  /**
+   * 跨进程同步排他文件锁（仅用于毫秒级同步读-改-写临界区，禁止重入调用同锁函数）。
+   */
+  _withFileLock(lockName, fn) {
+    const locksDir = this._subDir('.locks');
+    fs.mkdirSync(locksDir, { recursive: true });
+    const safeName = String(lockName || 'state').replace(/[^A-Za-z0-9_.-]/g, '_');
+    const lockPath = path.join(
+      locksDir,
+      safeName.endsWith('.lock') ? safeName : `${safeName}.lock`
+    );
+    const deadline = Date.now() + 2000;
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    let fd = null;
+
+    while (fd === null) {
+      try {
+        fd = fs.openSync(lockPath, 'wx');
+        try {
+          fs.writeSync(fd, String(process.pid));
+        } catch {
+          // pid 仅用于诊断，写失败不影响锁持有
+        }
+      } catch (err) {
+        if (err?.code !== 'EEXIST') throw err;
+        try {
+          const st = fs.statSync(lockPath);
+          if (Date.now() - st.mtimeMs > 10_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out acquiring state file lock: ${safeName}`);
+        }
+        Atomics.wait(sleeper, 0, 0, 20);
+      }
     }
-    writeJsonAtomic(poolPath, list);
-    return { item: normalized, deduplicated, total: list.length };
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // ignore
+      }
+    };
+    try {
+      return fn();
+    } finally {
+      release();
+    }
+  }
+
+  upsertFeaturePoolItem(item = {}) {
+    return this._withFileLock('feature-pool.lock', () => {
+      const poolPath = this._featurePoolPath();
+      const current = readJsonSafe(poolPath, []);
+      const list = Array.isArray(current) ? current : [];
+      const id = String(item.id || item.ticketId || hashObjectSha256(item).slice(0, 16));
+      const now = Date.now();
+      const normalized = { ...item, id, updatedAt: now };
+      const idx = list.findIndex((entry) => String(entry?.id) === id);
+      let deduplicated = false;
+      if (idx >= 0) {
+        normalized.createdAt = list[idx].createdAt || now;
+        list[idx] = normalized;
+        deduplicated = true;
+      } else {
+        normalized.createdAt = item.createdAt || now;
+        list.push(normalized);
+      }
+      writeJsonAtomic(poolPath, list);
+      return { item: normalized, deduplicated, total: list.length };
+    });
   }
 
   _dedupPath() {
     return this._fileIn('', 'dedup.json');
   }
 
-  /**
-   * 幂等键去重：首次（或超 TTL）返回 false 并记录；窗口内重复返回 true。
-   */
-  isDuplicate(key, nowMs = Date.now()) {
-    const dedupPath = this._dedupPath();
-    const raw = readJsonSafe(dedupPath, { entries: {} });
-    const entries = raw && typeof raw === 'object' && raw.entries && typeof raw.entries === 'object'
-      ? { ...raw.entries }
-      : {};
-
-    // 清理过期项
+  _readDedupUnsafe(nowMs, ttlMs = this.dedupTtlMs) {
+    const raw = readJsonSafe(this._dedupPath(), { entries: {} });
+    const entries =
+      raw && typeof raw === 'object' && raw.entries && typeof raw.entries === 'object'
+        ? { ...raw.entries }
+        : {};
     for (const [k, ts] of Object.entries(entries)) {
-      if (!Number.isFinite(Number(ts)) || nowMs - Number(ts) > this.dedupTtlMs) {
+      if (!Number.isFinite(Number(ts)) || nowMs - Number(ts) > ttlMs) {
         delete entries[k];
       }
     }
+    return entries;
+  }
 
-    const strKey = String(key || '');
-    if (!strKey) return false;
-    if (Object.prototype.hasOwnProperty.call(entries, strKey)) {
-      return true;
-    }
-
-    entries[strKey] = nowMs;
-    // 容量上限 FIFO 淘汰最旧记录
+  _writeDedupUnsafe(entries) {
     const keys = Object.keys(entries);
     if (keys.length > this.dedupMaxEntries) {
       keys
@@ -226,9 +288,57 @@ export class StateStore {
         .slice(0, keys.length - this.dedupMaxEntries)
         .forEach((k) => delete entries[k]);
     }
+    writeJsonAtomic(this._dedupPath(), { entries });
+  }
 
-    writeJsonAtomic(dedupPath, { entries });
-    return false;
+  /**
+   * 单阶段幂等键去重：首次（或超 TTL）返回 false 并持久化；窗口内重复返回 true。
+   */
+  isDuplicate(key, nowMs = Date.now()) {
+    const strKey = String(key || '');
+    if (!strKey) return false;
+    return this._withFileLock('dedup.lock', () => {
+      const entries = this._readDedupUnsafe(nowMs);
+      if (Object.prototype.hasOwnProperty.call(entries, strKey)) {
+        return true;
+      }
+      entries[strKey] = nowMs;
+      this._writeDedupUnsafe(entries);
+      return false;
+    });
+  }
+
+  /**
+   * 两阶段去重开始：未持久化、未在途则占用在途标记并返回 true；已处理/在途返回 false。
+   */
+  beginDedup(key, nowMs = Date.now(), ttlMs = this.dedupTtlMs) {
+    const strKey = String(key || '');
+    if (!strKey) return false;
+    return this._withFileLock('dedup.lock', () => {
+      const entries = this._readDedupUnsafe(nowMs, ttlMs);
+      if (Object.prototype.hasOwnProperty.call(entries, strKey)) return false;
+      if (this._inFlightDedup.has(strKey)) return false;
+      this._inFlightDedup.add(strKey);
+      return true;
+    });
+  }
+
+  commitDedup(key, nowMs = Date.now()) {
+    const strKey = String(key || '');
+    if (!strKey) return;
+    try {
+      this._withFileLock('dedup.lock', () => {
+        const entries = this._readDedupUnsafe(nowMs);
+        entries[strKey] = nowMs;
+        this._writeDedupUnsafe(entries);
+      });
+    } finally {
+      this._inFlightDedup.delete(strKey);
+    }
+  }
+
+  abortDedup(key) {
+    this._inFlightDedup.delete(String(key || ''));
   }
 
   saveReport(ticketId, kind = 'report', data = {}) {

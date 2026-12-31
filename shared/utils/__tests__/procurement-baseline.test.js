@@ -15,7 +15,11 @@ describe('procurement-baseline seasonality profile', () => {
     expect(summer.categoryGroup).toBe('light_summer');
     expect(summer.factor).toBe(1.35);
 
-    const allSeason = resolveSeasonalityProfile({ month: 6, category: '手袋配饰', name: '牛皮托特包' });
+    const allSeason = resolveSeasonalityProfile({
+      month: 6,
+      category: '手袋配饰',
+      name: '牛皮托特包',
+    });
     expect(allSeason.categoryGroup).toBe('all_season');
     expect(allSeason.factor).toBe(1.0);
     expect(allSeason.matchedKeyword).toBeNull();

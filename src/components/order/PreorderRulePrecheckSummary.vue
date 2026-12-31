@@ -32,10 +32,43 @@
       />
     </div>
 
+    <p class="sr-only" aria-live="polite" data-testid="precheck-live-summary">
+      {{
+        t('order.precheck.liveSummary', '{severity}：MOQ 提醒 {moq} 项，交期预警 {deadline} 项', {
+          severity: severityMeta.label,
+          moq: summary?.moqWarningCount || 0,
+          deadline: summary?.deadlineWarningCount || 0,
+        })
+      }}
+    </p>
+
     <div v-if="summary" class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-(--text-secondary)">
-      <span>{{ t('order.precheck.stats.transfer', '可调拨 {count} 行', { count: summary.transferableLineCount || 0 }) }}</span>
-      <span>{{ t('order.precheck.stats.moq', 'MOQ 提醒 {count}', { count: summary.moqWarningCount || 0 }) }}</span>
-      <span>{{ t('order.precheck.stats.deadline', '交期预警 {count}', { count: summary.deadlineWarningCount || 0 }) }}</span>
+      <span>{{
+        t('order.precheck.stats.transfer', '可调拨 {count} 行', {
+          count: summary.transferableLineCount || 0,
+        })
+      }}</span>
+      <span>{{
+        t('order.precheck.stats.moq', 'MOQ 提醒 {count}', { count: summary.moqWarningCount || 0 })
+      }}</span>
+      <span>{{
+        t('order.precheck.stats.deadline', '交期预警 {count}', {
+          count: summary.deadlineWarningCount || 0,
+        })
+      }}</span>
+    </div>
+
+    <div
+      v-if="summary?.truncated === true"
+      data-testid="precheck-truncated-notice"
+      class="rounded-lg bg-(--color-warning-bg) px-2.5 py-1.5 text-xs text-(--color-warning-text)"
+    >
+      {{
+        t('order.precheck.summaryTruncated', '输入共 {total} 行，仅预检前 {shown} 行', {
+          total: summary.totalInputLines ?? summary.totalLines,
+          shown: summary.totalLines,
+        })
+      }}
     </div>
 
     <ul class="space-y-2.5" :class="compact ? 'text-xs' : 'text-xs sm:text-sm'">
@@ -48,10 +81,18 @@
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="min-w-0">
-            <p class="truncate font-medium text-(--text-main)">
+            <p
+              class="truncate font-medium text-(--text-main)"
+              :data-testid="`precheck-line-name-${line.lineKey}`"
+            >
               {{ line.name || line.sku || t('order.precheck.unnamedLine', '未命名商品') }}
             </p>
-            <p v-if="line.sku" class="text-[11px] text-(--text-secondary)">{{ line.sku }}</p>
+            <p
+              v-if="line.sku && line.sku !== (line.name || '')"
+              class="text-[11px] text-(--text-secondary)"
+            >
+              {{ line.sku }}
+            </p>
           </div>
           <span class="shrink-0 text-xs text-(--text-secondary)">
             {{ t('order.precheck.quantityUnit', '数量 {qty}', { qty: line.quantity }) }}
@@ -88,7 +129,9 @@
                   <span class="text-(--text-secondary)">
                     {{
                       canShowExactStock(line.transfer) && store.onHand != null
-                        ? t('order.precheck.transfer.stockQty', '{count} 件', { count: store.onHand })
+                        ? t('order.precheck.transfer.stockQty', '{count} 件', {
+                            count: store.onHand,
+                          })
                         : t('order.precheck.transfer.inStock', '有现货')
                     }}
                   </span>
@@ -100,9 +143,13 @@
                     ? t('order.precheck.transfer.totalExact', '他店可调拨合计 {count} 件', {
                         count: line.transfer.totalAvailableQty,
                       })
-                    : t('order.precheck.transfer.totalAvailableOnly', '{count} 家他店有现货可调拨', {
-                        count: line.transfer.peerStoreCount || 0,
-                      })
+                    : t(
+                        'order.precheck.transfer.totalAvailableOnly',
+                        '{count} 家他店有现货可调拨',
+                        {
+                          count: line.transfer.peerStoreCount || 0,
+                        }
+                      )
                 }}
               </p>
             </template>
@@ -128,13 +175,32 @@
                 <template v-if="line.quantityRule.status === 'warning'">
                   <span class="mx-1">·</span>
                   {{
-                    t('order.precheck.quantity.constraintDetail', 'MOQ {moq} · 步长 {step} · 箱规 {pack}', {
-                      moq: line.quantityRule.moq ?? '-',
-                      step: line.quantityRule.orderStep ?? '-',
-                      pack: line.quantityRule.packSize ?? '-',
-                    })
+                    t(
+                      'order.precheck.quantity.constraintDetail',
+                      'MOQ {moq} · 步长 {step} · 箱规 {pack}',
+                      {
+                        moq: line.quantityRule.moq ?? '-',
+                        step: line.quantityRule.orderStep ?? '-',
+                        pack: line.quantityRule.packSize ?? '-',
+                      }
+                    )
                   }}
                 </template>
+              </p>
+              <p
+                v-if="
+                  line.quantityRule.status === 'warning' &&
+                  line.quantityRule.suggestedQuantity == null
+                "
+                data-testid="precheck-moq-infeasible"
+                class="font-medium"
+              >
+                {{
+                  t(
+                    'order.precheck.quantity.noFeasibleSolution',
+                    '约束组合无整数解，请调整 MOQ/步长/箱规'
+                  )
+                }}
               </p>
               <div
                 v-if="
@@ -185,7 +251,9 @@
                 })
               }}
             </p>
-            <p>{{ deadlineReasonLabel(line.deadline) }}</p>
+            <p :data-testid="`precheck-deadline-reason-${line.lineKey}`">
+              {{ deadlineReasonLabel(line.deadline) }}
+            </p>
           </div>
         </div>
       </li>
@@ -211,9 +279,7 @@ const props = defineProps({
 const emit = defineEmits(['adopt']);
 const { t } = useI18n();
 
-const lines = computed(() =>
-  Array.isArray(props.result?.lines) ? props.result.lines : []
-);
+const lines = computed(() => (Array.isArray(props.result?.lines) ? props.result.lines : []));
 const summary = computed(() => props.result?.summary || null);
 const visible = computed(() => lines.value.length > 0 || props.loading);
 
@@ -256,9 +322,10 @@ const showAdopt = (line) => {
   const qr = line?.quantityRule;
   return Boolean(
     props.adoptable &&
-      qr?.status === 'warning' &&
-      qr.suggestedQuantity &&
-      qr.suggestedQuantity !== line.quantity
+    qr?.status === 'warning' &&
+    qr.suggestedQuantity != null &&
+    qr.suggestedQuantity &&
+    qr.suggestedQuantity !== line.quantity
   );
 };
 
@@ -318,9 +385,15 @@ const deadlineRowClass = (deadline) => {
 const deadlineReasonLabel = (deadline) => {
   const code = deadline.reasonCode || 'NO_DEADLINE';
   const key = `order.precheck.deadlineReason.${code}`;
-  return t(key, deadline.message || code, {
-    remaining: deadline.remainingDays ?? '-',
-    lead: deadline.leadTimeDays ?? '-',
-  });
+  const params = {
+    remaining: deadline.remainingDays ?? 0,
+    lead: deadline.leadTimeDays ?? 0,
+  };
+  const translated = t(key, '', params);
+  if (translated && translated !== key) return translated;
+  return (
+    deadline.message ||
+    t('order.precheck.deadline.summary', '剩余 {remaining} 天 · 前置期 {lead} 天', params)
+  );
 };
 </script>

@@ -176,7 +176,6 @@ export const API = {
   MANAGE_PREORDER_TRIAGE_RERUN: (resultId: string | number) =>
     `/api/manage/preorder-triage/${resultId}/rerun`,
   MANAGE_PROCUREMENT_ADVICE: '/api/manage/procurement-advice',
-  MANAGE_PROCUREMENT_INTEL_SOURCES: '/api/manage/procurement-advice/sources',
 
   // 订单付款记录 API
   MANAGE_ORDER_PAYMENTS: (id: string | number) => `/api/manage/orders/${id}/payments`,

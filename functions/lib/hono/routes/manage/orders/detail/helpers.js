@@ -50,6 +50,8 @@ export function normalizeLineQuantity(value, fallback = 1) {
 
 export function normalizeEditableLines(lines = []) {
   return lines.map((line) => ({
+    ...(line.id ? { id: line.id } : {}),
+    ...(line.mainImageId !== undefined ? { mainImageId: line.mainImageId || null } : {}),
     name: normalizeLineText(line.name ?? line.productName),
     brand: normalizeLineText(line.brand),
     category: normalizeLineText(line.category),

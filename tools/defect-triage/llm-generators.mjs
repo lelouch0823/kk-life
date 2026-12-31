@@ -5,26 +5,27 @@
  * 输出契约：`{ files: [{ path, content }] }` 或文件数组，交由 sandbox 严格做路径/阶段/保护规则校验。
  */
 
-function extractFilesJson(text) {
-  const raw = String(text || '').trim();
-  const stripped = raw
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
-    .trim();
-  const candidates = [stripped];
-  const s = stripped.indexOf('{');
-  const e = stripped.lastIndexOf('}');
-  if (s !== -1 && e > s) candidates.push(stripped.slice(s, e + 1));
-  for (const c of candidates) {
-    try {
-      const parsed = JSON.parse(c);
-      if (Array.isArray(parsed)) return parsed;
-      if (Array.isArray(parsed?.files)) return parsed.files;
-    } catch {
-      // try next
-    }
+import { extractJsonObjectOrArray } from './ai-client.mjs';
+import { withAbortTimeout } from './async-utils.mjs';
+import { DEFAULT_MAX_CHANGED_FILES } from './protected-paths.mjs';
+
+const MAX_LLM_RETURNED_FILES = DEFAULT_MAX_CHANGED_FILES * 4;
+
+function parseFilesFromModelOutput(text) {
+  const extracted = extractJsonObjectOrArray(text);
+  let files = null;
+  if (extracted.ok && Array.isArray(extracted.value)) {
+    files = extracted.value;
+  } else if (extracted.ok && extracted.value && Array.isArray(extracted.value.files)) {
+    files = extracted.value.files;
   }
-  throw new Error('LLM 未返回合法的 files JSON 数组');
+  if (!files) {
+    throw new Error('LLM 未返回合法的 files JSON 数组');
+  }
+  if (files.length > MAX_LLM_RETURNED_FILES) {
+    throw new Error('LLM 返回文件数量超出上限');
+  }
+  return files;
 }
 
 export function createLlmSandboxGenerators({ aiClient, timeoutMs = 60000 } = {}) {
@@ -33,22 +34,17 @@ export function createLlmSandboxGenerators({ aiClient, timeoutMs = 60000 } = {})
   }
 
   async function callJson(messages) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const text = await aiClient(messages, { signal: controller.signal });
-      return extractFilesJson(text);
-    } finally {
-      clearTimeout(timer);
-    }
+    return withAbortTimeout(
+      async ({ signal }) => {
+        const text = await aiClient(messages, { signal, timeoutMs });
+        return parseFilesFromModelOutput(text);
+      },
+      timeoutMs,
+      'llm sandbox generator'
+    );
   }
 
-  const generateReproductionTests = async ({
-    ticket,
-    rootCauseCard,
-    attempt,
-    previousFailure,
-  }) => {
+  const generateReproductionTests = async ({ ticket, rootCauseCard, attempt, previousFailure }) => {
     const messages = [
       {
         role: 'system',
@@ -77,19 +73,14 @@ export function createLlmSandboxGenerators({ aiClient, timeoutMs = 60000 } = {})
     return callJson(messages);
   };
 
-  const generateFixPatch = async ({
-    ticket,
-    rootCauseCard,
-    attempt,
-    previousFailure,
-  }) => {
+  const generateFixPatch = async ({ ticket, rootCauseCard, attempt, previousFailure }) => {
     const messages = [
       {
         role: 'system',
         content: [
           '你是资深后端/前端修复工程师。根据已人工确认的根因卡与复现失败信息，生成最小修复补丁（完整文件内容）。',
           '严格约束：',
-          '1. 只返回业务源代码文件（.js/.ts/.vue 等非测试文件），路径相对于仓库根目录；严禁返回或修改任何测试文件、policy/**、migrations/**、.github/**、scripts/qa/**、package.json、锁文件、wrangler 配置或 .env*。',
+          '1. 只返回业务源代码文件（.js/.ts/.vue 等非测试文件），路径相对于仓库根目录；严禁返回或修改任何测试文件、policy/**、migrations/**、.github/**、scripts/**、package.json、锁文件、wrangler 配置或 .env*。',
           '2. 只修改根因卡 recommendedFixScope / candidateFiles 指向的必要文件，禁止重构无关逻辑、禁止引入新 npm 依赖。',
           '3. 只返回 JSON 对象：{"files":[{"path":"functions/.../file.js","content":"修改后的完整文件内容"}]}，不要 Markdown 围栏。',
         ].join('\n'),

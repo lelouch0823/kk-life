@@ -142,9 +142,7 @@
                 v-if="baseline.rawBaselineQty !== baseline.baselineQty"
                 class="mt-1 text-[11px] leading-4 text-(--text-muted)"
               >
-                {{
-                  t('purchaseOrder.advice.rawAlignedNote', { raw: baseline.rawBaselineQty })
-                }}
+                {{ t('purchaseOrder.advice.rawAlignedNote', { raw: baseline.rawBaselineQty }) }}
               </p>
             </div>
 
@@ -215,7 +213,9 @@
               data-testid="procurement-advice-breakdown"
               class="mt-2 space-y-2 rounded-xl border border-(--border-color) bg-(--bg-card) p-3 text-xs text-(--text-secondary)"
             >
-              <p class="font-medium text-(--text-main)">{{ t('purchaseOrder.advice.stockSection') }}</p>
+              <p class="font-medium text-(--text-main)">
+                {{ t('purchaseOrder.advice.stockSection') }}
+              </p>
               <p>
                 {{
                   t('purchaseOrder.advice.availableLabel', {
@@ -232,7 +232,9 @@
                 <span class="font-mono tabular-nums">{{ baseline.totalDemand }}</span>
               </p>
 
-              <p class="pt-1 font-medium text-(--text-main)">{{ t('purchaseOrder.advice.salesSection') }}</p>
+              <p class="pt-1 font-medium text-(--text-main)">
+                {{ t('purchaseOrder.advice.salesSection') }}
+              </p>
               <p>
                 {{ t('purchaseOrder.advice.sold30Global') }}:
                 <span class="font-mono tabular-nums">{{ baseline.sales?.sold30dGlobal }}</span>
@@ -251,11 +253,13 @@
               </p>
 
               <template v-if="baseline.seasonality">
-                <p class="pt-1 font-medium text-(--text-main)">{{ t('purchaseOrder.advice.seasonSection') }}</p>
+                <p class="pt-1 font-medium text-(--text-main)">
+                  {{ t('purchaseOrder.advice.seasonSection') }}
+                </p>
                 <p>
                   {{
                     t('purchaseOrder.advice.seasonSummary', {
-                      label: baseline.seasonality.label,
+                      label: seasonCategoryLabel,
                       factor: baseline.seasonality.factor,
                       days: baseline.targetCoverageDays,
                       base: baseline.baseTargetCoverageDays,
@@ -279,12 +283,12 @@
                 </p>
               </template>
 
-              <template v-if="formulaNotes.length > 0">
+              <template v-if="localFormulaNotes.length > 0">
                 <p class="pt-1 font-medium text-(--text-main)">
                   {{ t('purchaseOrder.advice.formulaNotesTitle') }}
                 </p>
-                <ul class="list-disc space-y-1 pl-4">
-                  <li v-for="(note, noteIdx) in formulaNotes" :key="noteIdx">{{ note }}</li>
+                <ul class="list-disc space-y-1 pl-4" data-testid="procurement-advice-formula-notes">
+                  <li v-for="(note, noteIdx) in localFormulaNotes" :key="noteIdx">{{ note }}</li>
                 </ul>
               </template>
             </div>
@@ -292,7 +296,11 @@
         </div>
 
         <!-- 区块 B：海外跨语种一手情报 -->
-        <div v-if="intel" data-testid="procurement-advice-intel" class="space-y-3 border-t border-(--border-color) pt-4">
+        <div
+          v-if="intel"
+          data-testid="procurement-advice-intel"
+          class="space-y-3 border-t border-(--border-color) pt-4"
+        >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <AppIcon name="globe" class="size-4 text-(--text-secondary)" />
@@ -340,9 +348,7 @@
               class="space-y-2 rounded-xl border border-(--border-color) bg-(--bg-card) p-3.5"
             >
               <div class="flex flex-wrap items-center gap-2 text-[11px]">
-                <span
-                  class="rounded-full bg-primary/10 px-2 py-0.5 font-medium text-primary"
-                >
+                <span class="rounded-full bg-primary/10 px-2 py-0.5 font-medium text-primary">
                   {{ resolveSignalLabel(item.signalType) }}
                 </span>
                 <span
@@ -381,26 +387,24 @@
               </blockquote>
 
               <div>
-                <AppButton
-                  type="button"
-                  variant="link"
-                  size="sm"
+                <a
+                  :href="item.sourceUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
                   data-testid="procurement-advice-source-link"
-                  @click="handleOpenSource(item.sourceUrl)"
+                  @click.prevent="handleOpenSource(item.sourceUrl)"
                 >
-                  {{ t('purchaseOrder.advice.viewSource', { source: item.sourceName || '' }) }}
-                  <template #icon-right>
-                    <AppIcon name="arrow-top-right-on-square" class="size-3.5" />
-                  </template>
-                </AppButton>
+                  <span>{{
+                    t('purchaseOrder.advice.viewSource', { source: item.sourceName || '' })
+                  }}</span>
+                  <AppIcon name="arrow-top-right-on-square" class="size-3.5" aria-hidden="true" />
+                </a>
               </div>
             </div>
           </div>
 
-          <p
-            data-testid="procurement-advice-source-stats"
-            class="text-[11px] text-(--text-muted)"
-          >
+          <p data-testid="procurement-advice-source-stats" class="text-[11px] text-(--text-muted)">
             {{
               t('purchaseOrder.advice.sourceStats', {
                 count: verifiedSourceCount,
@@ -431,8 +435,6 @@ const props = defineProps({
   defaultCollapsed: { type: Boolean, default: false },
   title: { type: String, default: '' },
 });
-
-defineEmits([]);
 
 const { t } = useI18n();
 const { requestAuth } = useRequestAdapters();
@@ -488,8 +490,10 @@ const coverageText = computed(() => {
 const hasStoreSales = computed(() => {
   const sales = baseline.value?.sales;
   if (!sales) return false;
-  return sales.sold30dStore !== null && sales.sold30dStore !== undefined ||
-    sales.sold60dStore !== null && sales.sold60dStore !== undefined;
+  return (
+    (sales.sold30dStore !== null && sales.sold30dStore !== undefined) ||
+    (sales.sold60dStore !== null && sales.sold60dStore !== undefined)
+  );
 });
 
 const blendedDailyText = computed(() => {
@@ -497,14 +501,56 @@ const blendedDailyText = computed(() => {
   return Number.isFinite(raw) ? raw.toFixed(2) : '0.00';
 });
 
-const formulaNotes = computed(() => {
-  const notes = baseline.value?.breakdown?.formulaNotes;
-  return Array.isArray(notes) ? notes : [];
+const seasonCategoryLabel = computed(() => {
+  const group = baseline.value?.seasonality?.categoryGroup || 'all_season';
+  const text = t(`purchaseOrder.advice.seasonCategories.${group}`);
+  const prefix = 'purchaseOrder.advice.seasonCategories.';
+  return text && text !== `${prefix}${group}`
+    ? text
+    : t('purchaseOrder.advice.seasonCategories.all_season');
 });
 
-const intelItems = computed(() =>
-  Array.isArray(intel.value?.items) ? intel.value.items : []
-);
+const localFormulaNotes = computed(() => {
+  const b = baseline.value;
+  if (!b) return [];
+  const components = b.breakdown?.components || {};
+  const constraints = b.breakdown?.constraints || {};
+  const available = b.available ?? 0;
+  const inTransit = b.inTransitQty ?? 0;
+  return [
+    t('purchaseOrder.advice.notes.velocity', {
+      s30: b.sales?.sold30dGlobal ?? 0,
+      s60: b.sales?.sold60dGlobal ?? 0,
+      blended: blendedDailyText.value,
+    }),
+    t('purchaseOrder.advice.notes.seasonality', {
+      category: seasonCategoryLabel.value,
+      factor: b.seasonality?.factor ?? 1,
+      base: b.baseTargetCoverageDays ?? 0,
+      days: b.targetCoverageDays ?? 0,
+    }),
+    t('purchaseOrder.advice.notes.safetyStock', {
+      lead: b.safetyBufferDays ?? b.leadTimeDays ?? 0,
+      factor: b.seasonality?.factor ?? 1,
+      safety: b.safetyStock ?? 0,
+    }),
+    t('purchaseOrder.advice.notes.effectiveSupply', {
+      available,
+      inTransit,
+      supply: b.effectiveSupply ?? available + inTransit,
+      need: components.velocityReplenishmentNeed ?? 0,
+    }),
+    t('purchaseOrder.advice.notes.constraints', {
+      moq: constraints.moq ?? 1,
+      step: constraints.orderStep ?? 1,
+      pack: constraints.packSize ?? 1,
+      raw: b.rawBaselineQty ?? 0,
+      qty: b.baselineQty ?? 0,
+    }),
+  ];
+});
+
+const intelItems = computed(() => (Array.isArray(intel.value?.items) ? intel.value.items : []));
 
 const verifiedSourceCount = computed(() => {
   const data = intel.value;
@@ -552,6 +598,7 @@ const handleOpenSource = (url) => {
 };
 
 const load = async ({ refresh = false } = {}) => {
+  if (collapsed.value && !refresh) return;
   reqSeq += 1;
   const seq = reqSeq;
 
@@ -632,14 +679,22 @@ watch(
       ? `${currentItem.value.productId || ''}:${currentItem.value.variantId || ''}`
       : '',
   (nextKey, prevKey) => {
-    if (nextKey !== prevKey) {
+    if (nextKey !== prevKey && !collapsed.value) {
       load({ refresh: false });
     }
   }
 );
 
+watch(collapsed, (isCollapsed) => {
+  if (!isCollapsed && !adviceData.value && !loading.value) {
+    load({ refresh: false });
+  }
+});
+
 onMounted(() => {
-  load({ refresh: false });
+  if (!collapsed.value) {
+    load({ refresh: false });
+  }
 });
 
 onBeforeUnmount(() => {

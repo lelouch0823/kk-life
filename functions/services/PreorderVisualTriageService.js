@@ -35,6 +35,7 @@ import { extractLineColorSize } from './PreorderRuleCheckService.js';
 import { resolveVisualSearchConfig } from './visual-search/config.js';
 import { VisualSearchService } from './visual-search/VisualSearchService.js';
 import { buildPreorderVisualTriageOutboxStatements } from './preorder-triage/preorder-triage-events.js';
+import { isMissingTableError } from './_shared/procurement-settings.js';
 
 export const DEFAULT_TRIAGE_HIGH_SCORE = 0.85;
 export const DEFAULT_TRIAGE_MEDIUM_SCORE = 0.65;
@@ -44,10 +45,35 @@ export const MAX_TRIAGE_VARIANTS_PER_CANDIDATE = 10;
 const SAFE_SCORE_MIN = 0.1;
 const SAFE_SCORE_MAX = 1.0;
 const EXTERNAL_URL_RE = /^https?:\/\//i;
+const DEFAULT_SEARCH_TIMEOUT_MS = 20_000;
+const DEFAULT_BATCH_BUDGET_MS = 45_000;
+const SEARCH_CONCURRENCY = 3;
+const MERGE_CLUE_ACTIVE_ORDER_STATUSES = Object.freeze(['pending', 'confirmed', 'production']);
 
-function isMissingSchemaError(error) {
-  const msg = String(error?.message || '').toLowerCase();
-  return msg.includes('no such table') || msg.includes('no such column');
+function clampInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(n)));
+}
+
+function withTimeout(promise, timeoutMs, code, message) {
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(message);
+      err.code = code;
+      reject(err);
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function buildLeaseBudgetError() {
+  const err = new Error('预订单视觉归并单批处理超出墙钟预算，剩余待处理行交 Outbox 重试');
+  err.code = 'PREORDER_TRIAGE_LEASE_BUDGET';
+  return err;
 }
 
 /**
@@ -97,17 +123,48 @@ function toFileUrl(fileId) {
   return `/file/${encodeURIComponent(id)}`;
 }
 
+/**
+ * 预审降级原因码白名单（与前端 `order.precheck.errorReason` 词典键集合严格 1:1，防泄露任意上游错误码并避免前端死键）。
+ */
+export const PREORDER_TRIAGE_ERROR_REASON_CODES = Object.freeze([
+  'R2_OBJECT_MISSING',
+  'R2_NOT_CONFIGURED',
+  'R2_STORAGE_KEY_MISSING',
+  'R2_READ_FAILED',
+  'IMAGE_FILE_MISSING',
+  'IMAGE_TOO_LARGE',
+  'INVALID_IMAGE',
+  'VISUAL_SEARCH_INDEX_NOT_READY',
+  'VISUAL_INDEX_REBUILDING',
+  'VISUAL_SEARCH_QUOTA_EXCEEDED',
+  'VISUAL_PROVIDER_NOT_CONFIGURED',
+  'VISUAL_SEARCH_DISABLED',
+  'VISUAL_SEARCH_UNAVAILABLE',
+  'VISUAL_SEARCH_ERROR',
+  'VISUAL_EMBEDDING_EMPTY',
+  'VISUAL_EMBEDDING_DIM_MISMATCH',
+  'VISUAL_AI_BINDING_MISSING',
+  'VISUAL_PROVIDER_UPSTREAM_ERROR',
+  'VISUAL_PROVIDER_UNSUPPORTED',
+  'VISUAL_EMBEDDING_TIMEOUT',
+]);
+
+const PREORDER_TRIAGE_ERROR_REASON_SET = new Set(PREORDER_TRIAGE_ERROR_REASON_CODES);
+
 function toSafeErrorReasonCode(error, fallback = 'VISUAL_SEARCH_UNAVAILABLE') {
+  const safeFallback = PREORDER_TRIAGE_ERROR_REASON_SET.has(fallback)
+    ? fallback
+    : 'VISUAL_SEARCH_UNAVAILABLE';
   const code = String(error?.code || error?.reasonCode || '').trim().toUpperCase();
-  if (/^[A-Z][A-Z0-9_]{2,63}$/.test(code)) return code;
+  if (PREORDER_TRIAGE_ERROR_REASON_SET.has(code)) return code;
   const message = String(error?.message || '');
-  if (/VISUAL_SEARCH_[A-Z_]+/i.test(message)) {
-    const match = message.toUpperCase().match(/VISUAL_SEARCH_[A-Z_]+/);
-    if (match) return match[0];
+  const upperMessage = message.toUpperCase();
+  for (const allowed of PREORDER_TRIAGE_ERROR_REASON_SET) {
+    if (upperMessage.includes(allowed)) return allowed;
   }
   if (/quota/i.test(message)) return 'VISUAL_SEARCH_QUOTA_EXCEEDED';
   if (/index|snapshot/i.test(message)) return 'VISUAL_SEARCH_INDEX_NOT_READY';
-  return fallback;
+  return safeFallback;
 }
 
 async function sha256Hex(bytes) {
@@ -175,7 +232,19 @@ export class PreorderVisualTriageService {
   // 读取 DTO（内部使用，路由层必须鉴权）
   // ───────────────────────────────────────────────────────────────────────
 
-  async _queryRows({ orderId = null, status = null, page = 1, limit = 50 } = {}) {
+  async _queryRows({
+    orderId = null,
+    status = null,
+    page = 1,
+    limit = 50,
+    storeIds = null,
+  } = {}) {
+    const safeLimit = Math.min(50, Math.max(1, Math.trunc(Number(limit) || 20)));
+    const safePage = Math.max(1, Math.trunc(Number(page) || 1));
+    if (Array.isArray(storeIds) && storeIds.length === 0) {
+      return { items: [], total: 0, page: safePage, limit: safeLimit };
+    }
+
     const conditions = [];
     const params = [];
     if (orderId) {
@@ -186,9 +255,13 @@ export class PreorderVisualTriageService {
       conditions.push('t.status = ?');
       params.push(status);
     }
+    if (Array.isArray(storeIds)) {
+      conditions.push(
+        't.order_id IN (SELECT id FROM orders WHERE store_id IN (SELECT value FROM json_each(?)))'
+      );
+      params.push(JSON.stringify(storeIds));
+    }
     const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-    const safeLimit = Math.min(50, Math.max(1, Math.trunc(Number(limit) || 20)));
-    const safePage = Math.max(1, Math.trunc(Number(page) || 1));
     const offset = (safePage - 1) * safeLimit;
 
     const countRow = await this.db
@@ -203,6 +276,8 @@ export class PreorderVisualTriageService {
       t.clues_json, t.status, t.trigger_event_id, t.run_seq, t.attempt_count,
       t.error_message, t.reviewed_by, t.reviewed_at, t.review_note,
       t.resolved_product_id, t.resolved_variant_id, t.created_at, t.updated_at,
+      o.order_no AS order_no, o.store_name_snapshot AS store_name_snapshot,
+      ol.id AS line_join_id,
       ol.snapshot_name AS line_snapshot_name, ol.snapshot_sku AS line_snapshot_sku,
       ol.ordered_qty AS line_ordered_qty, ol.snapshot_image AS line_snapshot_image,
       ol.variant_id AS line_variant_id
@@ -211,6 +286,7 @@ export class PreorderVisualTriageService {
       .prepare(
         `SELECT ${columns}
          FROM preorder_visual_triage_results t
+         LEFT JOIN orders o ON o.id = t.order_id
          LEFT JOIN order_lines ol ON ol.id = t.order_line_id
          ${whereSql}
          ORDER BY t.created_at ASC, t.id ASC
@@ -232,8 +308,8 @@ export class PreorderVisualTriageService {
     return res.items;
   }
 
-  async listQueue({ orderId = null, status = null, page = 1, limit = 20 } = {}) {
-    return this._queryRows({ orderId, status, page, limit });
+  async listQueue({ orderId = null, status = null, page = 1, limit = 20, storeIds = null } = {}) {
+    return this._queryRows({ orderId, status, page, limit, storeIds });
   }
 
   toTriageItemDto(row) {
@@ -243,6 +319,8 @@ export class PreorderVisualTriageService {
     return {
       id: row.id,
       orderId: row.order_id,
+      orderNo: row.order_no || null,
+      storeName: row.store_name_snapshot || null,
       orderLineId: row.order_line_id,
       imageFileId: row.image_file_id || null,
       imageUrl: toFileUrl(row.image_file_id || lineSnapshotImage),
@@ -259,7 +337,7 @@ export class PreorderVisualTriageService {
       reviewNote: row.review_note || null,
       resolvedProductId: row.resolved_product_id || null,
       resolvedVariantId: row.resolved_variant_id || null,
-      line: row.order_line_id
+      line: row.line_join_id
         ? {
             snapshotName: row.line_snapshot_name || '',
             snapshotSku: row.line_snapshot_sku || null,
@@ -308,13 +386,19 @@ export class PreorderVisualTriageService {
         .all();
       for (const row of results || []) map.set(row.id, row);
     } catch (error) {
-      if (isMissingSchemaError(error)) return map;
+      if (isMissingTableError(error)) return map;
       throw error;
     }
     return map;
   }
 
-  async _fetchAndSearchImage({ env, file, visualSearchService, config }) {
+  async _fetchAndSearchImage({
+    env,
+    file,
+    visualSearchService,
+    config,
+    searchTimeoutMs = DEFAULT_SEARCH_TIMEOUT_MS,
+  }) {
     if (!env?.R2_BUCKET || typeof env.R2_BUCKET.get !== 'function') {
       return { degradedReason: 'R2_NOT_CONFIGURED' };
     }
@@ -340,10 +424,16 @@ export class PreorderVisualTriageService {
 
     const contentHash = await sha256Hex(bytes);
     try {
-      const result = await visualSearchService.searchByImage({
-        imageBytes: bytes,
-        limit: 12,
-      });
+      const result = await withTimeout(
+        visualSearchService.searchByImage({
+          imageBytes: bytes,
+          limit: 12,
+          quotaScope: 'backfill',
+        }),
+        searchTimeoutMs,
+        'PREORDER_TRIAGE_SEARCH_TIMEOUT',
+        '预订单视觉归并检索超时'
+      );
       const rawMatches = Array.isArray(result?.matches) ? result.matches : [];
       const filtered = rawMatches
         .filter(
@@ -388,7 +478,7 @@ export class PreorderVisualTriageService {
       }
       return map;
     } catch (error) {
-      if (isMissingSchemaError(error)) return new Map();
+      if (isMissingTableError(error)) return new Map();
       throw error;
     }
   }
@@ -410,7 +500,7 @@ export class PreorderVisualTriageService {
         if (!map.has(row.variant_id)) map.set(row.variant_id, row);
       }
     } catch (error) {
-      if (isMissingSchemaError(error)) return map;
+      if (isMissingTableError(error)) return map;
       throw error;
     }
     return map;
@@ -437,7 +527,7 @@ export class PreorderVisualTriageService {
         map.set(row.variant_id, Number(row.min_purchase_price));
       }
     } catch (error) {
-      if (isMissingSchemaError(error)) return map;
+      if (isMissingTableError(error)) return map;
       throw error;
     }
     return map;
@@ -473,7 +563,7 @@ export class PreorderVisualTriageService {
         });
       }
     } catch (error) {
-      if (isMissingSchemaError(error)) return map;
+      if (isMissingTableError(error)) return map;
       throw error;
     }
     return map;
@@ -501,70 +591,104 @@ export class PreorderVisualTriageService {
         map.set(row.variant_id, toNonNegativeInt(row.peer_stock));
       }
     } catch (error) {
-      if (isMissingSchemaError(error)) return map;
+      if (isMissingTableError(error)) return map;
       throw error;
     }
     return map;
   }
 
-  async _loadMergeClueMap(variantIds, orderId) {
+  async _loadMergeClueMap(variantIds, orderId, currentStoreId = null) {
     const map = new Map();
-    if (variantIds.length === 0) return map;
-    try {
-      const { results = [] } = await this.db
-        .prepare(
-          `SELECT ol.variant_id, ol.order_id, o.order_no, o.store_id, o.store_name_snapshot,
-                  MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0), 0) AS unmet_qty
-           FROM order_lines ol
-           JOIN orders o ON o.id = ol.order_id
-           WHERE ol.variant_id IN (SELECT value FROM json_each(?))
-             AND o.archived_at IS NULL
-             AND o.status IN ('pending', 'confirmed')
-             AND o.id <> ?
-             AND ol.display_status IN ('unprocured', 'partially_procured')
-             AND (ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0)) > 0
-           ORDER BY o.created_at ASC
-           LIMIT 100`
-        )
-        .bind(JSON.stringify(variantIds), orderId)
-        .all();
+    const uniqueVariantIds = [...new Set((variantIds || []).filter(Boolean))];
+    if (uniqueVariantIds.length === 0) return map;
 
-      const buckets = new Map();
-      for (const row of results || []) {
-        if (!map.has(row.variant_id) && !buckets.has(row.variant_id)) {
-          buckets.set(row.variant_id, {
-            orderIds: new Set(),
-            storeIds: new Set(),
-            totalUnmetQty: 0,
-            orderAgg: new Map(),
-          });
-        }
-        const b = buckets.get(row.variant_id);
-        const qty = toNonNegativeInt(row.unmet_qty);
-        b.totalUnmetQty += qty;
-        if (row.store_id) b.storeIds.add(row.store_id);
-        const prevOrder = b.orderAgg.get(row.order_id) || {
+    const vidJson = JSON.stringify(uniqueVariantIds);
+    const statusJson = JSON.stringify(MERGE_CLUE_ACTIVE_ORDER_STATUSES);
+    const normalizedStoreId = currentStoreId ? String(currentStoreId) : null;
+    const activeFilterSql = `
+      AND o.archived_at IS NULL
+      AND o.status IN (SELECT value FROM json_each(?))
+      AND o.id <> ?
+      AND (? IS NULL OR o.store_id <> ?)
+      AND ol.display_status IN ('unprocured', 'partially_procured')
+      AND (ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0)) > 0
+    `;
+
+    try {
+      const [aggRes, sampleRes] = await Promise.all([
+        this.db
+          .prepare(
+            `WITH tv AS MATERIALIZED (SELECT value AS vid FROM json_each(?))
+             SELECT tv.vid AS variant_id,
+                    COUNT(DISTINCT ol.order_id) AS order_count,
+                    COUNT(DISTINCT CASE WHEN o.store_id <> ? THEN o.store_id END) AS other_store_count,
+                    COALESCE(SUM(MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0), 0)), 0) AS total_unmet_qty
+             FROM tv
+             CROSS JOIN order_lines ol INDEXED BY idx_order_lines_variant_status_created ON ol.variant_id = tv.vid
+             CROSS JOIN orders o ON o.id = ol.order_id
+             WHERE 1 = 1 ${activeFilterSql}
+             GROUP BY tv.vid`
+          )
+          .bind(
+            vidJson,
+            normalizedStoreId || '',
+            statusJson,
+            orderId,
+            normalizedStoreId,
+            normalizedStoreId
+          )
+          .all(),
+        this.db
+          .prepare(
+            `WITH tv AS MATERIALIZED (SELECT value AS vid FROM json_each(?)),
+             ranked AS (
+               SELECT tv.vid AS variant_id, ol.order_id, o.order_no, o.store_id, o.store_name_snapshot,
+                      MAX(ol.ordered_qty - COALESCE(ol.cancelled_qty, 0) - COALESCE(ol.procured_qty, 0), 0) AS unmet_qty,
+                      ROW_NUMBER() OVER (PARTITION BY tv.vid ORDER BY o.created_at ASC, ol.order_id ASC) AS rn
+               FROM tv
+               CROSS JOIN order_lines ol INDEXED BY idx_order_lines_variant_status_created ON ol.variant_id = tv.vid
+               CROSS JOIN orders o ON o.id = ol.order_id
+               WHERE 1 = 1 ${activeFilterSql}
+               GROUP BY tv.vid, ol.order_id
+             )
+             SELECT variant_id, order_id, order_no, store_id, store_name_snapshot, unmet_qty
+             FROM ranked
+             WHERE rn <= 5
+             ORDER BY variant_id ASC, rn ASC`
+          )
+          .bind(vidJson, statusJson, orderId, normalizedStoreId, normalizedStoreId)
+          .all(),
+      ]);
+
+      for (const vid of uniqueVariantIds) {
+        map.set(vid, {
+          orderCount: 0,
+          otherStoreCount: 0,
+          totalUnmetQty: 0,
+          sampleOrders: [],
+        });
+      }
+      for (const row of aggRes.results || []) {
+        map.set(row.variant_id, {
+          orderCount: Number(row.order_count || 0),
+          otherStoreCount: Number(row.other_store_count || 0),
+          totalUnmetQty: Number(row.total_unmet_qty || 0),
+          sampleOrders: map.get(row.variant_id)?.sampleOrders || [],
+        });
+      }
+      for (const row of sampleRes.results || []) {
+        const bucket = map.get(row.variant_id);
+        if (!bucket || bucket.sampleOrders.length >= 5) continue;
+        bucket.sampleOrders.push({
           orderId: row.order_id,
           orderNo: row.order_no || '',
           storeId: row.store_id || null,
           storeName: row.store_name_snapshot || null,
-          quantity: 0,
-        };
-        prevOrder.quantity += qty;
-        b.orderAgg.set(row.order_id, prevOrder);
-        b.orderIds.add(row.order_id);
-      }
-
-      for (const [vid, b] of buckets.entries()) {
-        map.set(vid, {
-          orderCount: b.orderIds.size,
-          otherStoreCount: b.storeIds.size,
-          totalUnmetQty: b.totalUnmetQty,
-          sampleOrders: [...b.orderAgg.values()].slice(0, 5),
+          quantity: Number(row.unmet_qty || 0),
         });
       }
     } catch (error) {
-      if (isMissingSchemaError(error)) return map;
+      if (isMissingTableError(error)) return map;
       throw error;
     }
     return map;
@@ -597,7 +721,7 @@ export class PreorderVisualTriageService {
         })),
       };
     } catch (error) {
-      if (isMissingSchemaError(error)) return { sameImageOrderCount: 0, sameImageOrders: [] };
+      if (isMissingTableError(error)) return { sameImageOrderCount: 0, sameImageOrders: [] };
       throw error;
     }
   }
@@ -610,6 +734,7 @@ export class PreorderVisualTriageService {
     contentHash,
     cacheHit = false,
     degradedReason = null,
+    clueCache = null,
   }) {
     if (!rawMatches || rawMatches.length === 0) {
       const sameImageClue = await this._loadSameImageOrderClue(contentHash, orderId);
@@ -634,7 +759,34 @@ export class PreorderVisualTriageService {
       prepared.push({ match, variants, defaultVariant });
     }
 
-    const variantIds = [...new Set(prepared.map((p) => p.defaultVariant.id))];
+    const allClueVariantIds = [
+      ...new Set(
+        prepared.flatMap((p) =>
+          p.variants
+            .slice(0, MAX_TRIAGE_VARIANTS_PER_CANDIDATE)
+            .map((v) => v.id)
+            .filter(Boolean)
+        )
+      ),
+    ];
+    const cacheKey = `${storeId || ''}:${contentHash || ''}:${[...allClueVariantIds].sort().join(',')}`;
+    let cluesPromise = clueCache instanceof Map ? clueCache.get(cacheKey) : null;
+    if (!cluesPromise) {
+      cluesPromise = Promise.all([
+        getLastPurchasePricesByVariant({ db: this.db, variantIds: allClueVariantIds }).catch((err) => {
+          if (isMissingTableError(err)) return {};
+          throw err;
+        }),
+        this._loadMinPurchasePriceMap(allClueVariantIds),
+        this._loadSupplierMap(allClueVariantIds),
+        this._loadGlobalInventoryMap(allClueVariantIds),
+        this._loadPeerStoreStockMap(allClueVariantIds, storeId),
+        this._loadMergeClueMap(allClueVariantIds, orderId, storeId),
+        this._loadSameImageOrderClue(contentHash, orderId),
+      ]);
+      if (clueCache instanceof Map) clueCache.set(cacheKey, cluesPromise);
+    }
+
     const [
       lastPriceMap,
       minPriceMap,
@@ -643,23 +795,49 @@ export class PreorderVisualTriageService {
       peerStoreStockMap,
       mergeClueMap,
       sameImageClue,
-    ] = await Promise.all([
-      getLastPurchasePricesByVariant({ db: this.db, variantIds }).catch((err) => {
-        if (isMissingSchemaError(err)) return {};
-        throw err;
-      }),
-      this._loadMinPurchasePriceMap(variantIds),
-      this._loadSupplierMap(variantIds),
-      this._loadGlobalInventoryMap(variantIds),
-      this._loadPeerStoreStockMap(variantIds, storeId),
-      this._loadMergeClueMap(variantIds, orderId),
-      this._loadSameImageOrderClue(contentHash, orderId),
-    ]);
+    ] = await cluesPromise;
+
+    const buildCluesForVariant = (vid, maxSamples = 5) => {
+      const supplier = supplierMap.get(vid) || null;
+      const globalInv = globalInventoryMap.get(vid) || {
+        globalOnHand: 0,
+        globalReserved: 0,
+        globalAvailable: 0,
+      };
+      const mergeClue = mergeClueMap.get(vid) || {
+        orderCount: 0,
+        otherStoreCount: 0,
+        totalUnmetQty: 0,
+        sampleOrders: [],
+      };
+      return {
+        purchase: {
+          lastPurchasePrice:
+            lastPriceMap && lastPriceMap[vid] != null ? Number(lastPriceMap[vid]) : null,
+          minPurchasePrice:
+            minPriceMap.get(vid) != null ? Number(minPriceMap.get(vid)) : null,
+          currency: supplier?.currency || 'CNY',
+          supplierName: supplier?.supplier_name || null,
+          supplierCode: supplier?.supplier_code || null,
+          upstreamPurchasePrice:
+            supplier?.purchase_price != null ? Number(supplier.purchase_price) : null,
+        },
+        inventory: {
+          ...globalInv,
+          peerStoreStock: peerStoreStockMap.get(vid) || 0,
+        },
+        merge: {
+          orderCount: mergeClue.orderCount || 0,
+          otherStoreCount: mergeClue.otherStoreCount || 0,
+          totalUnmetQty: mergeClue.totalUnmetQty || 0,
+          sampleOrders: (mergeClue.sampleOrders || []).slice(0, maxSamples),
+        },
+      };
+    };
 
     const candidates = prepared.map(({ match, variants, defaultVariant }) => {
       const vid = defaultVariant.id;
       const product = match.productRow;
-      const supplier = supplierMap.get(vid) || null;
       const globalInv = globalInventoryMap.get(vid) || {
         globalOnHand: 0,
         globalReserved: 0,
@@ -672,21 +850,21 @@ export class PreorderVisualTriageService {
         null;
       const variantOptionEntries = variants
         .slice(0, MAX_TRIAGE_VARIANTS_PER_CANDIDATE)
-        .map((v) => ({
-          variantId: v.id,
-          sku: v.sku || '',
-          options: parseJsonObject(v.options_values, {}),
-          moq: Number(v.moq || 1),
-          orderStep: Number(v.order_step || 1),
-          packSize: Number(v.pack_size || 1),
-        }));
+        .map((v) => {
+          const vClues = buildCluesForVariant(v.id, 3);
+          return {
+            variantId: v.id,
+            sku: v.sku || '',
+            options: parseJsonObject(v.options_values, {}),
+            moq: Number(v.moq || 1),
+            orderStep: Number(v.order_step || 1),
+            packSize: Number(v.pack_size || 1),
+            clues: vClues,
+            availableQuantity: vClues.inventory.globalAvailable,
+          };
+        });
 
-      const lastPurchasePrice =
-        lastPriceMap && lastPriceMap[vid] != null ? Number(lastPriceMap[vid]) : null;
-      const minPurchasePrice =
-        minPriceMap.get(vid) != null ? Number(minPriceMap.get(vid)) : null;
       const similarity = Number(match.visualMatch?.similarity || 0);
-
       return {
         productId: product.id,
         variantId: vid,
@@ -703,27 +881,7 @@ export class PreorderVisualTriageService {
         orderStep: Number(defaultVariant.order_step || 1),
         packSize: Number(defaultVariant.pack_size || 1),
         variants: variantOptionEntries,
-        clues: {
-          purchase: {
-            lastPurchasePrice,
-            minPurchasePrice,
-            currency: supplier?.currency || 'CNY',
-            supplierName: supplier?.supplier_name || null,
-            supplierCode: supplier?.supplier_code || null,
-            upstreamPurchasePrice:
-              supplier?.purchase_price != null ? Number(supplier.purchase_price) : null,
-          },
-          inventory: {
-            ...globalInv,
-            peerStoreStock: peerStoreStockMap.get(vid) || 0,
-          },
-          merge: mergeClueMap.get(vid) || {
-            orderCount: 0,
-            otherStoreCount: 0,
-            totalUnmetQty: 0,
-            sampleOrders: [],
-          },
-        },
+        clues: buildCluesForVariant(vid, 5),
       };
     });
 
@@ -823,7 +981,9 @@ export class PreorderVisualTriageService {
       typeof event?.payload === 'object' && event?.payload ? event.payload : {}
     );
     const orderId =
-      payload?.order_id || (event?.aggregate_type === 'order' ? event?.aggregate_id : null);
+      payload?.order_id ||
+      payload?.orderId ||
+      (event?.aggregate_type === 'order' ? event?.aggregate_id : null);
     if (!orderId) return { skipped: true, processed: 0, reason: 'MISSING_ORDER_ID' };
 
     const orderRow = await this.db
@@ -834,7 +994,7 @@ export class PreorderVisualTriageService {
       return { skipped: true, processed: 0, reason: 'ORDER_NOT_FOUND' };
     }
 
-    const resultId = payload?.result_id || null;
+    const resultId = payload?.result_id || payload?.resultId || null;
     const pendingRows = await this._loadPendingResultRows(orderId, resultId);
     if (pendingRows.length === 0) {
       return { skipped: true, processed: 0 };
@@ -852,79 +1012,109 @@ export class PreorderVisualTriageService {
       groups.get(key).push(row);
     }
 
-    const groupImageResults = new Map();
-    for (const [key, rows] of groups.entries()) {
-      const file = key.startsWith('__missing__:') ? null : fileMap.get(rows[0].image_file_id);
-      if (!file) {
-        groupImageResults.set(key, {
-          contentHash: '',
-          rawMatches: [],
-          cacheHit: false,
-          degradedReason: 'IMAGE_FILE_MISSING',
-        });
-        continue;
-      }
+    const lineSpecsMap = await this._loadLineSpecsMap(pendingRows.map((r) => r.order_line_id));
+    const clueCache = new Map();
+    const searchTimeoutMs = clampInt(
+      env?.PREORDER_TRIAGE_SEARCH_TIMEOUT_MS,
+      DEFAULT_SEARCH_TIMEOUT_MS,
+      3000,
+      60_000
+    );
+    const batchBudgetMs = clampInt(
+      env?.PREORDER_TRIAGE_BATCH_BUDGET_MS,
+      DEFAULT_BATCH_BUDGET_MS,
+      10_000,
+      120_000
+    );
+    const startedAtMs = Date.now();
+    const groupEntries = [...groups.entries()];
+    const vSearch = visualSearchService || this._getOrCreateVisualSearch(env);
 
-      let searchOutcome;
-      try {
-        const vSearch =
-          visualSearchService || this._getOrCreateVisualSearch(env);
-        searchOutcome = await this._fetchAndSearchImage({
-          env,
-          file,
-          visualSearchService: vSearch,
-          config,
-        });
-      } catch (error) {
-        // R2 网络读取异常亦按 Fail-Closed 降级处理，绝不把瞬时检索故障放大成死信；记录安全原因码
-        console.warn(
-          '[PreorderVisualTriage] R2 读取降级:',
-          String(error?.message || error).slice(0, 200)
-        );
-        searchOutcome = {
-          contentHash: String(file.content_hash || ''),
-          rawMatches: [],
-          cacheHit: false,
-          degradedReason: toSafeErrorReasonCode(error, 'R2_READ_FAILED'),
-        };
-      }
-      groupImageResults.set(key, searchOutcome);
-    }
-
-    // D1 线索查询与落库不在吞错 try/catch 内：持久化异常必须上抛给 Outbox 租约重试
+    // 仅检索阶段允许 Fail-Closed 降级；D1 落库与墙钟预算超限必须向外抛出交 Outbox 退避重试
     let updatedCount = 0;
-    for (const row of pendingRows) {
-      const key = row.image_file_id || `__missing__:${row.id}`;
-      const imageResult = groupImageResults.get(key) || {
-        contentHash: '',
-        rawMatches: [],
-        cacheHit: false,
-        degradedReason: 'VISUAL_SEARCH_UNAVAILABLE',
-      };
-      const lineSpecsMap = await this._loadLineSpecsMap([row.order_line_id]);
-      const lineSpecs = lineSpecsMap.get(row.order_line_id) || {};
+    let handledRowCount = 0;
+    for (let offset = 0; offset < groupEntries.length; offset += SEARCH_CONCURRENCY) {
+      if (offset > 0 && Date.now() - startedAtMs > batchBudgetMs) {
+        throw buildLeaseBudgetError();
+      }
+      const batchEntries = groupEntries.slice(offset, offset + SEARCH_CONCURRENCY);
+      const batchOutcomes = await Promise.all(
+        batchEntries.map(async ([key, rows]) => {
+          const file = key.startsWith('__missing__:') ? null : fileMap.get(rows[0].image_file_id);
+          if (!file) {
+            return {
+              key,
+              outcome: {
+                contentHash: '',
+                rawMatches: [],
+                cacheHit: false,
+                degradedReason: 'IMAGE_FILE_MISSING',
+              },
+            };
+          }
+          try {
+            const outcome = await this._fetchAndSearchImage({
+              env,
+              file,
+              visualSearchService: vSearch,
+              config,
+              searchTimeoutMs,
+            });
+            return { key, outcome };
+          } catch (error) {
+            console.warn(
+              '[PreorderVisualTriage] R2 读取降级:',
+              String(error?.message || error).slice(0, 200)
+            );
+            return {
+              key,
+              outcome: {
+                contentHash: String(file.content_hash || ''),
+                rawMatches: [],
+                cacheHit: false,
+                degradedReason: toSafeErrorReasonCode(error, 'R2_READ_FAILED'),
+              },
+            };
+          }
+        })
+      );
 
-      const enriched = await this._enrichLineCandidates({
-        rawMatches: imageResult.degradedReason ? [] : imageResult.rawMatches,
-        lineSpecs,
-        orderId,
-        storeId: orderRow.store_id,
-        contentHash: imageResult.contentHash,
-        cacheHit: imageResult.cacheHit,
-        degradedReason: imageResult.degradedReason,
-      });
+      const rowsByGroupKey = new Map(batchEntries);
+      for (const { key, outcome: imageResult } of batchOutcomes) {
+        const rows = rowsByGroupKey.get(key) || [];
+        for (const row of rows) {
+          const lineSpecs = lineSpecsMap.get(row.order_line_id) || {};
+          const enriched = await this._enrichLineCandidates({
+            rawMatches: imageResult.degradedReason ? [] : imageResult.rawMatches,
+            lineSpecs,
+            orderId,
+            storeId: orderRow.store_id,
+            contentHash: imageResult.contentHash,
+            cacheHit: imageResult.cacheHit,
+            degradedReason: imageResult.degradedReason,
+            clueCache,
+          });
 
-      const persistRes = await this._persistTriageOutcome({
-        row,
-        outcome: {
-          ...enriched,
-          contentHash: imageResult.contentHash,
-          degradedReason: imageResult.degradedReason,
-        },
-        eventId: event?.id || event?.event_id || null,
-        thresholds,
-      });
-      if (persistRes.updated) updatedCount += 1;
+          const persistRes = await this._persistTriageOutcome({
+            row,
+            outcome: {
+              ...enriched,
+              contentHash: imageResult.contentHash,
+              degradedReason: imageResult.degradedReason,
+            },
+            eventId: event?.id || event?.event_id || null,
+            thresholds,
+          });
+          if (persistRes.updated) updatedCount += 1;
+        }
+        handledRowCount += rows.length;
+        if (
+          handledRowCount < pendingRows.length &&
+          Date.now() - startedAtMs > batchBudgetMs
+        ) {
+          throw buildLeaseBudgetError();
+        }
+      }
     }
 
     return {
@@ -1129,7 +1319,7 @@ export class PreorderVisualTriageService {
         .bind(
           targetProductId,
           variant.id,
-          actorId || null,
+          actorName || actorId || null,
           timestamp,
           String(note || '').slice(0, 500) || null,
           timestamp,
@@ -1305,7 +1495,7 @@ export class PreorderVisualTriageService {
            WHERE id = ? AND status = 'ready'`
         )
         .bind(
-          actorId || null,
+          actorName || actorId || null,
           timestamp,
           String(note || '').slice(0, 500) || null,
           timestamp,
@@ -1355,6 +1545,7 @@ export class PreorderVisualTriageService {
    */
   async prepareRerun({
     resultId,
+    note = '',
     actorId = null,
     actorName = 'Admin',
     commandId = null,
@@ -1400,11 +1591,16 @@ export class PreorderVisualTriageService {
                error_message = NULL,
                reviewed_by = NULL,
                reviewed_at = NULL,
-               review_note = NULL,
+               review_note = ?,
                updated_at = ?
            WHERE id = ? AND status <> 'linked'`
         )
-        .bind(nextImageFileId, timestamp, resultRow.id),
+        .bind(
+          nextImageFileId,
+          String(note || '').trim().slice(0, 500) || null,
+          timestamp,
+          resultRow.id
+        ),
       buildPreviousWriteAssertionStatement(this.db),
     ];
 
@@ -1427,7 +1623,7 @@ export class PreorderVisualTriageService {
       actorType: 'admin',
       actorId: actorId || null,
       actorName: actorName || 'Admin',
-      comment: `手动重新触发预订单视觉归并检索（行：${resultRow.order_line_id}）`,
+      comment: `手动重新触发预订单视觉归并检索（行：${resultRow.order_line_id}）${note ? `；备注：${String(note).slice(0, 500)}` : ''}`,
     });
     if (timelineStmt) statements.push(timelineStmt);
 

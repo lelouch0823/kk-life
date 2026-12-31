@@ -19,7 +19,7 @@ export interface OrderConstraints {
 export interface OrderQuantityValidationResult {
   valid: boolean;
   reason: string;
-  suggestedQuantity: number;
+  suggestedQuantity: number | null;
 }
 
 export const MAX_PURCHASE_ORDER_QUANTITY = 99999;
@@ -27,8 +27,9 @@ export const MAX_PURCHASE_ORDER_QUANTITY = 99999;
 export function getSuggestedOrderQuantity(
   requestedQty: unknown,
   constraints: OrderConstraints = {}
-): number {
-  return sharedGetSuggestedOrderQuantity(requestedQty, constraints);
+): number | null {
+  const value = sharedGetSuggestedOrderQuantity(requestedQty, constraints);
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 export function validateOrderQuantity(
@@ -52,7 +53,13 @@ export function validateOrderQuantity(
     };
   }
 
-  return sharedValidateOrderQuantity(numeric, constraints) as OrderQuantityValidationResult;
+  const sharedResult = sharedValidateOrderQuantity(numeric, constraints);
+  return {
+    valid: Boolean(sharedResult.valid),
+    reason: String(sharedResult.reason || ''),
+    suggestedQuantity:
+      typeof sharedResult.suggestedQuantity === 'number' ? sharedResult.suggestedQuantity : null,
+  };
 }
 
 /** 将值转为有限数字，非有限时返回 fallback */

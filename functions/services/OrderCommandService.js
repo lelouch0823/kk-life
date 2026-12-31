@@ -36,7 +36,10 @@ import { OrderTimelineRepository } from '../repositories/OrderTimelineRepository
 import { DomainOutboxRepository } from '../repositories/DomainOutboxRepository.js';
 import { DOMAIN_EVENT_CATALOG } from './DomainEventCatalog.js';
 import { DemandService } from './DemandService.js';
-import { buildBoundedPreorderVisualTriageBundle } from './preorder-triage/preorder-triage-events.js';
+import {
+  buildBoundedPreorderVisualTriageBundle,
+  buildOrderUpdateVisualTriageStatements,
+} from './preorder-triage/preorder-triage-events.js';
 import { OrderCreationService } from './OrderCreationService.js';
 import {
   assertSingleBatchAtomicity,
@@ -482,8 +485,15 @@ export class OrderCommandService {
     const statusChanged =
       requestedNextStatus !== undefined && requestedNextStatus !== currentStatus;
 
+    const explicitLinesProvided = Array.isArray(finalUpdates?.lines);
     const hasMutations =
-      dataChanged || filesChanged || productIdChanged || variantIdChanged || salespersonIdChanged;
+      dataChanged ||
+      explicitLinesProvided ||
+      filesChanged ||
+      productIdChanged ||
+      variantIdChanged ||
+      salespersonIdChanged ||
+      statusChanged;
 
     if (!hasMutations) {
       return {
@@ -499,7 +509,7 @@ export class OrderCommandService {
     const compositePrepared = await prepareUpdateCompositeStatements(this.db, {
       id: orderId,
       actorType: actor.type === 'admin' ? 'admin' : 'sales',
-      newData,
+      newData: explicitLinesProvided ? { ...newData, lines: finalUpdates.lines } : newData,
       explicitLineMutation: finalUpdates?.lines !== undefined,
       productId: payloadProductId,
       variantId: normalizedVariantId,
@@ -668,17 +678,40 @@ export class OrderCommandService {
       (event) => DOMAIN_EVENT_CATALOG?.[event.event_type]?.consumers || []
     );
 
-    const statements = [
+    const baseStatements = [
       ...compositePrepared.statements,
       ...demandStatements,
       ...timelineStatements,
       ...outboxStatements,
     ];
-    if (statements.length + extraStatementSlots > D1_MAX_BATCH_SIZE) {
-      throw new BadRequestError(
-        `订单更新内容过大（${statements.length + extraStatementSlots} 条写入语句超出单事务上限 ${D1_MAX_BATCH_SIZE}），请减少明细或附件后提交`
-      );
+
+    let triageSync = { statements: [], outboxStatements: [] };
+    if (compositePrepared.hasExplicitLines) {
+      triageSync = await buildOrderUpdateVisualTriageStatements(this.db, {
+        orderId,
+        orderNo: order.orderNo || order.order_no || '',
+        storeId: order.storeId || order.store_id || null,
+        normalizedLines: compositePrepared.normalizedLines,
+        headerImageId:
+          fileChange.newFileIds?.[0] || order.mainImageId || order.main_image_id || null,
+        nowMs: timestamp,
+        maxStatementBudget: D1_MAX_BATCH_SIZE - baseStatements.length,
+        extraStatementSlots,
+        commandId,
+        correlationId,
+        uuidFn: this.uuid,
+      });
     }
+
+    const statements = [
+      ...compositePrepared.statements,
+      ...demandStatements,
+      ...triageSync.statements,
+      ...timelineStatements,
+      ...outboxStatements,
+      ...triageSync.outboxStatements,
+    ];
+    assertSingleBatchAtomicity(statements.length + extraStatementSlots, '订单更新');
 
     return {
       hasMutations: true,

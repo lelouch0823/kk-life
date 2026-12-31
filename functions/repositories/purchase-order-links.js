@@ -52,8 +52,7 @@ export async function getLastPurchasePricesByVariant({ db, variantIds = [] }) {
     const { results } = await db
       .prepare(
         `
-      SELECT latest.variant_id, poi.unit_cost AS last_purchase_price
-      FROM (
+      WITH latest AS MATERIALIZED (
         SELECT poi2.variant_id,
                MAX(COALESCE(po2.completed_at, po2.updated_at, po2.created_at, 0)) AS latest_ts
         FROM purchase_order_items poi2
@@ -62,9 +61,11 @@ export async function getLastPurchasePricesByVariant({ db, variantIds = [] }) {
           AND COALESCE(poi2.received_qty, 0) > 0
           AND poi2.variant_id IN (${placeholders})
         GROUP BY poi2.variant_id
-      ) latest
-      JOIN purchase_order_items poi ON poi.variant_id = latest.variant_id
-      JOIN purchase_orders po ON po.id = poi.po_id
+      )
+      SELECT latest.variant_id, poi.unit_cost AS last_purchase_price
+      FROM latest
+      CROSS JOIN purchase_order_items poi INDEXED BY idx_po_items_variant ON poi.variant_id = latest.variant_id
+      CROSS JOIN purchase_orders po ON po.id = poi.po_id
       WHERE po.status = 'completed'
         AND COALESCE(poi.received_qty, 0) > 0
         AND COALESCE(po.completed_at, po.updated_at, po.created_at, 0) = latest.latest_ts

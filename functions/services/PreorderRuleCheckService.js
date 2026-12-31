@@ -13,20 +13,23 @@
 import { validateOrderQuantity } from '../../shared/utils/purchase-order-constraints.js';
 import { parseJsonObject } from '../api/utils/json.js';
 import { StoreInventoryService } from './StoreInventoryService.js';
+import {
+  PREORDER_LEAD_TIME_SETTING_KEY,
+  DEFAULT_LEAD_TIME_DAYS,
+  LEAD_TIME_MIN_DAYS,
+  LEAD_TIME_MAX_DAYS,
+  isMissingTableError,
+  parseSettingPositiveInt,
+} from './_shared/procurement-settings.js';
 
-export const DEFAULT_PREORDER_LEAD_TIME_DAYS = 7;
-export const PREORDER_LEAD_TIME_SETTING_KEY = 'procurement.default_lead_time_days';
-export const MAX_PRECHECK_LINES = 50;
+export const DEFAULT_PREORDER_LEAD_TIME_DAYS = DEFAULT_LEAD_TIME_DAYS;
+export { PREORDER_LEAD_TIME_SETTING_KEY };
+export const MAX_PRECHECK_LINES = 100;
 export const MAX_PEER_STORES_PER_LINE = 10;
 
 const JSON_CHUNK_SIZE = 60;
 const DAY_MS = 86_400_000;
 const CN_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
-
-function isMissingSchemaError(error) {
-  const msg = String(error?.message || '').toLowerCase();
-  return msg.includes('no such table') || msg.includes('no such column');
-}
 
 function toPositiveIntOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -43,7 +46,7 @@ export function normalizeDeadlineDate(raw) {
   const text = String(raw).trim();
   if (!text) return null;
 
-  const ymdMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const ymdMatch = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (ymdMatch) {
     const [, y, m, d] = ymdMatch;
     const utcMidnight = Date.UTC(Number(y), Number(m) - 1, Number(d));
@@ -60,7 +63,13 @@ export function normalizeDeadlineDate(raw) {
 
   const parsed = Date.parse(text);
   if (!Number.isFinite(parsed)) return null;
-  return new Date(parsed + CN_TZ_OFFSET_MS).toISOString().slice(0, 10);
+  const shifted = new Date(parsed + CN_TZ_OFFSET_MS);
+  if (!Number.isFinite(shifted.getTime())) return null;
+  try {
+    return shifted.toISOString().slice(0, 10);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -105,14 +114,18 @@ export function evaluateDeadlineRule({
   const normalizedDate = normalizeDeadlineDate(deadlineDate);
   const remainingDays = computeRemainingCalendarDays(normalizedDate, nowMs);
   if (remainingDays === null) {
+    const hasDeadlineInput =
+      deadlineDate !== null && deadlineDate !== undefined && String(deadlineDate).trim() !== '';
     return {
       status: 'unknown',
       deadlineDate: null,
       leadTimeDays: safeLeadDays,
       leadTimeSource,
       remainingDays: null,
-      reasonCode: 'NO_DEADLINE',
-      message: '未填写期望交期，无法判断采购前置期是否充裕',
+      reasonCode: hasDeadlineInput ? 'INVALID_DEADLINE' : 'NO_DEADLINE',
+      message: hasDeadlineInput
+        ? '期望交期日期格式无效，请使用 YYYY-MM-DD 格式'
+        : '未填写期望交期，无法判断采购前置期是否充裕',
     };
   }
 
@@ -177,8 +190,12 @@ export function extractProductLeadTimeDays(specifications) {
 function extractLineColorSize(line = {}) {
   const specs = parseJsonObject(line.specs || line.snapshot_specs || line.data?.specs, {});
   return {
-    color: String(line.color || specs.color || '').trim().toLowerCase(),
-    size: String(line.size || specs.size || '').trim().toLowerCase(),
+    color: String(line.color || specs.color || '')
+      .trim()
+      .toLowerCase(),
+    size: String(line.size || specs.size || '')
+      .trim()
+      .toLowerCase(),
   };
 }
 
@@ -187,8 +204,7 @@ export { extractLineColorSize };
 export class PreorderRuleCheckService {
   constructor(db, deps = {}) {
     this.db = db;
-    this.storeInventoryService =
-      deps.storeInventoryService || new StoreInventoryService(db);
+    this.storeInventoryService = deps.storeInventoryService || new StoreInventoryService(db);
     this.now = typeof deps.now === 'function' ? deps.now : () => Date.now();
   }
 
@@ -198,10 +214,7 @@ export class PreorderRuleCheckService {
     const out = [];
     for (let i = 0; i < uniqueIds.length; i += JSON_CHUNK_SIZE) {
       const chunk = uniqueIds.slice(i, i + JSON_CHUNK_SIZE);
-      const { results = [] } = await this.db
-        .prepare(sqlTemplate)
-        .bind(JSON.stringify(chunk))
-        .all();
+      const { results = [] } = await this.db.prepare(sqlTemplate).bind(JSON.stringify(chunk)).all();
       out.push(...(results || []));
     }
     return out;
@@ -217,7 +230,7 @@ export class PreorderRuleCheckService {
       );
       return new Map(rows.map((row) => [row.id, row]));
     } catch (error) {
-      if (isMissingSchemaError(error)) return new Map();
+      if (isMissingTableError(error)) return new Map();
       throw error;
     }
   }
@@ -234,7 +247,7 @@ export class PreorderRuleCheckService {
         if (leadDays) map.set(row.id, leadDays);
       }
     } catch (error) {
-      if (isMissingSchemaError(error)) return map;
+      if (isMissingTableError(error)) return map;
       throw error;
     }
     return map;
@@ -246,17 +259,16 @@ export class PreorderRuleCheckService {
         .prepare('SELECT "value" FROM SystemSettings WHERE "key" = ? LIMIT 1')
         .bind(PREORDER_LEAD_TIME_SETTING_KEY)
         .first();
-      const raw = row?.value;
-      let numeric = Number(raw);
-      if (typeof raw === 'string' && raw.trim().startsWith('{')) {
-        const obj = parseJsonObject(raw, {});
-        numeric = Number(obj.value);
-      }
-      const parsed = toPositiveIntOrNull(numeric);
+      const parsed = parseSettingPositiveInt(
+        row?.value,
+        null,
+        LEAD_TIME_MIN_DAYS,
+        LEAD_TIME_MAX_DAYS
+      );
       if (!parsed) return { days: DEFAULT_PREORDER_LEAD_TIME_DAYS, source: 'default' };
-      return { days: Math.min(parsed, 365), source: 'setting' };
+      return { days: parsed, source: 'setting' };
     } catch (error) {
-      if (isMissingSchemaError(error)) {
+      if (isMissingTableError(error)) {
         return { days: DEFAULT_PREORDER_LEAD_TIME_DAYS, source: 'default' };
       }
       throw error;
@@ -280,7 +292,7 @@ export class PreorderRuleCheckService {
           activeStoreId: storeId || null,
         })) || {};
     } catch (error) {
-      if (isMissingSchemaError(error)) {
+      if (isMissingTableError(error)) {
         visibilityResult = {};
       } else {
         throw error;
@@ -330,7 +342,7 @@ export class PreorderRuleCheckService {
         balanceRows.push(...(results || []));
       }
     } catch (error) {
-      if (isMissingSchemaError(error)) {
+      if (isMissingTableError(error)) {
         return result;
       }
       throw error;
@@ -428,7 +440,9 @@ export class PreorderRuleCheckService {
     viewerStoreIds = [],
   } = {}) {
     const nowMs = this.now();
-    const inputLines = (Array.isArray(lines) ? lines : []).slice(0, MAX_PRECHECK_LINES).map((raw, idx) => {
+    const rawInputLines = Array.isArray(lines) ? lines : [];
+    const inputCount = rawInputLines.length;
+    const inputLines = rawInputLines.slice(0, MAX_PRECHECK_LINES).map((raw, idx) => {
       const variantId = raw?.variantId ?? raw?.variant_id ?? null;
       const productId = raw?.productId ?? raw?.product_id ?? null;
       const qty = Number(raw?.quantity ?? raw?.ordered_qty ?? raw?.orderedQuantity ?? 1);
@@ -553,31 +567,52 @@ export class PreorderRuleCheckService {
         const orderStep = toPositiveIntOrNull(variant.order_step) || 1;
         const packSize = toPositiveIntOrNull(variant.pack_size) || 1;
         const check = validateOrderQuantity(line.quantity, { moq, orderStep, packSize });
-        quantityRule = check.valid
-          ? {
-              status: 'ok',
-              applicable: true,
-              valid: true,
-              moq,
-              orderStep,
-              packSize,
-              requestedQuantity: line.quantity,
-              suggestedQuantity: check.suggestedQuantity,
-              reasonCode: 'OK',
-              message: `符合 MOQ ${moq} / 步长 ${orderStep} / 箱规 ${packSize} 约束`,
-            }
-          : {
-              status: 'warning',
-              applicable: true,
-              valid: false,
-              moq,
-              orderStep,
-              packSize,
-              requestedQuantity: line.quantity,
-              suggestedQuantity: check.suggestedQuantity,
-              reasonCode: 'MOQ_STEP_PACK_MISMATCH',
-              message: `需满足 MOQ ${moq}、步长 ${orderStep}、箱规 ${packSize} 倍数约束，建议调整为 ${check.suggestedQuantity} 件`,
-            };
+        const suggested = check.suggestedQuantity;
+        const feasible =
+          suggested != null && validateOrderQuantity(suggested, { moq, orderStep, packSize }).valid;
+        if (!check.valid && !feasible) {
+          quantityRule = {
+            status: 'warning',
+            applicable: true,
+            valid: false,
+            moq,
+            orderStep,
+            packSize,
+            requestedQuantity: line.quantity,
+            suggestedQuantity: null,
+            constraintsFeasible: false,
+            reasonCode: 'MOQ_STEP_PACK_MISMATCH',
+            message: 'MOQ/步长/箱规组合无整数解，请调整商品约束',
+          };
+        } else if (check.valid) {
+          quantityRule = {
+            status: 'ok',
+            applicable: true,
+            valid: true,
+            moq,
+            orderStep,
+            packSize,
+            requestedQuantity: line.quantity,
+            suggestedQuantity: check.suggestedQuantity,
+            constraintsFeasible: true,
+            reasonCode: 'OK',
+            message: `符合 MOQ ${moq} / 步长 ${orderStep} / 箱规 ${packSize} 约束`,
+          };
+        } else {
+          quantityRule = {
+            status: 'warning',
+            applicable: true,
+            valid: false,
+            moq,
+            orderStep,
+            packSize,
+            requestedQuantity: line.quantity,
+            suggestedQuantity: suggested,
+            constraintsFeasible: true,
+            reasonCode: 'MOQ_STEP_PACK_MISMATCH',
+            message: `需满足 MOQ ${moq}、步长 ${orderStep}、箱规 ${packSize} 倍数约束，建议调整为 ${suggested} 件`,
+          };
+        }
 
         const rawTransfer = transferMap.get(line.variantId) || {
           status: 'not_visible',
@@ -640,6 +675,8 @@ export class PreorderRuleCheckService {
     return {
       summary: {
         totalLines: resultLines.length,
+        totalInputLines: inputCount,
+        truncated: inputCount > resultLines.length,
         checkedLines,
         warningCount,
         redlineCount,

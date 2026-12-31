@@ -89,11 +89,12 @@ export function reconcileVariantSelection({
       const moq = normalizeConstraintValue(variant.moq);
       const packSize = normalizeConstraintValue(variant.pack_size);
       const orderStep = normalizeConstraintValue(variant.order_step);
-      const defaultQuantity = getSuggestedOrderQuantity(1, {
-        moq: moq ?? 1,
-        packSize: packSize ?? 1,
-        orderStep: orderStep ?? 1,
-      });
+      const defaultQuantity =
+        getSuggestedOrderQuantity(1, {
+          moq: moq ?? 1,
+          packSize: packSize ?? 1,
+          orderStep: orderStep ?? 1,
+        }) ?? Math.max(1, moq ?? 1, packSize ?? 1);
 
       return {
         product_id: variant.product_id || null,

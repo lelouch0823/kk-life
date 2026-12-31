@@ -222,7 +222,13 @@ export class VisualSearchService {
    *   executionCtx?: any,
    * }} params
    */
-  async searchByImage({ imageBytes, filters = {}, limit = DEFAULT_VISUAL_RESULT_LIMIT, executionCtx }) {
+  async searchByImage({
+    imageBytes,
+    filters = {},
+    limit = DEFAULT_VISUAL_RESULT_LIMIT,
+    executionCtx,
+    quotaScope = 'online',
+  }) {
     const startedAt = this.now();
     if (!this.config.enabled) {
       throw new AppError('以图搜图功能暂未开启', 503, 'VISUAL_SEARCH_DISABLED');
@@ -287,7 +293,9 @@ export class VisualSearchService {
         throw new AppError('视觉向量服务尚未就绪', 503, 'VISUAL_PROVIDER_NOT_CONFIGURED');
       }
 
-      const quotaRes = await this.quotaGuard.tryConsume('online');
+      const quotaRes = await this.quotaGuard.tryConsume(
+        quotaScope === 'backfill' ? 'backfill' : 'online'
+      );
       if (!quotaRes.allowed) {
         const quotaErr = new AppError(
           '今日以图搜图免费额度已用完，请改用拼音或关键词搜索',

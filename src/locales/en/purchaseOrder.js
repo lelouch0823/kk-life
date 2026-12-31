@@ -292,11 +292,30 @@ export default {
     constraintsSection: 'Quantity Constraints',
     constraintsSummary: 'MOQ {moq} · step {step} · pack {pack}',
     formulaNotesTitle: 'Calculation Notes',
+    seasonCategories: {
+      light_summer: 'Light summer styles',
+      warm_winter: 'Warm winter styles',
+      fragrance_gifting: 'Fragrance & gifting',
+      all_season: 'All-season staples',
+    },
+    notes: {
+      velocity:
+        'Velocity blend: {s30} units (30d) and {s60} units (60d) weighted, blended daily sales {blended}/day',
+      seasonality:
+        'Seasonality: {category}, factor {factor}, target coverage adjusted from {base}d to {days}d',
+      safetyStock:
+        'Safety stock: {lead}d lead-time buffer × {factor} season factor = {safety} units',
+      effectiveSupply:
+        'Effective supply: {available} available + {inTransit} in transit = {supply} units; velocity net replenishment need {need} units',
+      constraints:
+        'Constraint alignment: MOQ {moq} · step {step} · pack {pack}, raw {raw} aligned to suggested {qty} units',
+    },
     intelTitle: 'Overseas First-hand Intel (Provenance Verified)',
     cacheBadge: 'Cached',
     statusOk: 'Overseas intel refreshed and verified against source provenance',
     statusDegraded: 'Partial source fetch or provenance check degraded',
-    statusUnavailable: 'Overseas intel temporarily unavailable; silently fell back to internal baseline',
+    statusUnavailable:
+      'Overseas intel temporarily unavailable; silently fell back to internal baseline',
     droppedNotice: 'Blocked {count} conclusion(s) without verified source provenance',
     viewSource: 'View original source: {source}',
     sourceStats: 'Verified {count} source(s) this run · blocked {dropped} unverified item(s)',
@@ -323,6 +342,14 @@ export default {
       SEARCH_UNAVAILABLE: 'External search unavailable; using whitelisted sources only',
       INTEL_INTERNAL_DEGRADED: 'Internal intel safeguard degraded non-baseline analysis',
     },
+  },
+
+  // Unbranded preorder visual triage queue entry
+  triageQueue: {
+    title: 'Unbranded Preorder Visual Triage Queue',
+    subtitle: 'Review cross-order historical style matches, link variants or route to sourcing',
+    toggleShow: 'Show queue',
+    toggleHide: 'Hide queue',
   },
 
   selection: {

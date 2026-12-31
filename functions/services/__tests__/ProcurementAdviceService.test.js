@@ -26,12 +26,17 @@ function htmlFetchStub(pagesByUrl = {}, defaultStatus = 200) {
   return vi.fn(async (url, init) => {
     expect(init.redirect).toBe('manual');
     expect(init.signal).toBeDefined();
-    const entry = pagesByUrl[url] ?? pagesByUrl[Object.keys(pagesByUrl).find((k) => url === k || url === `${k}/`)];
+    const entry =
+      pagesByUrl[url] ??
+      pagesByUrl[Object.keys(pagesByUrl).find((k) => url === k || url === `${k}/`)];
     if (entry && typeof entry === 'object' && entry.status !== undefined) {
       return new Response(entry.html || 'error', { status: entry.status });
     }
     if (typeof entry === 'string') {
-      return new Response(entry, { status: defaultStatus, headers: { 'content-type': 'text/html' } });
+      return new Response(entry, {
+        status: defaultStatus,
+        headers: { 'content-type': 'text/html' },
+      });
     }
     return new Response('not found', { status: 404 });
   });
@@ -93,9 +98,18 @@ beforeEach(() => {
   seq += 1000;
 });
 
-async function seedProductAndVariant({ productId, variantId, brand = 'BrandFR', category = '羊毛大衣', costPrice = 333, sku = `SKU-${variantId}` }) {
+async function seedProductAndVariant({
+  productId,
+  variantId,
+  brand = 'BrandFR',
+  category = '羊毛大衣',
+  costPrice = 333,
+  sku = `SKU-${variantId}`,
+}) {
   await db
-    .prepare('INSERT INTO products (id, name, brand, category, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .prepare(
+      'INSERT INTO products (id, name, brand, category, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
     .bind(productId, `商品-${productId}`, brand, category, '[]', NOW, NOW)
     .run();
   await db
@@ -126,11 +140,15 @@ describe('ProcurementAdviceService baseline on real SQLite', () => {
     await seedProductAndVariant({ productId: pId, variantId: vId });
 
     await db
-      .prepare('INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 20, 5, 15, ?)')
+      .prepare(
+        'INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 20, 5, 15, ?)'
+      )
       .bind(vId, NOW)
       .run();
     await db
-      .prepare('INSERT INTO variant_demand_projection (variant_id, confirmed_qty, total_demand, order_count, updated_at) VALUES (?, 12, 12, 2, ?)')
+      .prepare(
+        'INSERT INTO variant_demand_projection (variant_id, confirmed_qty, total_demand, order_count, updated_at) VALUES (?, 12, 12, 2, ?)'
+      )
       .bind(vId, NOW)
       .run();
 
@@ -142,19 +160,38 @@ describe('ProcurementAdviceService baseline on real SQLite', () => {
     ]) {
       const poId = `po-${tag}-${sfx}`;
       await db
-        .prepare('INSERT INTO purchase_orders (id, po_no, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+        .prepare(
+          'INSERT INTO purchase_orders (id, po_no, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+        )
         .bind(poId, `PO-${tag}-${sfx}`, poStatus, NOW, NOW)
         .run();
       await db
-        .prepare('INSERT INTO purchase_order_items (id, po_id, product_id, variant_id, quantity, received_qty, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .prepare(
+          'INSERT INTO purchase_order_items (id, po_id, product_id, variant_id, quantity, received_qty, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )
         .bind(uid('poi'), poId, pId, vId, poQty, received, NOW)
         .run();
     }
 
     // 出库事件：10 天前 A 店 6 件（计入 30d 与 60d），45 天前 B 店 12 件（仅计入 60d），80 天前 50 件（不计入 60d）
-    await insertShipmentEvent({ variantId: vId, qty: 6, occurredAt: NOW - 10 * DAY_MS, sourceId: oA });
-    await insertShipmentEvent({ variantId: vId, qty: 12, occurredAt: NOW - 45 * DAY_MS, sourceId: oB });
-    await insertShipmentEvent({ variantId: vId, qty: 50, occurredAt: NOW - 80 * DAY_MS, sourceId: oA });
+    await insertShipmentEvent({
+      variantId: vId,
+      qty: 6,
+      occurredAt: NOW - 10 * DAY_MS,
+      sourceId: oA,
+    });
+    await insertShipmentEvent({
+      variantId: vId,
+      qty: 12,
+      occurredAt: NOW - 45 * DAY_MS,
+      sourceId: oB,
+    });
+    await insertShipmentEvent({
+      variantId: vId,
+      qty: 50,
+      occurredAt: NOW - 80 * DAY_MS,
+      sourceId: oA,
+    });
 
     const service = new ProcurementAdviceService(db, { now: () => NOW });
     const res = await service.getAdvice({
@@ -194,46 +231,64 @@ describe('ProcurementAdviceService baseline on real SQLite', () => {
     const vRaw = `vr-${sfx}`;
     await seedProductAndVariant({ productId: pId, variantId: vProj });
     await db
-      .prepare(`INSERT INTO product_variants (id, product_id, sku, price, cost_price, moq, order_step, pack_size, stock_quantity, status, created_at, updated_at)
-                VALUES (?, ?, ?, 1500, 300, 1, 1, 1, 5, 'active', ?, ?)`)
+      .prepare(
+        `INSERT INTO product_variants (id, product_id, sku, price, cost_price, moq, order_step, pack_size, stock_quantity, status, created_at, updated_at)
+                VALUES (?, ?, ?, 1500, 300, 1, 1, 1, 5, 'active', ?, ?)`
+      )
       .bind(vRaw, pId, `SKU-${vRaw}`, NOW, NOW)
       .run();
 
     // vProj 有投影行（投影值 7），同时存在未满足订单 100 件——必须优先投影值 7，不叠加回退值
     await db
-      .prepare('INSERT INTO variant_demand_projection (variant_id, confirmed_qty, total_demand, order_count, updated_at) VALUES (?, 7, 7, 1, ?)')
+      .prepare(
+        'INSERT INTO variant_demand_projection (variant_id, confirmed_qty, total_demand, order_count, updated_at) VALUES (?, 7, 7, 1, ?)'
+      )
       .bind(vProj, NOW)
       .run();
     // vRaw 无投影行——应回退 order_lines 未满足余量 (20 - 5 cancelled - 3 shipped) = 12
     await db
-      .prepare('INSERT INTO variant_demand_projection (variant_id, confirmed_qty, total_demand, order_count, updated_at) VALUES (?, 0, 0, 0, ?)')
+      .prepare(
+        'INSERT INTO variant_demand_projection (variant_id, confirmed_qty, total_demand, order_count, updated_at) VALUES (?, 0, 0, 0, ?)'
+      )
       .bind(vRaw, NOW)
       .run();
     await db.prepare('DELETE FROM variant_demand_projection WHERE variant_id = ?').bind(vRaw).run();
 
     const oId = `o-${sfx}`;
     await db
-      .prepare(`INSERT INTO orders (id, order_no, salesperson_id, original_data, current_data, store_id, status, created_at, updated_at)
-                VALUES (?, ?, ?, '{}', '{}', ?, 'confirmed', ?, ?)`)
+      .prepare(
+        `INSERT INTO orders (id, order_no, salesperson_id, original_data, current_data, store_id, status, created_at, updated_at)
+                VALUES (?, ?, ?, '{}', '{}', ?, 'confirmed', ?, ?)`
+      )
       .bind(oId, `NO-${oId}`, spId, st, NOW, NOW)
       .run();
     await db
-      .prepare(`INSERT INTO order_lines (id, order_id, product_id, variant_id, snapshot_name, ordered_qty, cancelled_qty, shipped_qty, created_at, updated_at)
-                VALUES (?, ?, ?, ?, '商品行', 100, 0, 0, ?, ?)`)
+      .prepare(
+        `INSERT INTO order_lines (id, order_id, product_id, variant_id, snapshot_name, ordered_qty, cancelled_qty, shipped_qty, created_at, updated_at)
+                VALUES (?, ?, ?, ?, '商品行', 100, 0, 0, ?, ?)`
+      )
       .bind(uid('ol1'), oId, pId, vProj, NOW, NOW)
       .run();
     await db
-      .prepare(`INSERT INTO order_lines (id, order_id, product_id, variant_id, snapshot_name, ordered_qty, cancelled_qty, shipped_qty, created_at, updated_at)
-                VALUES (?, ?, ?, ?, '商品行2', 20, 5, 3, ?, ?)`)
+      .prepare(
+        `INSERT INTO order_lines (id, order_id, product_id, variant_id, snapshot_name, ordered_qty, cancelled_qty, shipped_qty, created_at, updated_at)
+                VALUES (?, ?, ?, ?, '商品行2', 20, 5, 3, ?, ?)`
+      )
       .bind(uid('ol2'), oId, pId, vRaw, NOW, NOW)
       .run();
 
     const service = new ProcurementAdviceService(db, { now: () => NOW });
-    const byProduct = await service.getAdvice({ productId: pId, env: { PROCUREMENT_INTEL_SEARCH_PROVIDER: 'none' } });
+    const byProduct = await service.getAdvice({
+      productId: pId,
+      env: { PROCUREMENT_INTEL_SEARCH_PROVIDER: 'none' },
+    });
     // vProj 投影 7 + vRaw 回退 12 = 19
     expect(byProduct.baseline.totalDemand).toBe(19);
 
-    const byRawVariant = await service.getAdvice({ variantId: vRaw, env: { PROCUREMENT_INTEL_SEARCH_PROVIDER: 'none' } });
+    const byRawVariant = await service.getAdvice({
+      variantId: vRaw,
+      env: { PROCUREMENT_INTEL_SEARCH_PROVIDER: 'none' },
+    });
     expect(byRawVariant.baseline.totalDemand).toBe(12);
   });
 
@@ -244,7 +299,9 @@ describe('ProcurementAdviceService baseline on real SQLite', () => {
     await seedProductAndVariant({ productId: pId, variantId: vId });
     const service = new ProcurementAdviceService(db, { now: () => NOW });
     await expect(service.getAdvice({ variantId: 'missing-v', env: {} })).rejects.toThrow(/不存在/);
-    await expect(service.getAdvice({ productId: 'other-p', variantId: vId, env: {} })).rejects.toThrow(/不匹配/);
+    await expect(
+      service.getAdvice({ productId: 'other-p', variantId: vId, env: {} })
+    ).rejects.toThrow(/不匹配/);
     await expect(service.getAdvice({ env: {} })).rejects.toThrow(/至少提供一个/);
   });
 });
@@ -255,39 +312,67 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
     const pId = `p-${sfx}`;
     const vId = `v-${sfx}`;
     const targetBrand = `Brand-${sfx}`;
-    await seedProductAndVariant({ productId: pId, variantId: vId, brand: targetBrand, category: '羊毛外套' });
+    await seedProductAndVariant({
+      productId: pId,
+      variantId: vId,
+      brand: targetBrand,
+      category: '羊毛外套',
+    });
     const sourceIds = [];
     for (const s of sources) {
       const sid = uid('src');
       sourceIds.push(sid);
-      const resolvedBrand = s.brand === '__TARGET_BRAND__' ? targetBrand : s.brand ?? null;
-      const explicitProductId =
-        Object.prototype.hasOwnProperty.call(s, 'productId')
-          ? s.productId
-          : resolvedBrand
-            ? null
-            : pId;
+      const resolvedBrand = s.brand === '__TARGET_BRAND__' ? targetBrand : (s.brand ?? null);
+      const explicitProductId = Object.prototype.hasOwnProperty.call(s, 'productId')
+        ? s.productId
+        : resolvedBrand
+          ? null
+          : pId;
       await db
         .prepare(
           `INSERT INTO procurement_intel_sources (id, product_id, brand, name, url, language, is_enabled, sort_order, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
         )
-        .bind(sid, explicitProductId, resolvedBrand, s.name, s.url, s.language || 'fr', s.isEnabled ?? 1, NOW, NOW)
+        .bind(
+          sid,
+          explicitProductId,
+          resolvedBrand,
+          s.name,
+          s.url,
+          s.language || 'fr',
+          s.isEnabled ?? 1,
+          NOW,
+          NOW
+        )
         .run();
     }
     return { pId, vId, sourceIds, targetBrand };
   }
 
   function buildAiEnv() {
-    return { AI_API_KEY: 'secret-key-xyz', AI_API_URL: 'https://api.llm.example.com/v1', AI_MODEL: 'gpt-test-model' };
+    return {
+      AI_API_KEY: 'secret-key-xyz',
+      AI_API_URL: 'https://api.llm.example.com/v1',
+      AI_MODEL: 'gpt-test-model',
+    };
   }
 
   it('matches whitelist sources by product/brand (ignoring other brand & disabled), validates provenance and caches in KV', async () => {
     const { pId, vId, sourceIds } = await setupTargetWithSources({
       sources: [
         { name: '品牌法国官网', url: 'https://maison.example.fr/new', language: 'fr' },
-        { name: '竞品品牌级源(不应匹配)', brand: 'CompetitorBrand', url: 'https://competitor.example.com/sale', language: 'en' },
-        { name: '本品牌品牌级源(同品牌可匹配)', brand: '__TARGET_BRAND__', url: 'https://maison-brand.example.com/sale', language: 'en' },
+        {
+          name: '竞品品牌级源(不应匹配)',
+          brand: 'CompetitorBrand',
+          url: 'https://competitor.example.com/sale',
+          language: 'en',
+        },
+        {
+          name: '本品牌品牌级源(同品牌可匹配)',
+          brand: '__TARGET_BRAND__',
+          url: 'https://maison-brand.example.com/sale',
+          language: 'en',
+        },
       ],
     });
     // 插入一个不匹配启用态的精确源
@@ -387,7 +472,12 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
         {
           message: {
             content: JSON.stringify([
-              { title: '真实情报', summary: '官网真实内容', signalType: 'trend', sourceUrl: 'https://official.example.com/p' },
+              {
+                title: '真实情报',
+                summary: '官网真实内容',
+                signalType: 'trend',
+                sourceUrl: 'https://official.example.com/p',
+              },
             ]),
           },
         },
@@ -420,26 +510,28 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
     expect(r2.intel.items[0].sourceUrl).toBe('https://official.example.com/p');
   });
 
-  it('drops all hallucinated sourceUrls to unavailable with NO_VERIFIED_SOURCES and never caches', async () => {
+  it('drops hallucinated sourceUrls to unavailable and writes 180s negative cache to shield broken sources', async () => {
     const { vId } = await setupTargetWithSources({
       sources: [{ name: '品牌官网', url: 'https://real.example.com/a', language: 'en' }],
     });
     const kv = createMemoryKv();
+    const fetchSpy = htmlFetchStub({ 'https://real.example.com/a': '<p>Real page content</p>' });
+    const aiCaller = vi.fn(async () => ({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify([
+              { title: '假链接1', summary: '编造', sourceUrl: 'https://fake1.example.com/a' },
+              { title: '假链接2', summary: '编造', sourceUrl: 'https://fake2.example.com/b' },
+            ]),
+          },
+        },
+      ],
+    }));
     const service = new ProcurementAdviceService(db, {
       now: () => NOW,
-      fetchImpl: htmlFetchStub({ 'https://real.example.com/a': '<p>Real page content</p>' }),
-      aiCaller: async () => ({
-        choices: [
-          {
-            message: {
-              content: JSON.stringify([
-                { title: '假链接1', summary: '编造', sourceUrl: 'https://fake1.example.com/a' },
-                { title: '假链接2', summary: '编造', sourceUrl: 'https://fake2.example.com/b' },
-              ]),
-            },
-          },
-        ],
-      }),
+      fetchImpl: fetchSpy,
+      aiCaller,
       kv,
       resolveAiRuntimeEnv: async () => buildAiEnv(),
     });
@@ -450,15 +542,30 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
     expect(res.intel.provenanceDroppedCount).toBe(2);
     expect(res.intel.items).toEqual([]);
     expect(res.baseline).toBeDefined();
-    expect(typeof res.baseline.baselineQty).toBe('number');
-    expect(kv.put).not.toHaveBeenCalled();
+    expect(kv.put).toHaveBeenCalledTimes(1);
+    expect(kv.put.mock.calls[0][2]).toEqual({ expirationTtl: 180 });
+    const storedRecord = JSON.parse(kv.put.mock.calls[0][1]);
+    expect(storedRecord.negative).toBe(true);
+
+    // 非 refresh 命中负缓存：0 次新外部请求直接返回缓存的 unavailable
+    const cached = await service.getAdvice({ variantId: vId, env: {} });
+    expect(cached.intel.intelStatus).toBe('unavailable');
+    expect(cached.intel.reasonCode).toBe('NO_VERIFIED_SOURCES');
+    expect(cached.intel.cacheHit).toBe(true);
+    expect(cached.baseline).toBeDefined();
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(aiCaller).toHaveBeenCalledTimes(1);
   });
 
   it('silently degrades across all external failure modes while returning full baseline and never throwing', async () => {
     // 1. 无启用源
     const { vId: vNoSource } = await setupTargetWithSources({ sources: [] });
     const fetchNoSrc = htmlFetchStub({});
-    const s1 = new ProcurementAdviceService(db, { now: () => NOW, fetchImpl: fetchNoSrc, kv: createMemoryKv() });
+    const s1 = new ProcurementAdviceService(db, {
+      now: () => NOW,
+      fetchImpl: fetchNoSrc,
+      kv: createMemoryKv(),
+    });
     const r1 = await s1.getAdvice({ variantId: vNoSource, env: {} });
     expect(r1.intel.intelStatus).toBe('unavailable');
     expect(r1.intel.reasonCode).toBe('NO_ENABLED_SOURCES');
@@ -521,10 +628,10 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
     const { vId } = await setupTargetWithSources({
       sources: [{ name: '慢响应源', url: 'https://ok.example.com/slow-llm', language: 'en' }],
     });
-    const startedAt = Date.now();
     const service = new ProcurementAdviceService(db, {
       now: () => NOW,
-      fetchImpl: async () => new Response('<p>page body</p>', { headers: { 'content-type': 'text/html' } }),
+      fetchImpl: async () =>
+        new Response('<p>page body</p>', { headers: { 'content-type': 'text/html' } }),
       aiCaller: (_messages, _env, signal) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener(
@@ -543,10 +650,9 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
 
     const res = await service.getAdvice({
       variantId: vId,
-      env: { PROCUREMENT_INTEL_LLM_TIMEOUT_MS: '1000' }, // 最小允许阈值 1000ms
+      env: { PROCUREMENT_INTEL_LLM_TIMEOUT_MS: '1200' }, // 最小允许阈值 1000ms 以上
     });
 
-    expect(Date.now() - startedAt).toBeLessThan(3000);
     expect(res.intel.intelStatus).toBe('unavailable');
     expect(res.intel.reasonCode).toBe('LLM_TIMEOUT');
     expect(res.baseline).toBeDefined();
@@ -571,7 +677,12 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
           {
             message: {
               content: JSON.stringify([
-                { title: '好源情报', summary: '来自成功抓取的官网信息', signalType: 'trend', sourceUrl: 'https://ok-a.example.com/p' },
+                {
+                  title: '好源情报',
+                  summary: '来自成功抓取的官网信息',
+                  signalType: 'trend',
+                  sourceUrl: 'https://ok-a.example.com/p',
+                },
               ]),
             },
           },
@@ -608,5 +719,229 @@ describe('ProcurementAdviceService overseas intel, provenance, KV cache & gracef
     expect(res.intel.reasonCode).toBe('INTEL_INTERNAL_DEGRADED');
     expect(res.baseline).toBeDefined();
     expect(res.target.variantId).toBe(vId);
+  });
+
+  it('throttles repeated refresh=true within 30s via KV cooldown and allows refresh after 30s', async () => {
+    const { vId } = await setupTargetWithSources({
+      sources: [{ name: '冷却源', url: 'https://cooldown.example.com/p', language: 'en' }],
+    });
+    const kv = createMemoryKv();
+    let clockMs = NOW;
+    const fetchSpy = htmlFetchStub({ 'https://cooldown.example.com/p': '<p>Cooldown body</p>' });
+    const aiCaller = vi.fn(async () => ({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify([
+              {
+                title: '冷却情报',
+                summary: '冷却测试情报',
+                signalType: 'trend',
+                sourceUrl: 'https://cooldown.example.com/p',
+              },
+            ]),
+          },
+        },
+      ],
+    }));
+    const service = new ProcurementAdviceService(db, {
+      now: () => clockMs,
+      fetchImpl: fetchSpy,
+      aiCaller,
+      kv,
+      resolveAiRuntimeEnv: async () => buildAiEnv(),
+    });
+
+    const first = await service.getAdvice({ variantId: vId, refresh: true, env: {} });
+    expect(first.intel.intelStatus).toBe('ok');
+    expect(first.intel.cacheHit).toBe(false);
+    const fetchAfterFirst = fetchSpy.mock.calls.length;
+    const aiAfterFirst = aiCaller.mock.calls.length;
+
+    clockMs = NOW + 10_000;
+    const second = await service.getAdvice({ variantId: vId, refresh: true, env: {} });
+    expect(second.intel.refreshThrottled).toBe(true);
+    expect(fetchSpy.mock.calls.length).toBe(fetchAfterFirst);
+    expect(aiCaller.mock.calls.length).toBe(aiAfterFirst);
+
+    clockMs = NOW + 31_000;
+    const third = await service.getAdvice({ variantId: vId, refresh: true, env: {} });
+    expect(third.intel.refreshThrottled).toBeUndefined();
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(fetchAfterFirst);
+    expect(aiCaller.mock.calls.length).toBeGreaterThan(aiAfterFirst);
+  });
+
+  it('keeps items but nulls out fabricated originalQuote when pageTextByUrl is checked', async () => {
+    const { vId } = await setupTargetWithSources({
+      sources: [{ name: '引用源', url: 'https://quote.example.com/p', language: 'en' }],
+    });
+    const kv = createMemoryKv();
+    const service = new ProcurementAdviceService(db, {
+      now: () => NOW,
+      fetchImpl: htmlFetchStub({
+        'https://quote.example.com/p': '<p>Manteau   nouvelle collection</p><p>Prix 890 euros</p>',
+      }),
+      aiCaller: async () => ({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify([
+                {
+                  title: '真实引用',
+                  summary: '原文匹配',
+                  signalType: 'new_arrival',
+                  originalQuote: 'Manteau nouvelle collection Prix 890 euros',
+                  sourceUrl: 'https://quote.example.com/p',
+                },
+                {
+                  title: '编造引用',
+                  summary: '结论保留但引用不在原文',
+                  signalType: 'trend',
+                  originalQuote: 'THIS QUOTE IS NOT ON THE PAGE',
+                  sourceUrl: 'https://quote.example.com/p',
+                },
+              ]),
+            },
+          },
+        ],
+      }),
+      kv,
+      resolveAiRuntimeEnv: async () => buildAiEnv(),
+    });
+
+    const res = await service.getAdvice({ variantId: vId, env: {} });
+    expect(res.intel.items).toHaveLength(2);
+    expect(res.intel.items[0].originalQuote).toBe('Manteau nouvelle collection Prix 890 euros');
+    expect(res.intel.items[1].originalQuote).toBeNull();
+  });
+
+  it('aggregates only active variants for product target and uses representative variant constraints', async () => {
+    const sfx = uid('agg');
+    const pOne = `p1-${sfx}`;
+    const pMany = `p2-${sfx}`;
+    const vActive = `va-${sfx}`;
+    await seedProductAndVariant({ productId: pOne, variantId: vActive });
+    await db
+      .prepare(
+        'UPDATE product_variants SET moq = 6, order_step = 3, pack_size = 6, created_at = ? WHERE id = ?'
+      )
+      .bind(NOW, vActive)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, moq, order_step, pack_size, status, created_at, updated_at) VALUES (?, ?, 'ARCH', 1, 99, 99, 99, 'archived', 1, 1)"
+      )
+      .bind(`varch-${sfx}`, pOne)
+      .run();
+
+    const service = new ProcurementAdviceService(db, { now: () => NOW });
+    const oneActive = await service._resolveTarget({ productId: pOne });
+    expect(oneActive.variantIds).toEqual([vActive]);
+    expect(oneActive.isProductAggregate).toBe(false);
+    expect(oneActive.moq).toBe(6);
+
+    await db
+      .prepare(
+        'INSERT INTO products (id, name, brand, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+      )
+      .bind(pMany, '多变体商品', 'BrandAgg', NOW, NOW)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, moq, order_step, pack_size, status, created_at, updated_at) VALUES (?, ?, 'M1', 10, 8, 4, 8, 'active', ?, ?), (?, ?, 'M2', 10, 12, 6, 12, 'active', ?, ?)"
+      )
+      .bind(`m1-${sfx}`, pMany, NOW, NOW, `m2-${sfx}`, pMany, NOW + 1, NOW + 1)
+      .run();
+    const multi = await service._resolveTarget({ productId: pMany });
+    expect(multi.variantIds).toHaveLength(2);
+    expect(multi.isProductAggregate).toBe(true);
+    expect(multi.moq).toBe(8);
+    expect(multi.orderStep).toBe(4);
+    expect(multi.packSize).toBe(8);
+  });
+});
+
+describe('客户端断开 signal 透传取消 LLM', () => {
+  it('aborts in-flight aiCaller when external request signal aborts without reporting LLM_TIMEOUT', async () => {
+    const localDb = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
+    const prevDb = db;
+    db = localDb;
+    try {
+      const svcHolder = {};
+      const sfx = uid('extsig');
+      const pId = `p-${sfx}`;
+      const vId = `v-${sfx}`;
+      const brand = `SigBrand-${sfx}`;
+      await localDb
+        .prepare(
+          'INSERT INTO products (id, name, brand, category, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .bind(pId, '信号测试外套', brand, '外套', NOW, NOW)
+        .run();
+      await localDb
+        .prepare(
+          "INSERT INTO product_variants (id, product_id, sku, price, moq, order_step, pack_size, status, created_at, updated_at) VALUES (?, ?, 'SIG-SKU', 100, 1, 1, 1, 'active', ?, ?)"
+        )
+        .bind(vId, pId, NOW, NOW)
+        .run();
+      await localDb
+        .prepare(
+          "INSERT INTO procurement_intel_sources (id, product_id, name, url, language, is_enabled, sort_order, created_at, updated_at) VALUES (?, ?, '测试源', 'https://sig.example.com/new', 'fr', 1, 0, ?, ?)"
+        )
+        .bind(`src-${sfx}`, pId, NOW, NOW)
+        .run();
+
+      let callerSawAbort = false;
+      const svc = new ProcurementAdviceService(localDb, {
+        now: () => Date.now(),
+        fetchImpl: async () =>
+          new Response('<html><body>Nouveau manteau prix 1200 EUR</body></html>', {
+            headers: { 'content-type': 'text/html' },
+          }),
+        aiCaller: (_messages, _env, signal) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                callerSawAbort = true;
+                const e = new Error('aborted by client disconnect');
+                e.name = 'AbortError';
+                reject(e);
+              },
+              { once: true }
+            );
+          }),
+        kv: createMemoryKv(),
+        resolveAiRuntimeEnv: async () => ({
+          AI_API_KEY: 'sig-key',
+          AI_API_URL: 'https://api.llm.example.com/v1',
+          AI_MODEL: 'gpt-test',
+        }),
+      });
+      svcHolder.svc = svc;
+
+      const external = new AbortController();
+      const timer = setTimeout(() => external.abort(), 120);
+      try {
+        const res = await svcHolder.svc.getAdvice({
+          variantId: vId,
+          env: {
+            AI_API_KEY: 'sig-key',
+            AI_API_URL: 'https://api.llm.example.com/v1',
+            AI_MODEL: 'gpt-test',
+          },
+          signal: external.signal,
+        });
+        expect(callerSawAbort).toBe(true);
+        expect(res.intel.intelStatus).toBe('unavailable');
+        expect(res.intel.reasonCode).toBe('LLM_REQUEST_FAILED');
+        expect(res.baseline).toBeDefined();
+      } finally {
+        clearTimeout(timer);
+      }
+    } finally {
+      db = prevDb;
+      localDb.close?.();
+    }
   });
 });

@@ -38,23 +38,27 @@ import {
   buildIntelExtractionMessages,
   extractJsonItemsFromText,
 } from './procurement-intel/intel-prompt.js';
+import {
+  PREORDER_LEAD_TIME_SETTING_KEY,
+  DEFAULT_LEAD_TIME_DAYS,
+  LEAD_TIME_MIN_DAYS,
+  LEAD_TIME_MAX_DAYS,
+  isMissingTableError,
+  parseSettingPositiveInt,
+} from './_shared/procurement-settings.js';
 
 export const DEFAULT_INTEL_TARGET_COVERAGE_DAYS = 21;
-export const DEFAULT_INTEL_LEAD_TIME_DAYS = 7;
 export const DEFAULT_INTEL_CACHE_TTL_SECONDS = 21600;
 export const DEFAULT_INTEL_LLM_TIMEOUT_MS = 9000;
-export const MAX_WHITELIST_SOURCES = 3;
+export const MAX_WHITELIST_SOURCES = 4;
 export const MAX_FETCH_URLS_PER_REQUEST = 4;
 export const MAX_SEARCH_SUPPLEMENT_URLS = 2;
+export const NEGATIVE_INTEL_CACHE_TTL_SECONDS = 180;
+export const REFRESH_COOLDOWN_MS = 30_000;
 
 const DAY_MS = 86_400_000;
 const CHUNK_SIZE = 50;
 const CN_TZ_OFFSET_MS = 8 * 60 * 60 * 1000;
-
-function isMissingSchemaError(error) {
-  const msg = String(error?.message || '').toLowerCase();
-  return msg.includes('no such table') || msg.includes('no such column');
-}
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -71,14 +75,6 @@ async function sha256Hex(text) {
     hex += view[i].toString(16).padStart(2, '0');
   }
   return hex;
-}
-
-function parsePositiveSettingInt(raw, fallback, min, max) {
-  let value = raw;
-  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
-    value = parseJsonObject(raw, {}).value;
-  }
-  return clampInt(value, fallback, min, max);
 }
 
 function buildUnavailableIntel({
@@ -169,8 +165,8 @@ export class ProcurementAdviceService {
       .prepare(
         `SELECT id, sku, moq, order_step, pack_size, options_values
          FROM product_variants
-         WHERE product_id = ?
-         ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC, created_at ASC, id ASC
+         WHERE product_id = ? AND status = 'active'
+         ORDER BY created_at ASC, id ASC
          LIMIT 20`
       )
       .bind(String(productId))
@@ -182,16 +178,16 @@ export class ProcurementAdviceService {
       productId: product.id,
       variantId: first?.id || null,
       variantIds: list.map((v) => v.id).filter(Boolean),
-      isProductAggregate: list.length !== 1,
+      isProductAggregate: list.length > 1,
       productName: product.name || '',
       sku: first?.sku || '',
       brand: product.brand || '',
       series: product.series || '',
       category: product.category || '',
       variantOptions: parseJsonObject(first?.options_values, {}),
-      moq: list.length === 1 ? Number(first.moq || 1) : 1,
-      orderStep: list.length === 1 ? Number(first.order_step || 1) : 1,
-      packSize: list.length === 1 ? Number(first.pack_size || 1) : 1,
+      moq: first ? Number(first.moq || 1) : 1,
+      orderStep: first ? Number(first.order_step || 1) : 1,
+      packSize: first ? Number(first.pack_size || 1) : 1,
     };
   }
 
@@ -212,9 +208,9 @@ export class ProcurementAdviceService {
         .prepare('SELECT "value" FROM SystemSettings WHERE "key" = ? LIMIT 1')
         .bind(key)
         .first();
-      return parsePositiveSettingInt(row?.value, fallback, min, max);
+      return parseSettingPositiveInt(row?.value, fallback, min, max);
     } catch (error) {
-      if (isMissingSchemaError(error)) return fallback;
+      if (isMissingTableError(error)) return fallback;
       throw error;
     }
   }
@@ -227,7 +223,12 @@ export class ProcurementAdviceService {
     const variantIds = target.variantIds || [];
 
     const [leadTimeDays, targetCoverageDays] = await Promise.all([
-      this._loadSystemSettingNumber('procurement.default_lead_time_days', DEFAULT_INTEL_LEAD_TIME_DAYS, 1, 90),
+      this._loadSystemSettingNumber(
+        PREORDER_LEAD_TIME_SETTING_KEY,
+        DEFAULT_LEAD_TIME_DAYS,
+        LEAD_TIME_MIN_DAYS,
+        LEAD_TIME_MAX_DAYS
+      ),
       this._loadSystemSettingNumber('procurement.target_coverage_days', DEFAULT_INTEL_TARGET_COVERAGE_DAYS, 7, 120),
     ]);
 
@@ -259,7 +260,7 @@ export class ProcurementAdviceService {
         const { results = [] } = await this.db.prepare(sql).bind(...params).all();
         return results || [];
       } catch (error) {
-        if (isMissingSchemaError(error)) return [];
+        if (isMissingTableError(error)) return [];
         throw error;
       }
     };
@@ -395,6 +396,10 @@ export class ProcurementAdviceService {
 
   _revalidateCachedIntel(cached, cacheTtlSeconds) {
     if (!cached || typeof cached !== 'object') return null;
+    if (cached.intelStatus === 'unavailable' || cached.negative === true) {
+      if (cached.intelStatus !== 'unavailable') return null;
+      return { ...cached, cacheHit: true };
+    }
     if (!['ok', 'degraded'].includes(cached.intelStatus) || !Array.isArray(cached.items)) return null;
     const allowedUrls = Array.isArray(cached.sourceUrls) ? cached.sourceUrls : [];
     const recheck = validateIntelProvenance(cached.items, allowedUrls, {
@@ -431,7 +436,7 @@ export class ProcurementAdviceService {
   // 海外跨语种情报编排（全静默降级）
   // ───────────────────────────────────────────────────────────────────────
 
-  async _computeIntel({ target, env, refresh }) {
+  async _computeIntel({ target, env, refresh, signal: optionsSignal = null }) {
     const effectiveEnv = env || {};
     const timestamp = this.now();
     const cacheTtlSeconds = clampInt(
@@ -461,9 +466,15 @@ export class ProcurementAdviceService {
         { productId: target.productId, brand: target.brand },
         { limit: 10 }
       );
-      whitelistSources = (rows || []).slice(0, MAX_WHITELIST_SOURCES);
+      whitelistSources = [...(rows || [])]
+        .sort(
+          (a, b) =>
+            Number(a.sort_order || 0) - Number(b.sort_order || 0) ||
+            Number(b.created_at || 0) - Number(a.created_at || 0)
+        )
+        .slice(0, MAX_WHITELIST_SOURCES);
     } catch (error) {
-      if (!isMissingSchemaError(error)) throw error;
+      if (!isMissingTableError(error)) throw error;
       whitelistSources = [];
     }
 
@@ -482,10 +493,26 @@ export class ProcurementAdviceService {
     }
     const modelTag = String(resolvedAiEnv.AI_MODELS || resolvedAiEnv.AI_MODEL || 'default-model');
 
-    // 3. 计算候选源哈希与 KV 缓存键（缓存命中时零外网抓取、零 LLM 费用）
+    // 3. 仅基于静态白名单候选源（规范化 URL 排序后）+ 语言 + 搜索 Provider + 模型版本计算缓存键，
+    //    避免动态外部搜索结果 URL 抖动打穿缓存
+    const searchProviderName =
+      typeof searchProvider.getProviderName === 'function'
+        ? searchProvider.getProviderName()
+        : 'none';
+    const whitelistNormUrls = [
+      ...new Set(
+        whitelistSources.map((s) => normalizeProvenanceUrl(s.url)).filter(Boolean)
+      ),
+    ].sort();
+    const whitelistLanguages = [
+      ...new Set(
+        whitelistSources.map((s) => (['en', 'ja', 'fr'].includes(s.language) ? s.language : 'en'))
+      ),
+    ].sort();
     const keyMaterial = JSON.stringify({
-      whitelist: whitelistSources.map((s) => ({ url: s.url, language: s.language })),
-      searchProvider: typeof searchProvider.getProviderName === 'function' ? searchProvider.getProviderName() : 'none',
+      urls: whitelistNormUrls.join('|'),
+      languages: whitelistLanguages.join(','),
+      searchProvider: searchProviderName,
       modelTag,
     });
     const sourceHash = await sha256Hex(keyMaterial);
@@ -494,14 +521,75 @@ export class ProcurementAdviceService {
       variantId: target.variantId || 'all',
       sourceHash,
     });
+    const cooldownKey = `${cacheKey}:cooldown`;
 
-    if (!refresh && kv && typeof kv.get === 'function') {
+    // refresh 30 秒冷却：冷却期内降级走正常缓存读取，避免连点强制刷新击穿外部源站
+    let refreshThrottled = false;
+    let effectiveRefresh = Boolean(refresh);
+    if (effectiveRefresh && kv && typeof kv.get === 'function') {
+      try {
+        const rawCooldown = await kv.get(cooldownKey);
+        const cooldownAtMs = Number(rawCooldown);
+        if (
+          rawCooldown !== null &&
+          rawCooldown !== undefined &&
+          rawCooldown !== '' &&
+          Number.isFinite(cooldownAtMs) &&
+          timestamp >= cooldownAtMs &&
+          timestamp - cooldownAtMs < REFRESH_COOLDOWN_MS
+        ) {
+          refreshThrottled = true;
+          effectiveRefresh = false;
+        }
+      } catch {
+        // KV 不可用时不阻断刷新
+      }
+    }
+
+    const shouldWriteCooldown = Boolean(refresh) && !refreshThrottled;
+    let cooldownRecorded = false;
+    const persistResult = async (result, extraMeta = {}) => {
+      const finalResult = refreshThrottled ? { ...result, refreshThrottled: true } : result;
+      if (kv && typeof kv.put === 'function') {
+        const isNegative = result.intelStatus === 'unavailable';
+        const record = {
+          ...result,
+          ...extraMeta,
+          ...(isNegative
+            ? { negative: true, cacheTtlSeconds: NEGATIVE_INTEL_CACHE_TTL_SECONDS }
+            : {}),
+          cachedAt: timestamp,
+        };
+        try {
+          await kv.put(cacheKey, JSON.stringify(record), {
+            expirationTtl: isNegative
+              ? NEGATIVE_INTEL_CACHE_TTL_SECONDS
+              : cacheTtlSeconds,
+          });
+        } catch {
+          // KV 写失败不影响返回结果
+        }
+        if (shouldWriteCooldown && !cooldownRecorded) {
+          cooldownRecorded = true;
+          try {
+            await kv.put(cooldownKey, String(timestamp), { expirationTtl: 60 });
+          } catch {
+            // 冷却标记写失败静默降级
+          }
+        }
+      }
+      return finalResult;
+    };
+
+    if (!effectiveRefresh && kv && typeof kv.get === 'function') {
       try {
         const rawCached = await kv.get(cacheKey);
         if (rawCached) {
           const parsedCached = JSON.parse(rawCached);
           const revalidated = this._revalidateCachedIntel(parsedCached, cacheTtlSeconds);
-          if (revalidated) return revalidated;
+          if (revalidated) {
+            return refreshThrottled ? { ...revalidated, refreshThrottled: true } : revalidated;
+          }
         }
       } catch {
         // KV 读取失败或内容损坏静默回退实时计算
@@ -561,11 +649,13 @@ export class ProcurementAdviceService {
     }
 
     if (candidates.length === 0) {
-      return buildUnavailableIntel({
-        reasonCode: 'NO_ENABLED_SOURCES',
-        cacheTtlSeconds,
-        timestamp,
-      });
+      return persistResult(
+        buildUnavailableIntel({
+          reasonCode: 'NO_ENABLED_SOURCES',
+          cacheTtlSeconds,
+          timestamp,
+        })
+      );
     }
 
     // 5. 并发安全抓取（单源失败互不影响，全部失败才降级）
@@ -600,14 +690,16 @@ export class ProcurementAdviceService {
     const sourcesFailed = failedPages.length;
 
     if (fetchedPages.length === 0) {
-      return buildUnavailableIntel({
-        reasonCode: 'ALL_SOURCES_UNREACHABLE',
-        cacheTtlSeconds,
-        timestamp,
-        sourcesChecked,
-        sourcesSucceeded,
-        sourcesFailed,
-      });
+      return persistResult(
+        buildUnavailableIntel({
+          reasonCode: 'ALL_SOURCES_UNREACHABLE',
+          cacheTtlSeconds,
+          timestamp,
+          sourcesChecked,
+          sourcesSucceeded,
+          sourcesFailed,
+        })
+      );
     }
 
     const fetchedUrlStrings = fetchedPages.map((p) => p.url);
@@ -619,15 +711,17 @@ export class ProcurementAdviceService {
         (resolvedAiEnv.AI_MODELS || resolvedAiEnv.AI_MODEL)
     );
     if (!hasAiConfig) {
-      return buildUnavailableIntel({
-        reasonCode: 'AI_NOT_CONFIGURED',
-        cacheTtlSeconds,
-        timestamp,
-        sourcesChecked,
-        sourcesSucceeded,
-        sourcesFailed,
-        sourceUrls: fetchedUrlStrings,
-      });
+      return persistResult(
+        buildUnavailableIntel({
+          reasonCode: 'AI_NOT_CONFIGURED',
+          cacheTtlSeconds,
+          timestamp,
+          sourcesChecked,
+          sourcesSucceeded,
+          sourcesFailed,
+          sourceUrls: fetchedUrlStrings,
+        })
+      );
     }
 
     // 7. LLM 跨语种提炼（自建 AbortController 硬超时，超时立即中止网关退避与在途请求）
@@ -637,6 +731,18 @@ export class ProcurementAdviceService {
       AI_RETRY_MAX_RETRIES: '0',
     };
     const controller = new AbortController();
+    const externalSignal = optionsSignal;
+    const onExternalAbort = () => {
+      try {
+        controller.abort('client-disconnected');
+      } catch {
+        controller.abort();
+      }
+    };
+    if (externalSignal) {
+      if (externalSignal.aborted) onExternalAbort();
+      else externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     const timer = setTimeout(() => {
       try {
         controller.abort('procurement-intel-timeout');
@@ -650,29 +756,36 @@ export class ProcurementAdviceService {
       const messages = buildIntelExtractionMessages({ target, pages: fetchedPages });
       aiResponse = await this.aiCaller(messages, llmEnv, controller.signal);
     } catch (err) {
+      const externallyAborted = Boolean(externalSignal?.aborted);
       const isTimeout =
-        controller.signal.aborted ||
-        err?.name === 'AbortError' ||
-        err?.name === 'TimeoutError' ||
-        err?.code === 'AI_REQUEST_ABORTED' ||
-        /aborted|timeout/i.test(String(err?.message || ''));
-      const reasonCode = isTimeout
-        ? 'LLM_TIMEOUT'
-        : err?.code === 'AI_CONFIG_MISSING'
-          ? 'AI_NOT_CONFIGURED'
-          : 'LLM_REQUEST_FAILED';
+        !externallyAborted &&
+        (controller.signal.aborted ||
+          err?.name === 'AbortError' ||
+          err?.name === 'TimeoutError' ||
+          err?.code === 'AI_REQUEST_ABORTED' ||
+          /aborted|timeout/i.test(String(err?.message || '')));
+      const reasonCode = externallyAborted
+        ? 'LLM_REQUEST_FAILED'
+        : isTimeout
+          ? 'LLM_TIMEOUT'
+          : err?.code === 'AI_CONFIG_MISSING'
+            ? 'AI_NOT_CONFIGURED'
+            : 'LLM_REQUEST_FAILED';
       console.warn('[ProcurementAdvice] LLM 情报提炼降级:', reasonCode);
-      return buildUnavailableIntel({
-        reasonCode,
-        cacheTtlSeconds,
-        timestamp,
-        sourcesChecked,
-        sourcesSucceeded,
-        sourcesFailed,
-        sourceUrls: fetchedUrlStrings,
-      });
+      return persistResult(
+        buildUnavailableIntel({
+          reasonCode,
+          cacheTtlSeconds,
+          timestamp,
+          sourcesChecked,
+          sourcesSucceeded,
+          sourcesFailed,
+          sourceUrls: fetchedUrlStrings,
+        })
+      );
     } finally {
       clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
     }
 
     const content =
@@ -681,15 +794,17 @@ export class ProcurementAdviceService {
       '';
     const extracted = extractJsonItemsFromText(content);
     if (!extracted.ok) {
-      return buildUnavailableIntel({
-        reasonCode: 'LLM_PARSE_FAILED',
-        cacheTtlSeconds,
-        timestamp,
-        sourcesChecked,
-        sourcesSucceeded,
-        sourcesFailed,
-        sourceUrls: fetchedUrlStrings,
-      });
+      return persistResult(
+        buildUnavailableIntel({
+          reasonCode: 'LLM_PARSE_FAILED',
+          cacheTtlSeconds,
+          timestamp,
+          sourcesChecked,
+          sourcesSucceeded,
+          sourcesFailed,
+          sourceUrls: fetchedUrlStrings,
+        })
+      );
     }
 
     // 8. 代码级原文溯源硬校验（sourceUrl 必须属于本次真实抓取成功 URL 集合）
@@ -704,21 +819,26 @@ export class ProcurementAdviceService {
       sourceNameByUrl,
       sourceLanguageByUrl,
       fallbackLanguage: fetchedPages[0].language || 'en',
+      pageTextByUrl: new Map(
+        fetchedPages.map((p) => [normalizeProvenanceUrl(p.url), p.text])
+      ),
     });
 
     if (validated.items.length === 0) {
       const reasonCode =
         validated.droppedCount > 0 ? 'NO_VERIFIED_SOURCES' : 'NO_SIGNAL_EXTRACTED';
-      return buildUnavailableIntel({
-        reasonCode,
-        cacheTtlSeconds,
-        timestamp,
-        sourcesChecked,
-        sourcesSucceeded,
-        sourcesFailed,
-        sourceUrls: fetchedUrlStrings,
-        provenanceDroppedCount: validated.droppedCount,
-      });
+      return persistResult(
+        buildUnavailableIntel({
+          reasonCode,
+          cacheTtlSeconds,
+          timestamp,
+          sourcesChecked,
+          sourcesSucceeded,
+          sourcesFailed,
+          sourceUrls: fetchedUrlStrings,
+          provenanceDroppedCount: validated.droppedCount,
+        })
+      );
     }
 
     const isDegraded =
@@ -746,31 +866,22 @@ export class ProcurementAdviceService {
       fetchedAt: timestamp,
     };
 
-    // 9. 仅缓存经过溯源硬校验的有效结果（绝不缓存失败/降级不可用结果）
-    if (kv && typeof kv.put === 'function') {
-      try {
-        const cacheRecord = {
-          ...result,
-          sourceNameByUrl,
-          sourceLanguageByUrl,
-          cachedAt: timestamp,
-        };
-        await kv.put(cacheKey, JSON.stringify(cacheRecord), {
-          expirationTtl: cacheTtlSeconds,
-        });
-      } catch {
-        // KV 写失败不影响返回结果
-      }
-    }
-
-    return result;
+    // 9. 有效结果正常缓存并做二次溯源复核；unavailable 短 TTL 负缓存由 persistResult 统一处理
+    return persistResult(result, { sourceNameByUrl, sourceLanguageByUrl });
   }
 
   /**
    * 获取动态采购意见卡完整数据（基线 + 情报）。
    * 海外情报任何未预期异常均在情报层最外层捕获降级，绝不抛 5xx 阻塞采购审批。
    */
-  async getAdvice({ productId = null, variantId = null, storeId = null, refresh = false, env = null } = {}) {
+  async getAdvice({
+    productId = null,
+    variantId = null,
+    storeId = null,
+    refresh = false,
+    env = null,
+    signal = null,
+  } = {}) {
     if (!variantId && !productId) {
       throw new BadRequestError('productId 或 variantId 至少提供一个');
     }
@@ -784,6 +895,7 @@ export class ProcurementAdviceService {
         target,
         env: env || this.deps.env || {},
         refresh: Boolean(refresh),
+        signal,
       });
     } catch (error) {
       const rawTag = String(error?.code || error?.name || '');

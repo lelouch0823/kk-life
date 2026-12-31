@@ -4,10 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { StateStore, hashObjectSha256 } from '../../tools/defect-triage/state-store.mjs';
-import {
-  parseCliArgs,
-  main,
-} from '../../tools/defect-triage/cli.mjs';
+import { parseCliArgs, main } from '../../tools/defect-triage/cli.mjs';
 import {
   encodeCardComment,
   decodeCardFromCommentBody,
@@ -67,7 +64,13 @@ function captureIo() {
 
 describe('CLI argument parser and commands against temporary stateDir', () => {
   it('parses kebab-case options and = assignments correctly', () => {
-    const r = parseCliArgs(['fix', '--ticket-id', 't-1', '--label-actor=alice', '--allow-remote-pr']);
+    const r = parseCliArgs([
+      'fix',
+      '--ticket-id',
+      't-1',
+      '--label-actor=alice',
+      '--allow-remote-pr',
+    ]);
     expect(r.command).toBe('fix');
     expect(r.options.ticketId).toBe('t-1');
     expect(r.options.labelActor).toBe('alice');
@@ -113,7 +116,15 @@ describe('CLI argument parser and commands against temporary stateDir', () => {
     // bot 审批被拒绝（exit 1）
     const ioBot = captureIo();
     const botCode = await main(
-      ['approve', '--ticket-id', 'cli-bug-1', '--by', 'github-actions[bot]', '--state-dir', stateDir],
+      [
+        'approve',
+        '--ticket-id',
+        'cli-bug-1',
+        '--by',
+        'github-actions[bot]',
+        '--state-dir',
+        stateDir,
+      ],
       { stdout: ioBot.stdout, stderr: ioBot.stderr }
     );
     expect(botCode).toBe(1);
@@ -137,16 +148,13 @@ describe('CLI argument parser and commands against temporary stateDir', () => {
     const store = new StateStore({ stateDir });
     fs.rmSync(path.join(stateDir, 'approvals', 'cli-bug-1.json'), { force: true });
     const ioFix = captureIo();
-    const fixCode = await main(
-      ['fix', '--ticket-id', 'cli-bug-1', '--state-dir', stateDir],
-      {
-        env: {},
-        stdout: ioFix.stdout,
-        stderr: ioFix.stderr,
-        generateReproductionTests: () => [],
-        generateFixPatch: () => [],
-      }
-    );
+    const fixCode = await main(['fix', '--ticket-id', 'cli-bug-1', '--state-dir', stateDir], {
+      env: {},
+      stdout: ioFix.stdout,
+      stderr: ioFix.stderr,
+      generateReproductionTests: () => [],
+      generateFixPatch: () => [],
+    });
     expect(fixCode).toBe(2); // blocked_gate1 -> exit 2（Gate 1 拦截优先于生成器执行）
     expect(ioFix.lastJson().outcome).toBe('blocked_gate1');
     void store;
@@ -178,7 +186,9 @@ describe('CLI argument parser and commands against temporary stateDir', () => {
     // 发一条带合法签名的请求验证 CLI serve 装配完整链路
     const crypto = await import('node:crypto');
     const body = JSON.stringify({ ticketId: 'srv-t-1', title: '测试', text: '咨询如何操作' });
-    const sig = 'sha256=' + crypto.createHmac('sha256', 'test-serve-secret-123456').update(body).digest('hex');
+    const sig =
+      'sha256=' +
+      crypto.createHmac('sha256', 'test-serve-secret-123456').update(body).digest('hex');
     const res = await fetch(`http://127.0.0.1:${addr.port}/webhook/defect`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-hub-signature-256': sig },
@@ -203,8 +213,18 @@ describe('GitHub bridge API, provenance persistence and merge lockout', () => {
 
   it('extracts latest labeled event actor from timeline and invalidates when later unlabeled', () => {
     const events = [
-      { event: 'labeled', label: { name: 'hitl:approved-fix' }, actor: { login: 'alice' }, created_at: '2026-12-31T02:00:00Z' },
-      { event: 'labeled', label: { name: 'bug' }, actor: { login: 'bob' }, created_at: '2026-12-31T02:05:00Z' },
+      {
+        event: 'labeled',
+        label: { name: 'hitl:approved-fix' },
+        actor: { login: 'alice' },
+        created_at: '2026-12-31T02:00:00Z',
+      },
+      {
+        event: 'labeled',
+        label: { name: 'bug' },
+        actor: { login: 'bob' },
+        created_at: '2026-12-31T02:05:00Z',
+      },
     ];
     const audit = extractApprovalLabelAuditFromTimeline(events);
     expect(audit.labelActor).toBe('alice');
@@ -213,7 +233,12 @@ describe('GitHub bridge API, provenance persistence and merge lockout', () => {
     // 后续被移除标签 → 返回 null，不沿用旧标签
     const withUnlabel = [
       ...events,
-      { event: 'unlabeled', label: { name: 'hitl:approved-fix' }, actor: { login: 'alice' }, created_at: '2026-12-31T03:00:00Z' },
+      {
+        event: 'unlabeled',
+        label: { name: 'hitl:approved-fix' },
+        actor: { login: 'alice' },
+        created_at: '2026-12-31T03:00:00Z',
+      },
     ];
     expect(extractApprovalLabelAuditFromTimeline(withUnlabel)).toBeNull();
   });
@@ -246,10 +271,13 @@ describe('GitHub bridge API, provenance persistence and merge lockout', () => {
       expect(init.method).toBe('POST');
       expect(init.redirect).toBe('manual');
       expect(init.body).toContain('fix/ai-defect-abc');
-      return new Response(JSON.stringify({ number: 42, html_url: 'https://github.com/org/repo/pull/42' }), {
-        status: 201,
-        headers: { 'content-type': 'application/json' },
-      });
+      return new Response(
+        JSON.stringify({ number: 42, html_url: 'https://github.com/org/repo/pull/42' }),
+        {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        }
+      );
     });
     const pr = await createGithubPullRequestViaApi({
       repoFullName: 'org/repo',
@@ -267,17 +295,31 @@ describe('GitHub bridge API, provenance persistence and merge lockout', () => {
   });
 
   it('fetches latest root cause card from issue comments API and skips malformed or tampered cards', async () => {
-    const cardBase = { ticketId: 'gh-x-1', title: 'C1' };
+    const cardBase = {
+      ticketId: 'gh-org-repo-1',
+      title: 'C1',
+      createdAt: Date.parse('2026-12-31T01:00:00Z'),
+    };
     const card = { ...cardBase, rootCauseHash: hashObjectSha256(cardBase) };
-    const fetchImpl = vi.fn(async () =>
-      new Response(
-        JSON.stringify([
-          { id: 1, body: encodeCardComment(card) },
-          { id: 2, body: '普通人工评论' },
-          { id: 3, body: encodeCardComment({ ticketId: 'other', broken: true }) + 'x' },
-        ]),
-        { status: 200, headers: { 'content-type': 'application/json' } }
-      )
+    const botMeta = {
+      user: { login: 'github-actions[bot]', type: 'Bot' },
+      created_at: '2026-12-31T01:05:00Z',
+      updated_at: '2026-12-31T01:05:00Z',
+    };
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify([
+            { id: 1, ...botMeta, body: encodeCardComment(card) },
+            { id: 2, ...botMeta, body: '普通人工评论' },
+            {
+              id: 3,
+              ...botMeta,
+              body: encodeCardComment({ ticketId: 'other', broken: true }) + 'x',
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
     );
     const found = await fetchLatestRootCauseCardFromIssue({
       repoFullName: 'org/repo',
@@ -307,7 +349,12 @@ describe('GitHub bridge API, provenance persistence and merge lockout', () => {
     }
     for (const method of ['PUT', 'PATCH', 'DELETE']) {
       await expect(
-        githubApiRequest({ method, pathAndQuery: '/repos/org/repo/issues/1', token: 'tok', fetchImpl: fetchSpy })
+        githubApiRequest({
+          method,
+          pathAndQuery: '/repos/org/repo/issues/1',
+          token: 'tok',
+          fetchImpl: fetchSpy,
+        })
       ).rejects.toThrow(/Blocked GitHub API path/);
     }
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -397,9 +444,7 @@ describe('GitHub Actions workflow static contract (.github/workflows/defect-tria
     expect(doc.jobs.approved_fix.if).toContain("label.name == 'hitl:approved-fix'");
     expect(doc.jobs.approved_fix.concurrency['cancel-in-progress']).toBe(false);
 
-    const stepRuns = doc.jobs.approved_fix.steps
-      .map((s) => String(s.run || ''))
-      .join('\n---\n');
+    const stepRuns = doc.jobs.approved_fix.steps.map((s) => String(s.run || '')).join('\n---\n');
     expect(stepRuns).toContain('cli.mjs github-context');
     expect(stepRuns).toContain('cli.mjs fix');
     expect(stepRuns).toContain('--label-actor');

@@ -418,7 +418,7 @@ const props = defineProps({
   quantityStockContext: { type: Object, default: null },
 });
 
-const emit = defineEmits(['submit', 'cancel', 'quantity-change']);
+const emit = defineEmits(['submit', 'cancel', 'quantity-change', 'field-change']);
 
 const formRootRef = ref(null);
 const submitErrorEl = ref(null);
@@ -566,6 +566,20 @@ const handleQuantityUpdate = (val) => {
       emit('quantity-change', Math.trunc(parsed));
     }
   }
+};
+
+watch(
+  () => form.deadline,
+  (val) => {
+    emit('field-change', { field: 'deadline', value: val || '' });
+  }
+);
+
+const setQuantity = (qty) => {
+  const parsed = Number(qty);
+  if (!Number.isFinite(parsed) || parsed < 1) return;
+  const normalized = Math.trunc(parsed);
+  handleQuantityUpdate(normalized);
 };
 
 const handleQuantityBlur = () => {
@@ -773,6 +787,7 @@ defineExpose({
     const parsed = Number(form.quantity);
     return Number.isFinite(parsed) && parsed >= 1 ? Math.trunc(parsed) : 1;
   },
+  setQuantity,
 });
 
 // 滚动到表单顶部：优先滚动所在弹窗的 body 容器（data-modal-body），

@@ -10,14 +10,14 @@ import path from 'node:path';
 
 export const PROTECTED_PATH_PATTERNS = Object.freeze([
   'policy/**（OPA 鉴权策略真源与测试）',
-  'migrations/** 与 scripts/migrations/**（数据库迁移唯一真源）',
+  'migrations/** 与 scripts/**（数据库迁移及全部运维/QA/检查脚本）',
   '.github/**（GitHub Actions 工作流与自动化配置，防 AI 自改门禁）',
   'wrangler.toml / wrangler.*.toml（运行时与绑定配置）',
   'package.json / pnpm-lock.yaml / package-lock.json / pnpm-workspace.yaml（依赖与脚本入口）',
   '.env / .env.*（环境密钥配置）',
   'functions/lib/authz/generated/**（OPA 编译产物）',
-  'scripts/qa/**（QA 静态门禁脚本）',
-  'vitest.config.* / eslint.config.* / tsconfig*.json（测试与检查门禁配置）',
+  'test/setup/** 与 test/helpers/**（共享测试基础设施）',
+  'vitest.config.* / eslint.config.* / vite.config.* / playwright.config.* / tsconfig*.json（测试、构建与检查门禁配置）',
 ]);
 
 export const PROTECTED_BASENAMES = new Set([
@@ -40,17 +40,20 @@ export const PROTECTED_BASENAMES = new Set([
 export const PROTECTED_DIR_PREFIXES = Object.freeze([
   'policy/',
   'migrations/',
-  'scripts/migrations/',
+  'scripts/',
   '.github/',
   'functions/lib/authz/generated/',
-  'scripts/qa/',
+  'test/setup/',
+  'test/helpers/',
 ]);
 
 export const DEFAULT_MAX_CHANGED_FILES = 12;
 export const DEFAULT_MAX_PATCH_BYTES = 200 * 1024;
 
 export function normalizeRelPath(input) {
-  const raw = String(input ?? '').replace(/\\/g, '/').trim();
+  const raw = String(input ?? '')
+    .replace(/\\/g, '/')
+    .trim();
   if (!raw) return '';
   let p = raw.replace(/^\.\//, '');
   while (p.startsWith('./')) p = p.slice(2);
@@ -66,11 +69,7 @@ export function isProtectedPath(input) {
   const normalized = normalizeRelPath(raw);
   if (!normalized) return true;
 
-  if (
-    normalized.startsWith('/') ||
-    /^[A-Za-z]:\//.test(normalized) ||
-    normalized.startsWith('~')
-  ) {
+  if (normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized) || normalized.startsWith('~')) {
     return true;
   }
 
@@ -86,22 +85,19 @@ export function isProtectedPath(input) {
   if (/^wrangler\..+\.toml$/i.test(base)) return true;
   if (base === '.env' || base.startsWith('.env.')) return true;
   if (/^tsconfig(\..+)?\.json$/i.test(base)) return true;
+  if (/^(?:vitest|eslint|vite)\.config\.[cm]?[jt]s$/i.test(base)) return true;
+  if (/^playwright\.config\.[cm]?[jt]s$/i.test(base)) return true;
 
   return false;
 }
 
 /**
- * 判断是否为测试文件路径。
+ * 判断是否为可独立编写的测试文件路径（仅限 *.test.* / *.spec.*，不含共享 helpers/setup）。
  */
 export function isTestFilePath(input) {
   const p = normalizeRelPath(input);
   if (!p || isProtectedPath(p)) return false;
-  return (
-    /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p) ||
-    p.split('/').includes('__tests__') ||
-    p.startsWith('test/') ||
-    p.startsWith('tests/')
-  );
+  return /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(p);
 }
 
 /**
@@ -112,7 +108,11 @@ export function isTestFilePath(input) {
  */
 export function validateSandboxFileWrites(
   files,
-  { phase = 'fix', maxFiles = DEFAULT_MAX_CHANGED_FILES, maxTotalBytes = DEFAULT_MAX_PATCH_BYTES } = {}
+  {
+    phase = 'fix',
+    maxFiles = DEFAULT_MAX_CHANGED_FILES,
+    maxTotalBytes = DEFAULT_MAX_PATCH_BYTES,
+  } = {}
 ) {
   const violations = [];
   if (!Array.isArray(files)) {

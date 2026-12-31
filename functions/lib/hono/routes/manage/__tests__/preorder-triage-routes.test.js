@@ -1,9 +1,11 @@
 // @vitest-environment node
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { createRealSqliteD1 } from '../../../../../../test/helpers/real-sqlite-d1.js';
 import manageOrdersRoutes from '../orders/index.js';
 import managePreorderTriageRoutes from '../preorder-triage.js';
+import { PreorderVisualTriageService } from '../../../../../services/PreorderVisualTriageService.js';
+import { buildPreviousWriteAssertionStatement } from '../../../../../lib/db/assertions.js';
 import { AppError } from '../../../errors.js';
 import { resolveDataScope } from '../../../_shared/data-scope.js';
 
@@ -77,7 +79,10 @@ function createTestApp() {
   app.route('/api/manage/preorder-triage', managePreorderTriageRoutes);
   app.onError((err, c) => {
     const status = err instanceof AppError ? err.statusCode : 500;
-    return c.json({ success: false, error: err.message, code: err.code || 'INTERNAL_ERROR' }, status);
+    return c.json(
+      { success: false, error: err.message, code: err.code || 'INTERNAL_ERROR' },
+      status
+    );
   });
   return app;
 }
@@ -115,7 +120,12 @@ async function requestAs(user, method, path, body = undefined, extraHeaders = {}
   return { res, tasks, flush: () => Promise.allSettled(tasks) };
 }
 
-async function seedOrderWithUnboundLine({ tag, storeId = ST_A, orderStatus = 'pending', lineStatus = null }) {
+async function seedOrderWithUnboundLine({
+  tag,
+  storeId = ST_A,
+  orderStatus = 'pending',
+  lineStatus = null,
+}) {
   const orderId = `order-${tag}`;
   const lineId = `line-${tag}`;
   await db
@@ -160,16 +170,7 @@ async function insertReadyTriageRow({ resultId, orderId, lineId, similarity = 0.
          top_score, candidates_json, clues_json, status, run_seq, created_at, updated_at
        ) VALUES (?, ?, ?, ?, 'hash-x', 'high', 'link_history', ?, ?, '{}', 'ready', 1, ?, ?)`
     )
-    .bind(
-      resultId,
-      orderId,
-      lineId,
-      FILE_ID,
-      similarity,
-      JSON.stringify([candidate]),
-      NOW,
-      NOW
-    )
+    .bind(resultId, orderId, lineId, FILE_ID, similarity, JSON.stringify([candidate]), NOW, NOW)
     .run();
 }
 
@@ -196,11 +197,15 @@ beforeAll(async () => {
     .bind(SP_ID, ST_A, NOW, NOW)
     .run();
   await db
-    .prepare('INSERT INTO files (id, name, storage_key, mime_type, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, 0)')
+    .prepare(
+      'INSERT INTO files (id, name, storage_key, mime_type, created_at, is_deleted) VALUES (?, ?, ?, ?, ?, 0)'
+    )
     .bind(FILE_ID, 'photo.jpg', 'tri/photo.jpg', 'image/jpeg', NOW)
     .run();
   await db
-    .prepare('INSERT INTO products (id, name, brand, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .prepare(
+      'INSERT INTO products (id, name, brand, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
     .bind(P_ID, '历史款外套', 'BrandY', '[]', NOW, NOW)
     .run();
   await db
@@ -210,6 +215,10 @@ beforeAll(async () => {
     )
     .bind(V_ID, P_ID, SKU, NOW, NOW)
     .run();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 afterAll(() => {
@@ -230,15 +239,25 @@ describe('GET /api/manage/orders/:id/precheck RBAC & field isolation', () => {
     expect(rBuyer.res.status).toBe(403);
 
     // 2. buyer 直授 orders:read -> 200 且可查看视觉预审（buyer canViewCost=true）
-    const rBuyerR = await requestAs(USERS.buyerWithOrderRead, 'GET', `/api/manage/orders/${orderId}/precheck`);
+    const rBuyerR = await requestAs(
+      USERS.buyerWithOrderRead,
+      'GET',
+      `/api/manage/orders/${orderId}/precheck`
+    );
     expect(rBuyerR.res.status).toBe(200);
     const jBuyerR = await rBuyerR.res.json();
     expect(jBuyerR.data.visualTriageVisible).toBe(true);
     expect(jBuyerR.data.visualTriage).toHaveLength(1);
-    expect(jBuyerR.data.visualTriage[0].candidates[0].clues.purchase.supplierName).toBe('保密供应商甲');
+    expect(jBuyerR.data.visualTriage[0].candidates[0].clues.purchase.supplierName).toBe(
+      '保密供应商甲'
+    );
 
     // 3. store_manager 在管辖门店 -> 200，仅返回阶段一规则，绝不下发阶段二底价/供应商
-    const rSmA = await requestAs(USERS.storeManagerA, 'GET', `/api/manage/orders/${orderId}/precheck`);
+    const rSmA = await requestAs(
+      USERS.storeManagerA,
+      'GET',
+      `/api/manage/orders/${orderId}/precheck`
+    );
     expect(rSmA.res.status).toBe(200);
     const jSmA = await rSmA.res.json();
     expect(jSmA.data.visualTriage).toBeNull();
@@ -248,7 +267,11 @@ describe('GET /api/manage/orders/:id/precheck RBAC & field isolation', () => {
     expect(JSON.stringify(jSmA.data)).not.toContain('lastPurchasePrice');
 
     // 4. store_manager B 访问 A 店订单 -> 403 越权拦截
-    const rSmB = await requestAs(USERS.storeManagerB, 'GET', `/api/manage/orders/${orderId}/precheck`);
+    const rSmB = await requestAs(
+      USERS.storeManagerB,
+      'GET',
+      `/api/manage/orders/${orderId}/precheck`
+    );
     expect(rSmB.res.status).toBe(403);
   });
 });
@@ -267,18 +290,31 @@ describe('/api/manage/preorder-triage endpoints with real OPA & idempotent atomi
     const jBuyer = await rBuyer.res.json();
     expect(jBuyer.data.items.some((i) => i.id === 'res-list1')).toBe(true);
 
-    const rSm = await requestAs(USERS.storeManagerA, 'GET', `/api/manage/preorder-triage?orderId=${orderId}`);
+    const rSm = await requestAs(
+      USERS.storeManagerA,
+      'GET',
+      `/api/manage/preorder-triage?orderId=${orderId}`
+    );
     expect(rSm.res.status).toBe(403);
   });
 
   it('blocks store_manager from confirm (403) and allows buyer to atomically link SKU, record audit and idempotently replay', async () => {
-    const { orderId, lineId } = await seedOrderWithUnboundLine({ tag: 'confirm1', storeId: ST_A, orderStatus: 'confirmed' });
+    const { orderId, lineId } = await seedOrderWithUnboundLine({
+      tag: 'confirm1',
+      storeId: ST_A,
+      orderStatus: 'confirmed',
+    });
     await insertReadyTriageRow({ resultId: 'res-confirm1', orderId, lineId });
 
-    const rSm = await requestAs(USERS.storeManagerA, 'POST', '/api/manage/preorder-triage/res-confirm1/confirm', {
-      productId: P_ID,
-      variantId: V_ID,
-    });
+    const rSm = await requestAs(
+      USERS.storeManagerA,
+      'POST',
+      '/api/manage/preorder-triage/res-confirm1/confirm',
+      {
+        productId: P_ID,
+        variantId: V_ID,
+      }
+    );
     expect(rSm.res.status).toBe(403);
     await rSm.flush();
 
@@ -296,12 +332,17 @@ describe('/api/manage/preorder-triage endpoints with real OPA & idempotent atomi
     expect(jConfirm.data.status).toBe('linked');
     await rConfirm.flush();
 
-    const lineAfter = await db.prepare('SELECT variant_id, product_id FROM order_lines WHERE id = ?').bind(lineId).first();
+    const lineAfter = await db
+      .prepare('SELECT variant_id, product_id FROM order_lines WHERE id = ?')
+      .bind(lineId)
+      .first();
     expect(lineAfter.variant_id).toBe(V_ID);
     expect(lineAfter.product_id).toBe(P_ID);
 
     const auditRow = await db
-      .prepare("SELECT action, result, domain FROM audit_logs WHERE action = 'order.preorder_triage.link' ORDER BY created_at DESC LIMIT 1")
+      .prepare(
+        "SELECT action, result, domain FROM audit_logs WHERE action = 'order.preorder_triage.link' ORDER BY created_at DESC LIMIT 1"
+      )
       .first();
     expect(auditRow).toBeTruthy();
     expect(auditRow.result).toBe('success');
@@ -338,10 +379,18 @@ describe('/api/manage/preorder-triage endpoints with real OPA & idempotent atomi
   });
 
   it('supports rerun (enqueues new outbox job + audit) and confirm-sourcing (status sourcing_confirmed + audit)', async () => {
-    const { orderId: orderR, lineId: lineR } = await seedOrderWithUnboundLine({ tag: 'rerun1', storeId: ST_A });
+    const { orderId: orderR, lineId: lineR } = await seedOrderWithUnboundLine({
+      tag: 'rerun1',
+      storeId: ST_A,
+    });
     await insertReadyTriageRow({ resultId: 'res-rerun1', orderId: orderR, lineId: lineR });
 
-    const rRerun = await requestAs(USERS.admin, 'POST', '/api/manage/preorder-triage/res-rerun1/rerun', {});
+    const rRerun = await requestAs(
+      USERS.admin,
+      'POST',
+      '/api/manage/preorder-triage/res-rerun1/rerun',
+      {}
+    );
     expect(rRerun.res.status).toBe(200);
     const jRerun = await rRerun.res.json();
     expect(jRerun.data.status).toBe('pending');
@@ -363,24 +412,114 @@ describe('/api/manage/preorder-triage endpoints with real OPA & idempotent atomi
     expect(auditRerun).toBeTruthy();
 
     // 确认寻源
-    const { orderId: orderS, lineId: lineS } = await seedOrderWithUnboundLine({ tag: 'src1', storeId: ST_A });
-    await insertReadyTriageRow({ resultId: 'res-src1', orderId: orderS, lineId: lineS });
-    const rSrc = await requestAs(USERS.buyer, 'POST', '/api/manage/preorder-triage/res-src1/confirm-sourcing', {
-      note: '已联系新供应商',
+    const { orderId: orderS, lineId: lineS } = await seedOrderWithUnboundLine({
+      tag: 'src1',
+      storeId: ST_A,
     });
+    await insertReadyTriageRow({ resultId: 'res-src1', orderId: orderS, lineId: lineS });
+    const rSrc = await requestAs(
+      USERS.buyer,
+      'POST',
+      '/api/manage/preorder-triage/res-src1/confirm-sourcing',
+      {
+        note: '已联系新供应商',
+      }
+    );
     expect(rSrc.res.status).toBe(200);
     await rSrc.flush();
 
-    const rowS = await db.prepare('SELECT status, review_note FROM preorder_visual_triage_results WHERE id = ?').bind('res-src1').first();
+    const rowS = await db
+      .prepare('SELECT status, review_note FROM preorder_visual_triage_results WHERE id = ?')
+      .bind('res-src1')
+      .first();
     expect(rowS.status).toBe('sourcing_confirmed');
     expect(rowS.review_note).toBe('已联系新供应商');
 
-    const lineSAfter = await db.prepare('SELECT variant_id FROM order_lines WHERE id = ?').bind(lineS).first();
+    const lineSAfter = await db
+      .prepare('SELECT variant_id FROM order_lines WHERE id = ?')
+      .bind(lineS)
+      .first();
     expect(lineSAfter.variant_id).toBeNull();
 
     const auditSrc = await db
-      .prepare("SELECT action FROM audit_logs WHERE action = 'order.preorder_triage.sourcing' LIMIT 1")
+      .prepare(
+        "SELECT action FROM audit_logs WHERE action = 'order.preorder_triage.sourcing' LIMIT 1"
+      )
       .first();
     expect(auditSrc).toBeTruthy();
+  });
+
+  it('maps CAS previous-write assertion failure to HTTP 409 via route mapBatchError', async () => {
+    const { orderId, lineId } = await seedOrderWithUnboundLine({
+      tag: 'cas409',
+      storeId: ST_A,
+      orderStatus: 'confirmed',
+    });
+    const resultId = 'res-cas409';
+    await insertReadyTriageRow({ resultId, orderId, lineId });
+
+    vi.spyOn(PreorderVisualTriageService.prototype, 'prepareConfirmLink').mockResolvedValueOnce({
+      statements: [
+        db
+          .prepare(
+            "UPDATE preorder_visual_triage_results SET status = 'linked' WHERE id = ? AND status = 'non_existent'"
+          )
+          .bind(resultId),
+        buildPreviousWriteAssertionStatement(db),
+      ],
+      responseBody: {
+        success: true,
+        data: { resultId, orderId, status: 'linked', resolvedVariantId: V_ID },
+      },
+      conflictMessage: '并发冲突测试',
+    });
+
+    const r = await requestAs(
+      USERS.buyer,
+      'POST',
+      `/api/manage/preorder-triage/${resultId}/confirm`,
+      { productId: P_ID, variantId: V_ID },
+      { 'Idempotency-Key': 'idem-cas-409' }
+    );
+    expect(r.res.status).toBe(409);
+    const body = await r.res.json();
+    expect(body.success).not.toBe(true);
+    await r.flush();
+    // 断言回滚保证整条 batch 未写入 linked
+    const row = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(resultId)
+      .first();
+    expect(row.status).toBe('ready');
+  });
+
+  it('returns queue contract fields orderNo/storeName and empty result for unknown orderId', async () => {
+    const { orderId, lineId } = await seedOrderWithUnboundLine({ tag: 'queueDto', storeId: ST_A });
+    await db
+      .prepare('UPDATE orders SET store_name_snapshot = ? WHERE id = ?')
+      .bind('A店展示名', orderId)
+      .run();
+    await insertReadyTriageRow({ resultId: 'res-queue-dto', orderId, lineId });
+
+    const r = await requestAs(USERS.buyer, 'GET', `/api/manage/preorder-triage?orderId=${orderId}`);
+    expect(r.res.status).toBe(200);
+    const j = await r.res.json();
+    expect(j.success).toBe(true);
+    expect(j.data.page).toBe(1);
+    expect(j.data.limit).toBe(20);
+    expect(j.data.total).toBe(1);
+    const item = j.data.items.find((i) => i.id === 'res-queue-dto');
+    expect(item.orderNo).toBe('NO-queueDto');
+    expect(item.storeName).toBe('A店展示名');
+    expect(item.line).toMatchObject({ snapshotName: '无标手工行', orderedQty: 2 });
+
+    const missing = await requestAs(
+      USERS.buyer,
+      'GET',
+      '/api/manage/preorder-triage?orderId=ord-not-exist'
+    );
+    expect(missing.res.status).toBe(200);
+    const mj = await missing.res.json();
+    expect(mj.data).toEqual({ items: [], total: 0, page: 1, limit: 20 });
   });
 });

@@ -20,7 +20,10 @@ function createApp(salesperson) {
   app.route('/api/sales/orders', salesOrdersRoutes);
   app.onError((err, c) => {
     const status = err instanceof AppError ? err.statusCode : 500;
-    return c.json({ success: false, error: err.message, code: err.code || 'INTERNAL_ERROR' }, status);
+    return c.json(
+      { success: false, error: err.message, code: err.code || 'INTERNAL_ERROR' },
+      status
+    );
   });
   return app;
 }
@@ -52,7 +55,9 @@ beforeAll(async () => {
     .run();
 
   await db
-    .prepare('INSERT INTO products (id, name, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING')
+    .prepare(
+      'INSERT INTO products (id, name, created_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING'
+    )
     .bind('prod-precheck-1', '测试商品', NOW, NOW)
     .run();
   await db
@@ -63,7 +68,9 @@ beforeAll(async () => {
     .bind(NOW, NOW)
     .run();
   await db
-    .prepare('INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at) VALUES (?, ?, ?, ?), (?, ?, ?, ?)')
+    .prepare(
+      'INSERT INTO store_inventory_balances (store_id, variant_id, on_hand, updated_at) VALUES (?, ?, ?, ?), (?, ?, ?, ?)'
+    )
     .bind('st-precheck-b', 'var-precheck-1', 7, NOW, 'st-precheck-a', 'var-precheck-1', 4, NOW)
     .run();
   await db
@@ -173,7 +180,11 @@ describe('POST /api/sales/orders/precheck (sales role, zero cost/supplier leak)'
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storeId: 'st-precheck-b', variantId: 'var-precheck-1', quantity: 12 }),
+        body: JSON.stringify({
+          storeId: 'st-precheck-b',
+          variantId: 'var-precheck-1',
+          quantity: 12,
+        }),
       },
       { DB: db }
     );
@@ -192,5 +203,48 @@ describe('POST /api/sales/orders/precheck (sales role, zero cost/supplier leak)'
       { DB: db }
     );
     expect(badRes.status).toBe(400);
+  });
+
+  it('handles empty lines array as zero-line result and supports up to 100 lines without silent truncation', async () => {
+    const app = createApp({
+      id: 'sp-precheck-4',
+      name: '销售D',
+      storeId: 'st-precheck-a',
+      salesStoreIds: ['st-precheck-a'],
+      isUnifiedUser: true,
+    });
+    const callPrecheck = (body) =>
+      app.request(
+        'http://localhost/api/sales/orders/precheck',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        },
+        { DB: db }
+      );
+
+    const emptyRes = await callPrecheck({ storeId: 'st-precheck-a', lines: [] });
+    expect(emptyRes.status).toBe(200);
+    const emptyJson = await emptyRes.json();
+    expect(emptyJson.data.lines).toEqual([]);
+    expect(emptyJson.data.summary.totalLines).toBe(0);
+    expect(emptyJson.data.summary.totalInputLines).toBe(0);
+    expect(emptyJson.data.summary.truncated).toBe(false);
+
+    const sixtyRes = await callPrecheck({
+      storeId: 'st-precheck-a',
+      lines: Array.from({ length: 60 }, (_, i) => ({ key: `k${i}`, variantId: null, quantity: 1 })),
+    });
+    expect(sixtyRes.status).toBe(200);
+    const sixtyJson = await sixtyRes.json();
+    expect(sixtyJson.data.lines).toHaveLength(60);
+    expect(sixtyJson.data.summary.truncated).toBe(false);
+
+    const overRes = await callPrecheck({
+      storeId: 'st-precheck-a',
+      lines: Array.from({ length: 101 }, (_, i) => ({ key: `k${i}`, quantity: 1 })),
+    });
+    expect(overRes.status).toBe(400);
   });
 });

@@ -111,6 +111,34 @@ describe('usePreorderPrecheck', () => {
     expect(loading.value).toBe(false);
   });
 
+  it('runPrecheck(null) aborts in-flight request and discards late stale response', async () => {
+    let resolveFirst;
+    const firstResponse = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    const requestSales = vi.fn().mockReturnValueOnce(firstResponse);
+
+    const { result, loading, runPrecheck } = usePreorderPrecheck({ requestSales });
+    const p1 = runPrecheck({ quantity: 3 });
+    expect(loading.value).toBe(true);
+    expect(requestSales).toHaveBeenCalledTimes(1);
+    const signal = requestSales.mock.calls[0][1].signal;
+
+    await runPrecheck(null);
+    expect(signal.aborted).toBe(true);
+    expect(result.value).toBeNull();
+    expect(loading.value).toBe(false);
+
+    resolveFirst({
+      ok: true,
+      json: async () => ({ success: true, data: { lines: [{ lineKey: 'stale' }] } }),
+    });
+    await p1;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result.value).toBeNull();
+    expect(loading.value).toBe(false);
+  });
+
   it('clearPrecheck aborts in-flight work and component unmount cleans pending timers', async () => {
     const requestSales = vi.fn().mockResolvedValue({
       ok: true,

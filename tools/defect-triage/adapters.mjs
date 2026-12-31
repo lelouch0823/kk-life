@@ -6,12 +6,13 @@
  */
 
 import crypto from 'node:crypto';
+import { buildGithubTicketId } from './ticket-id.mjs';
 
 function normalizeLabels(input) {
   let list = [];
   if (Array.isArray(input)) {
     list = input.map((item) =>
-      item && typeof item === 'object' ? String(item.name || '') : String(item ?? ''),
+      item && typeof item === 'object' ? String(item.name || '') : String(item ?? '')
     );
   } else if (typeof input === 'string') {
     list = input.split(',');
@@ -31,7 +32,11 @@ function normalizeLabels(input) {
 }
 
 function shortHash(value) {
-  return crypto.createHash('sha256').update(JSON.stringify(value ?? {})).digest('hex').slice(0, 16);
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify(value ?? {}))
+    .digest('hex')
+    .slice(0, 16);
 }
 
 function safeSegment(value) {
@@ -44,7 +49,10 @@ function extractFeishuText(payload) {
   if (typeof rawContent === 'string' && rawContent) {
     try {
       const parsed = JSON.parse(rawContent);
-      text = parsed && typeof parsed === 'object' && parsed.text != null ? String(parsed.text) : rawContent;
+      text =
+        parsed && typeof parsed === 'object' && parsed.text != null
+          ? String(parsed.text)
+          : rawContent;
     } catch {
       text = rawContent;
     }
@@ -71,7 +79,7 @@ export function adaptWebhookPayload({
   if (payload.issue && typeof payload.issue === 'object' && payload.action) {
     const issue = payload.issue;
     const repoFullName = String(payload.repository?.full_name || '');
-    const ticketId = `gh-${safeSegment(repoFullName || 'repo')}-${String(issue.number || '')}`;
+    const ticketId = buildGithubTicketId(repoFullName, String(issue.number || ''));
     const labels = normalizeLabels(issue.labels);
     const ticket = {
       ticketId,

@@ -19,7 +19,7 @@ const OrderUnitPriceSchema = moneyAmountSchema({
   .nullable()
   .optional();
 
-// 订单行 schema（用于创建/更新订单时的 lines 数组）
+// 订单行 schema（创建专用，不接受客户端指定主键 id）
 export const OrderLineSchema = z
   .object({
     name: z.string().max(200).optional(),
@@ -43,6 +43,12 @@ export const OrderLineSchema = z
     unit_price: OrderUnitPriceSchema,
   })
   .strict();
+
+// 订单更新专用行 schema：允许回传本订单已有行 id 以便保留预审关联（服务端仍会二次校验归属）
+export const OrderUpdateLineSchema = OrderLineSchema.extend({
+  id: z.string().trim().min(1).max(100).optional(),
+  mainImageId: z.string().trim().max(500).nullable().optional(),
+});
 
 // 创建订单（管理端）
 export const CreateAdminOrderSchema = z
@@ -96,7 +102,7 @@ const UpdateOrderFieldsShape = {
   deadline: z.string().max(100).optional(),
   quantity: z.number().int().positive().max(99999).optional(),
   unitPrice: OrderUnitPriceSchema,
-  lines: z.array(OrderLineSchema).min(1).max(80).optional(),
+  lines: z.array(OrderUpdateLineSchema).min(1).max(80).optional(),
   salespersonId: z.string().min(1).max(100).optional(),
   customerId: z.string().max(100).nullable().optional(),
   trackingNo: z.string().max(200).optional(),

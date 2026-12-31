@@ -157,6 +157,8 @@ export const ENV_PUBLIC_VARS_SCHEMA = z.object({
   VISUAL_SEARCH_MAX_IMAGE_BYTES: intString(5 * 1024 * 1024, { min: 1024 }),
   PREORDER_TRIAGE_HIGH_SCORE: floatString(0.85, { min: 0, max: 1 }),
   PREORDER_TRIAGE_MEDIUM_SCORE: floatString(0.65, { min: 0, max: 1 }),
+  PREORDER_TRIAGE_SEARCH_TIMEOUT_MS: intString(20000, { min: 3000, max: 60000 }),
+  PREORDER_TRIAGE_BATCH_BUDGET_MS: intString(45000, { min: 10000, max: 120000 }),
 
   // 海外买手店动态采购意见卡（外部搜索适配器与安全抓取/LLM 超时预算）
   PROCUREMENT_INTEL_SEARCH_PROVIDER: optionalString('none'),

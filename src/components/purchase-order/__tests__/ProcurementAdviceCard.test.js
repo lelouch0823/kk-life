@@ -125,9 +125,7 @@ describe('ProcurementAdviceCard', () => {
   });
 
   it('renders ok intel status, baseline metrics, cache badge, intel item fields and provenance link', async () => {
-    mockRequestAuth.mockResolvedValueOnce(
-      okResponse(buildData({}, { cacheHit: true }))
-    );
+    mockRequestAuth.mockResolvedValueOnce(okResponse(buildData({}, { cacheHit: true })));
 
     const wrapper = mount(ProcurementAdviceCard, {
       props: { items: defaultItems },
@@ -158,7 +156,13 @@ describe('ProcurementAdviceCard', () => {
       '本次核验来源 1 个'
     );
 
-    await wrapper.get('[data-testid="procurement-advice-source-link"]').trigger('click');
+    const sourceLink = wrapper.get('[data-testid="procurement-advice-source-link"]');
+    expect(sourceLink.element.tagName).toBe('A');
+    expect(sourceLink.attributes('href')).toBe('https://jp.example.com/products/coat');
+    expect(sourceLink.attributes('target')).toBe('_blank');
+    expect(sourceLink.attributes('rel')).toBe('noopener noreferrer');
+
+    await sourceLink.trigger('click');
     expect(mockOpenInNewTab).toHaveBeenCalledWith('https://jp.example.com/products/coat');
   });
 
@@ -175,7 +179,14 @@ describe('ProcurementAdviceCard', () => {
     expect(breakdown.text()).toContain('可用 30 / 在手 40 / 预留 10');
     expect(breakdown.text()).toContain('1.23');
     expect(breakdown.text()).toContain('MOQ 2 · 步长 2 · 箱规 5');
-    expect(breakdown.text()).toContain('动销补货需求与订单净缺口取大者');
+    // 本地化生成的算账说明替代后端中文 formulaNotes 与中文季节 label
+    expect(breakdown.text()).not.toContain('动销补货需求与订单净缺口取大者');
+    expect(breakdown.text()).not.toContain('冬季保暖季');
+    expect(breakdown.text()).toContain('保暖冬季品类');
+    const notes = wrapper.get('[data-testid="procurement-advice-formula-notes"]');
+    expect(notes.findAll('li')).toHaveLength(5);
+    expect(notes.text()).toContain('近30天 60 件与近60天 100 件');
+    expect(notes.text()).toContain('MOQ 2');
   });
 
   it('renders degraded intel status with reason and provenance dropped notice while showing verified items', async () => {
@@ -368,5 +379,66 @@ describe('ProcurementAdviceCard', () => {
     wrapper.unmount();
     expect(capturedSignal.aborted).toBe(true);
     await flushPromises();
+  });
+
+  it('does not request advice while defaultCollapsed is true until expanded', async () => {
+    mockRequestAuth.mockResolvedValue(okResponse(buildData()));
+    const wrapper = mount(ProcurementAdviceCard, {
+      props: { items: defaultItems, defaultCollapsed: true },
+    });
+    await flushPromises();
+
+    expect(mockRequestAuth).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="procurement-advice-body"]').exists()).toBe(false);
+
+    await wrapper.get('[data-testid="procurement-advice-toggle"]').trigger('click');
+    await flushPromises();
+
+    expect(mockRequestAuth).toHaveBeenCalledTimes(1);
+    expect(wrapper.get('[data-testid="procurement-advice-baseline-qty"]').text()).toContain('20');
+  });
+
+  it('allows manual refresh while collapsed and falls back unknown season group label', async () => {
+    mockRequestAuth.mockResolvedValue(
+      okResponse(
+        buildData(
+          {
+            seasonality: {
+              month: 4,
+              categoryGroup: 'unknown_group',
+              label: '未知中文季',
+              factor: 1,
+            },
+            breakdown: {
+              formulaNotes: ['后端硬编码中文说明一', '后端硬编码中文说明二'],
+              components: { velocityReplenishmentNeed: 18 },
+              constraints: { moq: 2, orderStep: 2, packSize: 5 },
+            },
+          },
+          {}
+        )
+      )
+    );
+    const wrapper = mount(ProcurementAdviceCard, {
+      props: { items: defaultItems, defaultCollapsed: true },
+    });
+    await flushPromises();
+    expect(mockRequestAuth).not.toHaveBeenCalled();
+
+    await wrapper.get('[data-testid="procurement-advice-refresh"]').trigger('click');
+    await flushPromises();
+    expect(mockRequestAuth).toHaveBeenCalledTimes(1);
+    expect(
+      new URL(mockRequestAuth.mock.calls[0][0], 'http://localhost').searchParams.get('refresh')
+    ).toBe('1');
+
+    await wrapper.get('[data-testid="procurement-advice-toggle"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="procurement-advice-breakdown-toggle"]').trigger('click');
+
+    const breakdown = wrapper.get('[data-testid="procurement-advice-breakdown"]').text();
+    expect(breakdown).toContain('四季常青品类');
+    expect(breakdown).not.toContain('未知中文季');
+    expect(breakdown).not.toContain('后端硬编码中文说明');
   });
 });

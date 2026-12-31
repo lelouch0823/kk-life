@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import OrderPreorderTriagePanel from '@/components/order/OrderPreorderTriagePanel.vue';
 import Select from '@/components/ui/Select.vue';
@@ -48,8 +48,22 @@ const makeCandidate = (overrides = {}) => ({
   orderStep: 1,
   packSize: 1,
   variants: [
-    { variantId: 'var-1', sku: 'JKT-001-S', options: { size: 'S' }, moq: 2, orderStep: 1, packSize: 1 },
-    { variantId: 'var-2', sku: 'JKT-001-M', options: { size: 'M' }, moq: 2, orderStep: 1, packSize: 1 },
+    {
+      variantId: 'var-1',
+      sku: 'JKT-001-S',
+      options: { size: 'S' },
+      moq: 2,
+      orderStep: 1,
+      packSize: 1,
+    },
+    {
+      variantId: 'var-2',
+      sku: 'JKT-001-M',
+      options: { size: 'M' },
+      moq: 2,
+      orderStep: 1,
+      packSize: 1,
+    },
   ],
   clues: {
     purchase: {
@@ -149,15 +163,30 @@ const makePrecheckData = (visualTriage, extra = {}) => ({
   ...extra,
 });
 
+const mountedWrappers = [];
+const trackWrapper = (wrapper) => {
+  mountedWrappers.push(wrapper);
+  return wrapper;
+};
+
 const mountPanel = (props = {}) =>
-  mount(OrderPreorderTriagePanel, {
-    props: { orderId: 'order-1', canManage: true, ...props },
-  });
+  trackWrapper(
+    mount(OrderPreorderTriagePanel, {
+      props: { orderId: 'order-1', canManage: true, ...props },
+    })
+  );
 
 describe('OrderPreorderTriagePanel', () => {
   beforeEach(() => {
     mocks.requestAuth.mockReset();
     mocks.addToast.mockReset();
+  });
+
+  afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      mountedWrappers.pop().unmount();
+    }
+    vi.useRealTimers();
   });
 
   it('renders high confidence banner and confirms linking with selected variant', async () => {
@@ -192,7 +221,8 @@ describe('OrderPreorderTriagePanel', () => {
     await flushPromises();
 
     const writeCall = mocks.requestAuth.mock.calls.find(
-      ([url, opts]) => url === API.MANAGE_PREORDER_TRIAGE_CONFIRM('res-1') && opts?.method === 'POST'
+      ([url, opts]) =>
+        url === API.MANAGE_PREORDER_TRIAGE_CONFIRM('res-1') && opts?.method === 'POST'
     );
     expect(writeCall).toBeTruthy();
     const body = JSON.parse(writeCall[1].body);
@@ -232,9 +262,7 @@ describe('OrderPreorderTriagePanel', () => {
     await wrapper.get('[data-testid="triage-link-res-1-p-b"]').trigger('click');
     await flushPromises();
 
-    const writeCall = mocks.requestAuth.mock.calls.find(
-      ([, opts]) => opts?.method === 'POST'
-    );
+    const writeCall = mocks.requestAuth.mock.calls.find(([, opts]) => opts?.method === 'POST');
     expect(JSON.parse(writeCall[1].body)).toEqual({ productId: 'p-b', variantId: 'v-b' });
   });
 
@@ -263,13 +291,17 @@ describe('OrderPreorderTriagePanel', () => {
     await wrapper.get('[data-testid="triage-sourcing-res-1"]').trigger('click');
     await flushPromises();
     expect(
-      mocks.requestAuth.mock.calls.some(([url]) => url === API.MANAGE_PREORDER_TRIAGE_SOURCING('res-1'))
+      mocks.requestAuth.mock.calls.some(
+        ([url]) => url === API.MANAGE_PREORDER_TRIAGE_SOURCING('res-1')
+      )
     ).toBe(true);
 
     await wrapper.get('[data-testid="triage-rerun-res-1"]').trigger('click');
     await flushPromises();
     expect(
-      mocks.requestAuth.mock.calls.some(([url]) => url === API.MANAGE_PREORDER_TRIAGE_RERUN('res-1'))
+      mocks.requestAuth.mock.calls.some(
+        ([url]) => url === API.MANAGE_PREORDER_TRIAGE_RERUN('res-1')
+      )
     ).toBe(true);
   });
 
@@ -296,8 +328,9 @@ describe('OrderPreorderTriagePanel', () => {
     await pendingWrap.get('[data-testid="triage-rerun-r-pending"]').trigger('click');
     await flushPromises();
     expect(
-      mocks.requestAuth.mock.calls.some(([url, opts]) =>
-        url === API.MANAGE_PREORDER_TRIAGE_RERUN('r-pending') && opts?.method === 'POST'
+      mocks.requestAuth.mock.calls.some(
+        ([url, opts]) =>
+          url === API.MANAGE_PREORDER_TRIAGE_RERUN('r-pending') && opts?.method === 'POST'
       )
     ).toBe(true);
 
@@ -382,6 +415,226 @@ describe('OrderPreorderTriagePanel', () => {
       expect.objectContaining({ type: 'error', message: '状态冲突，订单行已变更' })
     );
     expect(wrapper.emitted('refresh-order')).toBeFalsy();
-    expect(wrapper.get('[data-testid="triage-link-res-1-prod-1"]').attributes('disabled')).toBeUndefined();
+    expect(
+      wrapper.get('[data-testid="triage-link-res-1-prod-1"]').attributes('disabled')
+    ).toBeUndefined();
+  });
+
+  it('offers sourcing action for high and medium ready items as surface variant', async () => {
+    const items = [
+      makeItem({ id: 'r-high', confidenceTier: 'high' }),
+      makeItem({
+        id: 'r-medium',
+        confidenceTier: 'medium',
+        candidates: [makeCandidate({ productId: 'p-med' })],
+      }),
+    ];
+    mocks.requestAuth.mockResolvedValue(jsonResponse(makePrecheckData(items)));
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="triage-sourcing-r-high"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="triage-sourcing-r-medium"]').exists()).toBe(true);
+  });
+
+  it('switches active candidate variant clues, sku and available qty before confirming link', async () => {
+    const candidate = makeCandidate({
+      sku: 'TOP-SKU',
+      variants: [
+        {
+          variantId: 'var-1',
+          sku: 'SKU-S',
+          options: { size: 'S' },
+          availableQuantity: 4,
+          clues: { purchase: { lastPurchasePrice: 111, minPurchasePrice: 100, currency: 'CNY' } },
+        },
+        {
+          variantId: 'var-2',
+          sku: 'SKU-M',
+          options: { size: 'M' },
+          availableQuantity: 22,
+          clues: { purchase: { lastPurchasePrice: 222, minPurchasePrice: 200, currency: 'CNY' } },
+        },
+      ],
+    });
+    mocks.requestAuth.mockResolvedValue(
+      jsonResponse(makePrecheckData([makeItem({ candidates: [candidate] })]))
+    );
+    const wrapper = mountPanel();
+    await flushPromises();
+
+    const card = wrapper.get('[data-testid="triage-candidate-res-1-prod-1"]');
+    expect(card.text()).toContain('SKU-S');
+    expect(card.text()).toContain('最近采购价 CNY 111');
+    expect(card.text()).toContain('当前规格现货 4');
+    expect(card.text()).not.toContain('最近采购价 CNY 320');
+
+    await wrapper.findComponent(Select).vm.$emit('update:modelValue', 'var-2');
+    await wrapper.vm.$nextTick();
+
+    expect(card.text()).toContain('SKU-M');
+    expect(card.text()).toContain('最近采购价 CNY 222');
+    expect(card.text()).toContain('当前规格现货 22');
+    expect(card.text()).not.toContain('最近采购价 CNY 111');
+
+    await wrapper.get('[data-testid="triage-link-res-1-prod-1"]').trigger('click');
+    await flushPromises();
+    const writeCall = mocks.requestAuth.mock.calls.find(([, opts]) => opts?.method === 'POST');
+    expect(JSON.parse(writeCall[1].body)).toEqual({ productId: 'prod-1', variantId: 'var-2' });
+  });
+
+  it('falls back to generic unavailable copy for unknown or empty errorMessage codes', async () => {
+    const item = makeItem({
+      confidenceTier: 'low',
+      candidates: [],
+      errorMessage: 'SOME_UNKNOWN_VECTOR_CODE',
+    });
+    mocks.requestAuth.mockResolvedValue(jsonResponse(makePrecheckData([item])));
+    const wrapper = mountPanel();
+    await flushPromises();
+    const reason = wrapper.get('[data-testid="triage-error-reason-res-1"]').text();
+    expect(reason).toContain('视觉检索暂不可用');
+    expect(reason).not.toContain('SOME_UNKNOWN_VECTOR_CODE');
+  });
+
+  it('renders same-image clue summary with up to 3 order numbers', async () => {
+    const item = makeItem({
+      clues: {
+        sameImageOrderCount: 5,
+        sameImageOrders: [
+          { orderId: 'o1', orderNo: 'PO-A' },
+          { orderId: 'o2', orderNo: 'PO-B' },
+          { orderId: 'o3', orderNo: 'PO-C' },
+          { orderId: 'o4', orderNo: 'PO-D' },
+        ],
+      },
+    });
+    mocks.requestAuth.mockResolvedValue(jsonResponse(makePrecheckData([item])));
+    const wrapper = mountPanel();
+    await flushPromises();
+    const banner = wrapper.get('[data-testid="triage-same-image-res-1"]').text();
+    expect(banner).toContain('同图预订单共 5 笔');
+    expect(banner).toContain('PO-A');
+    expect(banner).toContain('PO-C');
+    expect(banner).not.toContain('PO-D');
+  });
+
+  it('queue mode loads /preorder-triage list with filters, renders orderNo and tolerates null line', async () => {
+    const queueItem = makeItem({
+      id: 'q-1',
+      orderId: 'order-99',
+      orderNo: 'SO-2026-099',
+      storeName: '上海静安店',
+      line: null,
+      confidenceTier: 'low',
+      candidates: [],
+    });
+    mocks.requestAuth.mockImplementation(async (url, options) => {
+      if (!options || options.method === 'GET') {
+        expect(url).toContain(`${API.MANAGE_PREORDER_TRIAGE}?`);
+        expect(url).not.toContain('/precheck');
+        return jsonResponse({ items: [queueItem], total: 1, page: 1, limit: 20 });
+      }
+      return jsonResponse({ resultId: 'q-1', status: 'linked' });
+    });
+
+    const wrapper = mountPanel({ orderId: '', canManage: false });
+    await flushPromises();
+
+    const firstUrl = new URL(mocks.requestAuth.mock.calls[0][0], 'http://localhost');
+    expect(firstUrl.pathname).toBe(API.MANAGE_PREORDER_TRIAGE);
+    expect(firstUrl.searchParams.get('page')).toBe('1');
+    expect(firstUrl.searchParams.get('limit')).toBe('20');
+
+    expect(wrapper.get('[data-testid="triage-order-ref-q-1"]').text()).toContain('SO-2026-099');
+    expect(wrapper.get('[data-testid="triage-order-ref-q-1"]').text()).toContain('上海静安店');
+    expect(wrapper.find('[data-testid="triage-item-q-1"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="preorder-rule-precheck"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="triage-queue-total"]').text()).toContain('1');
+
+    // buyer 无 orders:manage 也能在队列模式发起确认（后端二次鉴权）
+    await wrapper.get('[data-testid="triage-sourcing-q-1"]').trigger('click');
+    await flushPromises();
+    expect(
+      mocks.requestAuth.mock.calls.some(
+        ([url, opts]) =>
+          url === API.MANAGE_PREORDER_TRIAGE_SOURCING('q-1') && opts?.method === 'POST'
+      )
+    ).toBe(true);
+    const getCallsAfterWrite = mocks.requestAuth.mock.calls.filter(
+      ([, opts]) => !opts || opts.method === 'GET'
+    );
+    expect(getCallsAfterWrite.length).toBeGreaterThanOrEqual(2);
+    expect(wrapper.emitted('refresh-order')).toBeFalsy();
+  });
+
+  it('queue mode shows empty state and reloads with selected status filter', async () => {
+    mocks.requestAuth.mockResolvedValue(jsonResponse({ items: [], total: 0, page: 1, limit: 20 }));
+    const wrapper = mountPanel({ orderId: '' });
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="triage-queue-empty"]').exists()).toBe(true);
+
+    const filterSelect = wrapper
+      .get('[data-testid="triage-queue-status-filter"]')
+      .findComponent(Select);
+    filterSelect.vm.$emit('update:modelValue', 'pending');
+    await flushPromises();
+
+    const lastGet = [...mocks.requestAuth.mock.calls]
+      .reverse()
+      .find(([, opts]) => !opts || opts.method === 'GET');
+    const url = new URL(lastGet[0], 'http://localhost');
+    expect(url.searchParams.get('status')).toBe('pending');
+    expect(url.searchParams.get('page')).toBe('1');
+  });
+
+  it('queue mode confirm link posts productId/variantId and silently reloads without refresh-order', async () => {
+    const queueItem = makeItem({ id: 'q-link', orderNo: 'SO-1' });
+    mocks.requestAuth.mockImplementation(async (_url, options) => {
+      if (!options || options.method === 'GET') {
+        return jsonResponse({ items: [queueItem], total: 1, page: 1, limit: 20 });
+      }
+      return jsonResponse({ ok: true });
+    });
+    const wrapper = mountPanel({ orderId: '' });
+    await flushPromises();
+
+    await wrapper.get('[data-testid="triage-link-q-link-prod-1"]').trigger('click');
+    await flushPromises();
+
+    const postCall = mocks.requestAuth.mock.calls.find(([, opts]) => opts?.method === 'POST');
+    expect(postCall[0]).toBe(API.MANAGE_PREORDER_TRIAGE_CONFIRM('q-link'));
+    expect(JSON.parse(postCall[1].body)).toEqual({ productId: 'prod-1', variantId: 'var-1' });
+    expect(wrapper.emitted('refresh-order')).toBeFalsy();
+  });
+
+  it('polls silently every 5s while items are pending and stops once settled or unmounted', async () => {
+    vi.useFakeTimers();
+    let currentData = makePrecheckData([makeItem({ status: 'pending', candidates: [] })]);
+    mocks.requestAuth.mockImplementation(async () => jsonResponse(currentData));
+
+    const wrapper = mountPanel();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const initialCalls = mocks.requestAuth.mock.calls.length;
+    expect(initialCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth.mock.calls.length).toBe(2);
+    // 静默轮询不触发骨架闪烁
+    expect(wrapper.find('[data-testid="order-preorder-triage-panel"]').exists()).toBe(true);
+
+    currentData = makePrecheckData([makeItem({ status: 'linked', candidates: [] })]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(mocks.requestAuth.mock.calls.length).toBe(3);
+
+    // 已非 pending：不再继续轮询
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(mocks.requestAuth.mock.calls.length).toBe(3);
+
+    wrapper.unmount();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(mocks.requestAuth.mock.calls.length).toBe(3);
   });
 });

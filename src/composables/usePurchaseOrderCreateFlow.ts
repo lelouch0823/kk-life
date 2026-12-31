@@ -93,7 +93,7 @@ interface UsePurchaseOrderCreateFlowOptions {
   validateOrderQuantity: (
     qty: unknown,
     rules: { moq: number; packSize: number; orderStep: number }
-  ) => { valid: boolean; reason?: string; suggestedQuantity?: number };
+  ) => { valid: boolean; reason?: string; suggestedQuantity?: number | null };
   clearPoDraft?: () => void;
   resetCreateIdempotency?: () => void;
   resetCreateFromOrdersIdempotency?: () => void;

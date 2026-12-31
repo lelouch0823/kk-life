@@ -45,7 +45,7 @@ async function startServer(options = {}) {
       new Promise((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections?.();
-      }),
+      })
   );
   const port = server.address().port;
   const url = `http://127.0.0.1:${port}${options.path || WEBHOOK_PATH}`;
@@ -94,7 +94,7 @@ function postChunkedWithoutLength(url, chunks) {
             reject(err);
           }
         });
-      },
+      }
     );
     req.on('error', reject);
     req.write(chunks[0]);
@@ -115,7 +115,7 @@ describe('defect-triage webhook 验签、限长与路由', () => {
         rawBody: 'x',
         headers: { 'x-hub-signature-256': 'sha256=nothex' },
         secret: SECRET,
-      }),
+      })
     ).toBe(false);
   });
 
@@ -177,7 +177,10 @@ describe('defect-triage webhook 验签、限长与路由', () => {
     expect(bigRes.status).toBe(413);
     expect(bigRes.body.error).toBe('payload_too_large');
 
-    const chunks = [Buffer.from(JSON.stringify({ id: 'big-2', body: 'b'.repeat(800) })), Buffer.from('x'.repeat(800))];
+    const chunks = [
+      Buffer.from(JSON.stringify({ id: 'big-2', body: 'b'.repeat(800) })),
+      Buffer.from('x'.repeat(800)),
+    ];
     const chunkRes = await postChunkedWithoutLength(url, chunks);
     expect(chunkRes.status).toBe(413);
 
@@ -190,7 +193,7 @@ describe('defect-triage webhook 验签、限长与路由', () => {
 });
 
 describe('defect-triage webhook 幂等与事件分发', () => {
-  it('同一 deliveryId 幂等；无 deliveryId 同 body 幂等；不同工单均处理', async () => {
+  it('同 body 幂等不受未签名 deliveryId 头影响（防改头重放），不同工单均处理', async () => {
     const onTicket = vi.fn((ticket) => ({ lane: 'suspected_bug', id: ticket.ticketId }));
     const { url } = await startServer({ onTicket });
     const p1 = { id: 't-1', title: 'crash 1' };
@@ -205,14 +208,15 @@ describe('defect-triage webhook 幂等与事件分发', () => {
     expect(r2.status).toBe(200);
     expect(r2.body.duplicate).toBe(true);
 
-    const r3 = await postJson(url, p1);
+    // 相同已签名 body 即使更换 delivery 头，也命中内容派生的幂等键（重放不执行 handler）
+    const r3 = await postJson(url, p1, { 'x-github-delivery': 'del-other' });
     const r4 = await postJson(url, p1);
-    expect(r3.body.duplicate).toBe(false);
+    expect(r3.body.duplicate).toBe(true);
     expect(r4.body.duplicate).toBe(true);
 
     const r5 = await postJson(url, p2);
     expect(r5.body.ticketId).toBe('t-2');
-    expect(onTicket).toHaveBeenCalledTimes(3);
+    expect(onTicket).toHaveBeenCalledTimes(2);
   });
 
   it('GitHub opened 落库且回调可更新状态；labeled 审批标签注入回调与默认落库分支', async () => {
@@ -270,7 +274,11 @@ describe('defect-triage webhook 幂等与事件分发', () => {
     expect(stateStore.getTicket(savedId).status).toBe('gate1_label_received');
 
     // 未存在工单收到非审批 label 也能落库
-    const otherLabeled = { ...labeled, label: { name: 'triage' }, issue: { ...ghOpened.issue, number: 99 } };
+    const otherLabeled = {
+      ...labeled,
+      label: { name: 'triage' },
+      issue: { ...ghOpened.issue, number: 99 },
+    };
     const l3 = await postJson(url, otherLabeled, { 'x-github-delivery': 'gh-lab-3' });
     expect(l3.status).toBe(202);
     expect(l3.body.isApprovalLabel).toBe(false);
@@ -286,7 +294,11 @@ describe('defect-triage webhook 幂等与事件分发', () => {
     const onTicket = vi.fn(() => ({ handled: true }));
     const { url, stateStore } = await startServer({ onTicket });
 
-    const challengeBody = JSON.stringify({ type: 'url_verification', challenge: 'ch-abc-123', token: 'tok' });
+    const challengeBody = JSON.stringify({
+      type: 'url_verification',
+      challenge: 'ch-abc-123',
+      token: 'tok',
+    });
     const badChallenge = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-lark-signature': 'bad' },
@@ -296,7 +308,9 @@ describe('defect-triage webhook 幂等与事件分发', () => {
 
     const okChallenge = await fetch(url, {
       method: 'POST',
-      headers: signedHeaders(challengeBody, { 'x-lark-signature': computeHmacSha256(challengeBody, SECRET) }),
+      headers: signedHeaders(challengeBody, {
+        'x-lark-signature': computeHmacSha256(challengeBody, SECRET),
+      }),
       body: challengeBody,
     });
     expect(okChallenge.status).toBe(200);
@@ -307,7 +321,10 @@ describe('defect-triage webhook 幂等与事件分发', () => {
       header: { event_type: 'im.message.receive_v1', event_id: 'evt_fs_1' },
       event: {
         sender: { sender_id: { open_id: 'ou_123' } },
-        message: { message_id: 'om_123', content: JSON.stringify({ text: '系统登录白屏无法打开' }) },
+        message: {
+          message_id: 'om_123',
+          content: JSON.stringify({ text: '系统登录白屏无法打开' }),
+        },
       },
     };
     const fsRes = await postJson(url, fsMsg);
@@ -317,7 +334,12 @@ describe('defect-triage webhook 幂等与事件分发', () => {
     expect(fsTicket.body).toBe('系统登录白屏无法打开');
     expect(fsTicket.author).toBe('ou_123');
 
-    const wecom = { msgtype: 'text', msgid: 'wc_msg_1', from: { userid: 'zhangsan' }, text: { content: '支付回调失败' } };
+    const wecom = {
+      msgtype: 'text',
+      msgid: 'wc_msg_1',
+      from: { userid: 'zhangsan' },
+      text: { content: '支付回调失败' },
+    };
     const wcRes = await postJson(url, wecom);
     expect(wcRes.status).toBe(200);
     expect(wcRes.body.ticketId).toBe('wecom-wc_msg_1');

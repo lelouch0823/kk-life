@@ -24,10 +24,7 @@ describe('normalizeProvenanceUrl', () => {
 });
 
 describe('validateIntelProvenance anti-hallucination hard check', () => {
-  const fetchedUrls = [
-    'https://brand-fr.example.com/new',
-    'https://brand-jp.example.co.jp/item/1',
-  ];
+  const fetchedUrls = ['https://brand-fr.example.com/new', 'https://brand-jp.example.co.jp/item/1'];
   const sourceNameByUrl = {
     'https://brand-fr.example.com/new': '品牌法国官网',
     'https://brand-jp.example.co.jp/item/1': '品牌日本官网',
@@ -60,9 +57,21 @@ describe('validateIntelProvenance anti-hallucination hard check', () => {
         language: 'ja',
       },
       // 以下全部为必须被拦截的幻觉/无溯源项：
-      { title: '同域未抓取子页面', summary: '编造路径', sourceUrl: 'https://brand-fr.example.com/not-fetched' },
-      { title: '相似伪装域名', summary: '伪造域名', sourceUrl: 'https://brand-fr.example.com.evil.com/new' },
-      { title: '未抓取子域', summary: '伪造子域', sourceUrl: 'https://sub.brand-fr.example.com/new' },
+      {
+        title: '同域未抓取子页面',
+        summary: '编造路径',
+        sourceUrl: 'https://brand-fr.example.com/not-fetched',
+      },
+      {
+        title: '相似伪装域名',
+        summary: '伪造域名',
+        sourceUrl: 'https://brand-fr.example.com.evil.com/new',
+      },
+      {
+        title: '未抓取子域',
+        summary: '伪造子域',
+        sourceUrl: 'https://sub.brand-fr.example.com/new',
+      },
       { title: '恶意脚本协议', summary: 'xss', sourceUrl: 'javascript:alert(1)' },
       { title: '内网地址伪装', summary: 'ssrf', sourceUrl: 'http://127.0.0.1/admin' },
       { title: '缺少链接', summary: '没有 sourceUrl' },
@@ -97,7 +106,14 @@ describe('validateIntelProvenance anti-hallucination hard check', () => {
 
   it('maps unknown signalType to other and handles non-array payload safely', () => {
     const res = validateIntelProvenance(
-      [{ title: '正常标题', summary: '正常摘要', signalType: 'fake_signal', sourceUrl: fetchedUrls[0] }],
+      [
+        {
+          title: '正常标题',
+          summary: '正常摘要',
+          signalType: 'fake_signal',
+          sourceUrl: fetchedUrls[0],
+        },
+      ],
       buildAllowedSourceUrlSet(fetchedUrls),
       { sourceNameByUrl, sourceLanguageByUrl }
     );
@@ -115,8 +131,79 @@ describe('validateIntelProvenance anti-hallucination hard check', () => {
     expect(set.size).toBe(1);
     expect(set.has('https://a.com/x')).toBe(true);
 
-    expect(buildProcurementIntelCacheKey({ productId: 'p1', variantId: 'v1', sourceHash: 'abc' })).toBe(
-      'procure:advice:intel:v1:p1:v1:abc'
-    );
+    expect(
+      buildProcurementIntelCacheKey({ productId: 'p1', variantId: 'v1', sourceHash: 'abc' })
+    ).toBe('procure:advice:intel:v1:p1:v1:abc');
+  });
+
+  it('verifies originalQuote against pageTextByUrl with whitespace folding and Map-safe lookup', () => {
+    const normKey = normalizeProvenanceUrl('HTTPS://Brand-Fr.Example.com/new#top');
+    const pageTextByUrl = new Map([[normKey, 'Nouvelle\n   collection  printemps   chez nous']]);
+    const raw = [
+      {
+        title: '匹配引用',
+        summary: '匹配',
+        sourceUrl: fetchedUrls[0],
+        originalQuote: 'Nouvelle collection printemps',
+      },
+      {
+        title: '编造引用',
+        summary: '引用不在正文',
+        sourceUrl: fetchedUrls[0],
+        originalQuote: 'quote that never existed on the fetched page',
+      },
+    ];
+    const res = validateIntelProvenance(raw, fetchedUrls, {
+      sourceNameByUrl,
+      pageTextByUrl,
+    });
+    expect(res.items).toHaveLength(2);
+    expect(res.items[0].originalQuote).toBe('Nouvelle collection printemps');
+    expect(res.items[1].originalQuote).toBeNull();
+    expect(res.quoteDroppedCount).toBe(1);
+    expect(res.droppedCount).toBe(0);
+
+    // 不传 pageTextByUrl（如 KV 缓存复核）保持原行为，保留引用
+    const cachedCheck = validateIntelProvenance(res.items, fetchedUrls, { sourceNameByUrl });
+    expect(cachedCheck.items[0].originalQuote).toBe('Nouvelle collection printemps');
+    expect(cachedCheck.items[1].originalQuote).toBeNull();
+
+    // 普通对象键 + __proto__ 原型键安全处理
+    const objMap = Object.create(null);
+    objMap[normKey] = 'Nouvelle collection printemps';
+    objMap.__proto__ = 'poison';
+    const objRes = validateIntelProvenance([raw[0]], fetchedUrls, { pageTextByUrl: objMap });
+    expect(objRes.items[0].originalQuote).toBe('Nouvelle collection printemps');
+  });
+});
+
+describe('normalizeProvenanceUrl WHATWG 对齐与幂等', () => {
+  it('normalizes non-ASCII paths, dot segments, leading-zero ports and matches WHATWG-equivalent forms', () => {
+    const pairs = [
+      ['https://example.com/コート', 'https://example.com/%E3%82%B3%E3%83%BC%E3%83%88'],
+      ['https://example.com/a/../b', 'https://example.com/b'],
+      ['https://Example.COM:0443/x', 'https://example.com/x'],
+      ['http://example.com:080/a/./b', 'http://example.com/a/b'],
+      ['https://trusted.com\\@evil.com/x', 'https://trusted.com/@evil.com/x'],
+      ['https://example.com?q=%e3%82%b3', 'https://example.com/?q=%E3%82%B3'],
+    ];
+    for (const [raw, whatwgSerialized] of pairs) {
+      const normRaw = normalizeProvenanceUrl(raw);
+      expect(normRaw).toBe(normalizeProvenanceUrl(whatwgSerialized));
+      expect(normalizeProvenanceUrl(normRaw)).toBe(normRaw);
+    }
+  });
+
+  it('still rejects userinfo, invalid ports, whitespace hosts and non-http(s) schemes', () => {
+    for (const bad of [
+      'https://user:pw@example.com/x',
+      'https://user@example.com:0443/x',
+      'https://example.com:99999/x',
+      'https://example.com:abc/x',
+      'javascript:alert(1)',
+      'https://exa mple.com/x',
+    ]) {
+      expect(normalizeProvenanceUrl(bad)).toBeNull();
+    }
   });
 });

@@ -77,7 +77,7 @@
           :t="t"
         />
 
-        <ProcurementAdviceCard v-if="detail" :items="adviceItems" />
+        <ProcurementAdviceCard v-if="detail" :items="adviceItems" default-collapsed />
 
         <div class="grid gap-5 xl:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
           <div class="space-y-5">

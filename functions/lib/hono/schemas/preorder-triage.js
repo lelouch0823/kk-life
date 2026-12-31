@@ -25,13 +25,13 @@ export const PreorderPrecheckRequestSchema = z
     quantity: z.coerce.number().int().min(1).max(99999).optional(),
     variantId: OptionalIdSchema,
     productId: OptionalIdSchema,
-    lines: z.array(PreorderPrecheckLineSchema).max(50).optional(),
+    lines: z.array(PreorderPrecheckLineSchema).max(100).optional(),
   })
   .strict();
 
 export const PreorderTriageListQuerySchema = z.object({
-  orderId: z.string().trim().max(128).optional(),
-  status: z.enum(['pending', 'ready', 'linked', 'sourcing_confirmed']).optional(),
+  orderId: z.string().trim().max(128).nullable().optional(),
+  status: z.enum(['pending', 'ready', 'linked', 'sourcing_confirmed']).nullable().optional(),
   page: z.coerce.number().int().min(1).optional().default(1),
   limit: z.coerce.number().int().min(1).max(50).optional().default(20),
 });

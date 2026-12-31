@@ -71,6 +71,38 @@
             @toggle-status-filter="toggleStatusFilter"
           />
 
+          <!-- 视觉归并队列：页面已要求 products:manage，buyer 可直接处理无需 orders:read -->
+          <div
+            class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 space-y-3"
+            data-testid="po-preorder-triage-queue-card"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="text-sm font-semibold text-(--text-main)">
+                  {{ t('purchaseOrder.triageQueue.title') }}
+                </h3>
+                <p class="mt-0.5 text-xs text-(--text-secondary)">
+                  {{ t('purchaseOrder.triageQueue.subtitle') }}
+                </p>
+              </div>
+              <AppButton
+                type="button"
+                variant="surface"
+                size="sm"
+                data-testid="po-preorder-triage-toggle"
+                :aria-expanded="String(showPreorderTriageQueue)"
+                @click="showPreorderTriageQueue = !showPreorderTriageQueue"
+              >
+                {{
+                  showPreorderTriageQueue
+                    ? t('purchaseOrder.triageQueue.toggleHide')
+                    : t('purchaseOrder.triageQueue.toggleShow')
+                }}
+              </AppButton>
+            </div>
+            <OrderPreorderTriagePanel v-if="showPreorderTriageQueue" order-id="" />
+          </div>
+
           <PurchaseOrderListTable
             :columns="columns"
             :list="displayedList"
@@ -343,6 +375,7 @@ const PurchaseOrderShortageModal = defineAsyncComponent(
   () => import('@/components/purchase-order/PurchaseOrderShortageModal.vue')
 );
 import PurchaseOrderListTable from '@/components/purchase-order/PurchaseOrderListTable.vue';
+import OrderPreorderTriagePanel from '@/components/order/OrderPreorderTriagePanel.vue';
 const PurchaseOrderSuggestionsDrawer = defineAsyncComponent(
   () => import('@/components/purchase-order/PurchaseOrderSuggestionsDrawer.vue')
 );
@@ -429,6 +462,7 @@ const poItems = reactive([]);
 const selectedSuggestions = ref([]);
 const detailRequestId = ref('');
 const showDiscardDraftConfirm = ref(false);
+const showPreorderTriageQueue = ref(false);
 
 const poDraftDataSource = computed(() => ({ createForm, items: poItems }));
 

@@ -45,6 +45,8 @@ jobs:
     steps:
       - name: Checkout repository (read-only index scan)
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -148,6 +150,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -211,6 +214,7 @@ jobs:
           REMOTE_PR_FLAG: ${{ (github.event_name == 'issues' || inputs.allow_remote_pr == true) && 'true' || 'false' }}
           DEFECT_TRIAGE_ENABLE_REMOTE_PR: ${{ (github.event_name == 'issues' || inputs.allow_remote_pr == true) && '1' || '0' }}
         run: |
+          mkdir -p .defect-triage
           EXTRA_ARGS=""
           if [ "$REMOTE_PR_FLAG" = "true" ]; then
             EXTRA_ARGS="--allow-remote-pr"
@@ -226,26 +230,56 @@ jobs:
             --base-ref "HEAD" \
             --base-branch main \
             --max-retries 3 \
-            $EXTRA_ARGS > .defect-triage/fix-result.json
+            $EXTRA_ARGS > .defect-triage/fix-result.json 2> .defect-triage/fix-stderr.log
           EXIT_CODE=$?
           set -e
-          cat .defect-triage/fix-result.json
+          if [ -f .defect-triage/fix-stderr.log ]; then
+            cat .defect-triage/fix-stderr.log >&2 || true
+          fi
+          if [ -f .defect-triage/fix-result.json ]; then
+            cat .defect-triage/fix-result.json || true
+          else
+            echo "fix-result.json missing; exit code ${EXIT_CODE}" >&2
+          fi
           node --input-type=module <<'EOF'
           import fs from 'node:fs';
           import { githubApiRequest } from './tools/defect-triage/github-bridge.mjs';
-          const result = JSON.parse(fs.readFileSync('.defect-triage/fix-result.json', 'utf8'));
+          const stderrTail = fs.existsSync('.defect-triage/fix-stderr.log')
+            ? fs.readFileSync('.defect-triage/fix-stderr.log', 'utf8').slice(-600)
+            : '';
+          let result;
+          try {
+            const raw = fs.existsSync('.defect-triage/fix-result.json')
+              ? fs.readFileSync('.defect-triage/fix-result.json', 'utf8')
+              : '';
+            result = JSON.parse(raw);
+            if (!result || typeof result !== 'object') throw new Error('non-object result');
+          } catch (err) {
+            result = {
+              outcome: 'error',
+              reasonCode: 'CLI_EMPTY_OR_INVALID_JSON_OUTPUT',
+              message: String(err?.message || err).slice(0, 200),
+            };
+          }
+          const cleanField = (v) =>
+            String(v ?? '')
+              .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+              .trim()
+              .slice(0, 500);
           const repoFullName = process.env.GITHUB_REPOSITORY;
           const issueNumber = Number(process.env.ISSUE_NUMBER);
           const token = process.env.GITHUB_TOKEN;
           let summary = '';
           if (result.outcome === 'pr_created') {
-            summary = `✅ AI 沙箱修复已全绿（先红后绿 TDD + 全量门禁通过），已创建待 Review PR：${result.prUrl}\n\n> **Gate 2**：请研发人工审核并决定是否合并，系统不会自动合并。`;
+            summary = `✅ AI 沙箱修复已全绿（先红后绿 TDD + 全量门禁通过），已创建待 Review PR：${cleanField(result.prUrl)}\n\n> **Gate 2**：请研发人工审核并决定是否合并，系统不会自动合并。`;
           } else if (result.outcome === 'fused') {
-            summary = `⚠️ AI 沙箱修复超重试熔断（${result.reasonCode}），隔离 worktree 已自动清理并通知人工接管，未创建 PR。`;
+            summary = `⚠️ AI 沙箱修复超重试熔断（${cleanField(result.reasonCode)}），隔离 worktree 已自动清理并通知人工接管，未创建 PR。`;
           } else if (result.outcome === 'blocked_gate1') {
-            summary = `🛑 Gate 1 拦截：${result.reasonCode}（未通过人工根因审批校验，未执行任何修改）。`;
+            summary = `🛑 Gate 1 拦截：${cleanField(result.reasonCode)}（未通过人工根因审批校验，未执行任何修改）。`;
+          } else if (result.reasonCode === 'CLI_EMPTY_OR_INVALID_JSON_OUTPUT') {
+            summary = `⚠️ 沙箱 CLI 输出为空或非合法 JSON（${cleanField(result.reasonCode)}）。错误摘要：\`${cleanField(stderrTail) || '无 stderr 输出'}\``;
           } else {
-            summary = `ℹ️ 沙箱运行结果：\`${result.outcome || result.status}\`（详见 Actions 日志与报告工件）。`;
+            summary = `ℹ️ 沙箱运行结果：\`${cleanField(result.outcome || result.status)}\`（详见 Actions 日志与报告工件）。`;
           }
           if (issueNumber && token) {
             await githubApiRequest({

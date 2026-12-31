@@ -33,17 +33,18 @@ export function collectUnboundVisualTargets({
   fileIds = [],
 } = {}) {
   const fallbackFileId =
-    (Array.isArray(fileIds) ? fileIds.find((id) => id && !isExternalImageReference(id)) : null) || null;
+    (Array.isArray(fileIds) ? fileIds.find((id) => id && !isExternalImageReference(id)) : null) ||
+    null;
   const orderFallbackImageId =
     mainImageId && !isExternalImageReference(mainImageId) ? mainImageId : fallbackFileId;
 
   const seenLines = new Set();
   const targets = [];
   for (const line of Array.isArray(normalizedLines) ? normalizedLines : []) {
-    if (!line || line.variantId) continue;
+    if (!line || line.variantId || line.variant_id) continue;
     const orderLineId = line.id ? String(line.id) : null;
     if (!orderLineId || seenLines.has(orderLineId)) continue;
-    const rawImageId = line.mainImageId || orderFallbackImageId || null;
+    const rawImageId = line.mainImageId || line.imageId || orderFallbackImageId || null;
     if (!rawImageId || isExternalImageReference(rawImageId)) continue;
     seenLines.add(orderLineId);
     targets.push({
@@ -101,10 +102,9 @@ export function buildPreorderVisualTriageOutboxStatements(
   const effectiveCommandId = commandId || uuidFn();
   const effectiveCorrelationId = correlationId || effectiveCommandId;
   const eventId = uuidFn();
-  const consumers =
-    DOMAIN_EVENT_CATALOG[PREORDER_VISUAL_TRIAGE_EVENT_TYPE]?.consumers || [
-      PREORDER_VISUAL_TRIAGE_CONSUMER,
-    ];
+  const consumers = DOMAIN_EVENT_CATALOG[PREORDER_VISUAL_TRIAGE_EVENT_TYPE]?.consumers || [
+    PREORDER_VISUAL_TRIAGE_CONSUMER,
+  ];
 
   const record = {
     id: eventId,
@@ -192,5 +192,89 @@ export function buildBoundedPreorderVisualTriageBundle(
     statements: [...placeholderStatements, ...outboxStatements],
     hasTargets: true,
     includedTargets,
+  };
+}
+
+/**
+ * 订单显式明细重写后的视觉预审同步语句：
+ * - 仅清理不再属于本次订单行的孤儿预审行（原行 id 仍保留的行完全不动）；
+ * - 为仍无变体且带站内图片的新行补齐幂等 pending 占位与 Outbox 事件；
+ * - 清理语句优先占用预算，并预留 extraStatementSlots 幂等终结槽位。
+ */
+export async function buildOrderUpdateVisualTriageStatements(
+  db,
+  {
+    orderId,
+    orderNo = '',
+    storeId = null,
+    normalizedLines = [],
+    headerImageId = null,
+    nowMs = Date.now(),
+    maxStatementBudget = 95,
+    extraStatementSlots = 0,
+    commandId = null,
+    correlationId = null,
+    uuidFn = undefined,
+  } = {}
+) {
+  const { results: existingRows = [] } = await db
+    .prepare('SELECT id, order_line_id FROM preorder_visual_triage_results WHERE order_id = ?')
+    .bind(orderId)
+    .all();
+
+  const newLineIds = [
+    ...new Set(
+      (Array.isArray(normalizedLines) ? normalizedLines : [])
+        .map((line) => (line?.id ? String(line.id) : null))
+        .filter(Boolean)
+    ),
+  ];
+  const newLineIdSet = new Set(newLineIds);
+  const orphanedRows = (existingRows || []).filter(
+    (row) => !newLineIdSet.has(String(row.order_line_id))
+  );
+
+  const cleanupStatements = [];
+  if (orphanedRows.length > 0) {
+    cleanupStatements.push(
+      db
+        .prepare(
+          `DELETE FROM preorder_visual_triage_results
+           WHERE order_id = ? AND order_line_id NOT IN (SELECT value FROM json_each(?))`
+        )
+        .bind(orderId, JSON.stringify(newLineIds))
+    );
+  }
+
+  const safeMaxBudget = Math.max(0, Math.trunc(Number(maxStatementBudget) || 0));
+  const safeExtraSlots = Math.max(0, Math.trunc(Number(extraStatementSlots) || 0));
+  const remainingAfterCleanup = Math.max(
+    0,
+    safeMaxBudget - cleanupStatements.length - safeExtraSlots
+  );
+
+  const bundle = buildBoundedPreorderVisualTriageBundle(db, {
+    orderId,
+    orderNo,
+    storeId,
+    normalizedLines,
+    mainImageId: headerImageId && !isExternalImageReference(headerImageId) ? headerImageId : null,
+    fileIds: headerImageId ? [headerImageId] : [],
+    timestamp: nowMs,
+    commandId,
+    correlationId,
+    triggerSource: 'admin_update',
+    maxStatementBudget: remainingAfterCleanup,
+    ...(typeof uuidFn === 'function' ? { uuidFn } : {}),
+  });
+
+  const placeholderCount = bundle.includedTargets.length;
+  const placeholderStatements = bundle.statements.slice(0, placeholderCount);
+  const outboxStatements = bundle.statements.slice(placeholderCount);
+
+  return {
+    statements: [...cleanupStatements, ...placeholderStatements],
+    outboxStatements,
+    orphanedRemovedCount: orphanedRows.length,
   };
 }

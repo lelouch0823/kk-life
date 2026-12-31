@@ -18,10 +18,7 @@ import {
   hashObjectSha256,
   stableStringify,
 } from '../../tools/defect-triage/state-store.mjs';
-import {
-  recordLocalApproval,
-  verifyGate1Approval,
-} from '../../tools/defect-triage/hitl-gates.mjs';
+import { recordLocalApproval, verifyGate1Approval } from '../../tools/defect-triage/hitl-gates.mjs';
 import {
   buildRepositoryIndex,
   filterExistingDocPaths,
@@ -64,16 +61,21 @@ afterEach(() => {
 
 describe('repo-index 静态索引与路径过滤', () => {
   it('扫描 routes/services/views/docs 非空且全部真实存在，扫描过程不写工作区', () => {
-    const gitDiffBefore = execFileSync('git', ['diff', '--name-only'], { cwd: repoRoot, encoding: 'utf8' });
+    const gitDiffBefore = execFileSync('git', ['diff', '--name-only'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
     const index = buildRepositoryIndex(repoRoot);
 
     expect(index.counts.routes).toBe(index.routes.length);
     expect(index.counts.services).toBe(index.services.length);
     expect(index.counts.views).toBe(index.views.length);
     expect(index.counts.docs).toBe(index.docs.length);
+    const hardCaps = { routes: 300, services: 200, views: 300, docs: 200 };
     for (const key of ['routes', 'services', 'views', 'docs']) {
       expect(index[key].length).toBeGreaterThan(0);
-      expect(index[key].length).toBeLessThanOrEqual(index.counts[key]);
+      expect(index[key].length).toBe(index.counts[key]);
+      expect(index[key].length).toBeLessThanOrEqual(hardCaps[key]);
     }
     for (const r of index.routes) {
       expect(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).toContain(r.method);
@@ -99,7 +101,10 @@ describe('repo-index 静态索引与路径过滤', () => {
     expect(promptText).toContain('Routes');
     expect(promptText).toContain('Docs');
 
-    const gitDiffAfter = execFileSync('git', ['diff', '--name-only'], { cwd: repoRoot, encoding: 'utf8' });
+    const gitDiffAfter = execFileSync('git', ['diff', '--name-only'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
     expect(gitDiffAfter).toBe(gitDiffBefore);
   });
 
@@ -174,8 +179,16 @@ describe('StateStore 安全、自愈与幂等', () => {
     const stateDir = makeTempStateDir();
     const store = new TestableStateStore({ stateDir, dedupTtlMs: DEFAULT_DEDUP_TTL_MS });
 
-    const first = store.upsertFeaturePoolItem({ id: 'feat-1', ticketId: 'feat-1', title: '需求 A' });
-    const second = store.upsertFeaturePoolItem({ id: 'feat-1', ticketId: 'feat-1', title: '需求 A 更新' });
+    const first = store.upsertFeaturePoolItem({
+      id: 'feat-1',
+      ticketId: 'feat-1',
+      title: '需求 A',
+    });
+    const second = store.upsertFeaturePoolItem({
+      id: 'feat-1',
+      ticketId: 'feat-1',
+      title: '需求 A 更新',
+    });
     expect(first.deduplicated).toBe(false);
     expect(second.deduplicated).toBe(true);
     expect(second.total).toBe(1);
@@ -192,7 +205,9 @@ describe('StateStore 安全、自愈与幂等', () => {
 describe('三路分诊启发式与状态落库', () => {
   it('导出 TRIAGE_LANES 冻结数组且 heuristicClassify 准确分路', () => {
     expect(Object.isFrozen(TRIAGE_LANES)).toBe(true);
-    expect([...TRIAGE_LANES].sort()).toEqual(['feature_request', 'suspected_bug', 'usage_inquiry'].sort());
+    expect([...TRIAGE_LANES].sort()).toEqual(
+      ['feature_request', 'suspected_bug', 'usage_inquiry'].sort()
+    );
     // Bug 信号优先于需求词
     const mixed = heuristicClassify({ title: '希望支持导出但当前导出报错失败' });
     expect(mixed.lane).toBe('suspected_bug');
@@ -202,7 +217,11 @@ describe('三路分诊启发式与状态落库', () => {
     const stateStore = new TestableStateStore({ stateDir: makeTempStateDir() });
     const index = buildRepositoryIndex(repoRoot);
     const res = await triageTicket({
-      ticket: { ticketId: 'bug-purchase-500', title: '采购单详情页打不开报错 500', body: '点开详情就报错' },
+      ticket: {
+        ticketId: 'bug-purchase-500',
+        title: '采购单详情页打不开报错 500',
+        body: '点开详情就报错',
+      },
       repoRoot,
       stateStore,
       repoIndex: index,
@@ -230,7 +249,11 @@ describe('三路分诊启发式与状态落库', () => {
     expect(stateStore.getTicket('bug-purchase-500').status).toBe('awaiting_gate1_approval');
 
     const highRisk = await triageTicket({
-      ticket: { ticketId: 'bug-cost-leak', title: '导出时库存成本泄露，属于严重数据泄露问题', body: '成本字段被外部看到' },
+      ticket: {
+        ticketId: 'bug-cost-leak',
+        title: '导出时库存成本泄露，属于严重数据泄露问题',
+        body: '成本字段被外部看到',
+      },
       repoRoot,
       stateStore,
       repoIndex: index,
@@ -269,7 +292,11 @@ describe('三路分诊启发式与状态落库', () => {
     const stateStore = new TestableStateStore({ stateDir: makeTempStateDir() });
     const index = buildRepositoryIndex(repoRoot);
     const res = await triageTicket({
-      ticket: { ticketId: 'usage-space-pwd', title: '请问如何给客户共享空间设置访问密码？', body: '想给客户空间加个访问密码怎么弄' },
+      ticket: {
+        ticketId: 'usage-space-pwd',
+        title: '请问如何给客户共享空间设置访问密码？',
+        body: '想给客户空间加个访问密码怎么弄',
+      },
       repoRoot,
       stateStore,
       repoIndex: index,
@@ -316,7 +343,8 @@ describe('AI 分诊采纳、防幻觉过滤与静默回退', () => {
       docPaths: ['docs/AI_INVENTED.md', realRouteFile],
       featureSpec: { title: 'AI 优化标题', acceptanceCriteria: ['AC 1'] },
     };
-    const aiClient = async () => `以下是分析结果：\n\`\`\`json\n${JSON.stringify(aiPayload)}\n\`\`\``;
+    const aiClient = async () =>
+      `以下是分析结果：\n\`\`\`json\n${JSON.stringify(aiPayload)}\n\`\`\``;
 
     const res = await triageTicket({
       ticket: { ticketId: 'ai-feat-1', title: '报错但 AI 判为需求', body: '页面报错' },
@@ -358,8 +386,15 @@ describe('AI 分诊采纳、防幻觉过滤与静默回退', () => {
           reject(new Error('aborted'));
           return;
         }
-        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
-        setTimeout(() => resolve('{}'), 5000);
+        const t = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve('{}');
+        }, 5000);
+        function onAbort() {
+          clearTimeout(t);
+          reject(new Error('aborted'));
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
       });
     const start = Date.now();
     const timeoutRes = await triageTicket({
@@ -395,6 +430,13 @@ describe('HTTP AI 客户端与 SSRF 防护', () => {
       'https://[::ffff:7f00:1]/v1',
       'https://[::ffff:a00:1]/v1',
       'https://[::ffff:c0a8:101]/v1',
+      'https://100.64.0.1/v1',
+      'https://100.127.255.254/v1',
+      'https://[64:ff9b::7f00:1]/v1',
+      'https://[64:ff9b::1]/v1',
+      'https://[::7f00:1]/v1',
+      'https://[::a00:1]/v1',
+      'https://[::c0a8:101]/v1',
       'https://0x7f000001/v1',
       'https://127.1/v1',
       'https://printer.local/v1',
@@ -461,7 +503,10 @@ describe('HTTP AI 客户端与 SSRF 防护', () => {
 
   it('extractJsonObjectOrArray 支持裸 JSON、围栏与夹杂文本', () => {
     expect(extractJsonObjectOrArray('{"a":1}')).toEqual({ ok: true, value: { a: 1 } });
-    expect(extractJsonObjectOrArray('prefix ```json\n[1,2]\n``` suffix')).toEqual({ ok: true, value: [1, 2] });
+    expect(extractJsonObjectOrArray('prefix ```json\n[1,2]\n``` suffix')).toEqual({
+      ok: true,
+      value: [1, 2],
+    });
     expect(extractJsonObjectOrArray('说明文字 {"lane":"usage_inquiry"} 结束')).toEqual({
       ok: true,
       value: { lane: 'usage_inquiry' },
@@ -472,7 +517,12 @@ describe('HTTP AI 客户端与 SSRF 防护', () => {
 
 describe('stableStringify 与 JSON 落盘回读哈希一致性回归', () => {
   it('undefined 字段/数组项与 JSON.stringify 语义一致，saveCard→getCard 回读后审批仍通过', () => {
-    const withUndefined = { b: 2, a: undefined, arr: [1, undefined, 3], nested: { x: undefined, y: 1 } };
+    const withUndefined = {
+      b: 2,
+      a: undefined,
+      arr: [1, undefined, 3],
+      nested: { x: undefined, y: 1 },
+    };
     const roundTripped = JSON.parse(JSON.stringify(withUndefined));
     expect(stableStringify(withUndefined)).toBe(stableStringify(roundTripped));
     expect(stableStringify(withUndefined)).toBe('{"arr":[1,null,3],"b":2,"nested":{"y":1}}');
@@ -493,9 +543,17 @@ describe('stableStringify 与 JSON 落盘回读哈希一致性回归', () => {
     const reloaded = store.getCard(card.ticketId);
     expect(reloaded).not.toHaveProperty('optionalNote');
 
-    const approval = recordLocalApproval({ stateStore: store, rootCauseCard: reloaded, approvedBy: 'real-human-dev' });
+    const approval = recordLocalApproval({
+      stateStore: store,
+      rootCauseCard: reloaded,
+      approvedBy: 'real-human-dev',
+    });
     expect(approval.ok).toBe(true);
-    const gate = verifyGate1Approval({ ticketId: card.ticketId, rootCauseCard: reloaded, stateStore: store });
+    const gate = verifyGate1Approval({
+      ticketId: card.ticketId,
+      rootCauseCard: reloaded,
+      stateStore: store,
+    });
     expect(gate.approved).toBe(true);
 
     // 标签路径（新 store 无本地审批文件）回读后同样通过

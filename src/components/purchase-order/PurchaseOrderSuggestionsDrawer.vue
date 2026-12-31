@@ -44,6 +44,7 @@
       <ProcurementAdviceCard
         v-if="!suggestionsLoading && suggestions.length > 0"
         :items="adviceItems"
+        default-collapsed
       />
 
       <div v-if="suggestionsLoading" class="flex items-center justify-center py-12">

@@ -448,7 +448,7 @@
 
         <!-- 阶段一智能预审（Bag 模式软预警，不阻断下单） -->
         <PreorderRulePrecheckSummary
-          :result="precheckResult"
+          :result="precheckDisplayResult"
           :loading="precheckLoading"
           compact
           adoptable
@@ -712,13 +712,14 @@
         :quantity-hint="singleQuantityHint"
         :quantity-stock-context="singleStockContext"
         @quantity-change="handleSingleQuantityChange"
+        @field-change="handleOrderFormFieldChange"
         @submit="handleSubmit"
         @cancel="handleCancel"
       />
 
       <!-- 阶段一智能预审（单品模式软预警） -->
       <PreorderRulePrecheckSummary
-        :result="precheckResult"
+        :result="precheckDisplayResult"
         :loading="precheckLoading"
         compact
         adoptable
@@ -853,6 +854,7 @@ const bagSubmitting = ref(false);
 const singleSubmitting = ref(false);
 const orderFormRef = ref(null);
 const singleCurrentQuantity = ref(1);
+const singleCurrentDeadline = ref('');
 const expandedRemarkKeys = reactive({});
 const bagUndoSnapshot = ref(null);
 let bagUndoTimer = null;
@@ -1045,6 +1047,37 @@ const {
   clearPrecheck,
 } = usePreorderPrecheck();
 
+const handleOrderFormFieldChange = ({ field, value } = {}) => {
+  if (field === 'deadline') {
+    singleCurrentDeadline.value = value || '';
+  }
+};
+
+const resolveLocalPrecheckLineName = (lineKey) => {
+  if (isBagMode.value) {
+    const found = bagSubmittableItems.value.find((item) => item.key === lineKey);
+    const name = found?.productName || found?.name || '';
+    return typeof name === 'string' && name.trim() ? name.trim() : null;
+  }
+  if (lineKey === 'single') {
+    const name = boundProduct.value?.name || formData.value?.name || '';
+    return typeof name === 'string' && name.trim() ? name.trim() : null;
+  }
+  return null;
+};
+
+const precheckDisplayResult = computed(() => {
+  if (!precheckResult.value) return precheckResult.value;
+  const list = Array.isArray(precheckResult.value.lines) ? precheckResult.value.lines : [];
+  return {
+    ...precheckResult.value,
+    lines: list.map((line) => ({
+      ...line,
+      name: resolveLocalPrecheckLineName(line.lineKey) || line.name,
+    })),
+  };
+});
+
 const buildPrecheckPayload = () => {
   if (isBagMode.value) {
     if (bagSubmittableItems.value.length === 0) return null;
@@ -1063,14 +1096,14 @@ const buildPrecheckPayload = () => {
   if (!boundProduct.value?.variantId) return null;
   return {
     storeId: activeSalesStoreId.value || null,
-    deadline: formData.value?.deadline || '',
+    deadline: singleCurrentDeadline.value || '',
     lines: [
       {
         key: 'single',
         productId: selectedProductId.value || null,
         variantId: boundProduct.value.variantId,
         quantity: Number(singleCurrentQuantity.value || formData.value?.quantity || 1),
-        deadline: formData.value?.deadline || '',
+        deadline: singleCurrentDeadline.value || '',
       },
     ],
   };
@@ -1095,7 +1128,7 @@ watch(
     bagOrderDeadline,
     () => boundProduct.value?.variantId || '',
     singleCurrentQuantity,
-    () => formData.value?.deadline || '',
+    singleCurrentDeadline,
     activeSalesStoreId,
   ],
   () => {
@@ -1112,15 +1145,14 @@ const handleAdoptPrecheckSuggestion = ({ lineKey, suggestedQuantity } = {}) => {
     return;
   }
   singleCurrentQuantity.value = qty;
-  formData.value = {
-    ...(formData.value || {}),
-    quantity: qty,
-  };
+  // 局部更新 OrderForm 内部数量，切勿替换 formData（prefill）引用，避免触发 fillForm 重置备注/交期/附件
+  orderFormRef.value?.setQuantity?.(qty);
 };
 
 const applyInitialPrefill = (data) => {
   if (!boundProduct.value) {
     formData.value = data ? { ...data } : {};
+    singleCurrentDeadline.value = data?.deadline || '';
     const qty = Number(data?.quantity);
     singleCurrentQuantity.value = Number.isFinite(qty) && qty >= 1 ? Math.trunc(qty) : 1;
   }
@@ -1291,6 +1323,7 @@ const handleResetAll = () => {
   unbindProduct();
   formData.value = {};
   singleCurrentQuantity.value = 1;
+  singleCurrentDeadline.value = '';
   submitError.value = '';
   productBindingKey.value += 1;
   addToast({ message: t('sales.preorder.resetDone', '已重置预订单表单'), type: 'info' });

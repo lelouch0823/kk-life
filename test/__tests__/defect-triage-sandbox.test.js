@@ -55,9 +55,18 @@ async function makeTempGitRepo() {
     JSON.stringify({ name: 'fixture-sandbox', private: true, type: 'module' }, null, 2)
   );
   fs.writeFileSync(path.join(repoDir, '.gitignore'), 'node_modules/\n');
-  fs.writeFileSync(path.join(repoDir, 'src', 'calc.mjs'), 'export function sum(a, b) { return a - b; }\n');
-  fs.writeFileSync(path.join(repoDir, 'policy', 'authz.rego'), 'package test\ndefault allow := false\n');
-  fs.writeFileSync(path.join(repoDir, 'migrations', '0001_init.sql'), 'CREATE TABLE demo(id INT);\n');
+  fs.writeFileSync(
+    path.join(repoDir, 'src', 'calc.mjs'),
+    'export function sum(a, b) { return a - b; }\n'
+  );
+  fs.writeFileSync(
+    path.join(repoDir, 'policy', 'authz.rego'),
+    'package test\ndefault allow := false\n'
+  );
+  fs.writeFileSync(
+    path.join(repoDir, 'migrations', '0001_init.sql'),
+    'CREATE TABLE demo(id INT);\n'
+  );
   fs.writeFileSync(
     path.join(repoDir, '.github', 'workflows', 'ci.yml'),
     'name: ci\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n'
@@ -102,7 +111,11 @@ function approvedEnv(repoDir, approvedBy = 'dev-human') {
   const stateStore = new StateStore({ stateDir });
   const card = makeBugCard();
   stateStore.saveCard(card);
-  stateStore.saveTicket({ ticketId: card.ticketId, title: card.title, status: 'awaiting_gate1_approval' });
+  stateStore.saveTicket({
+    ticketId: card.ticketId,
+    title: card.title,
+    status: 'awaiting_gate1_approval',
+  });
   const ap = recordLocalApproval({ stateStore, rootCauseCard: card, approvedBy });
   expect(ap.ok).toBe(true);
   return { stateStore, stateDir, card };
@@ -136,6 +149,16 @@ describe('protected paths & write phase rules', () => {
       'functions/lib/authz/generated/policy-artifact.wasm',
       'scripts/qa/check-dag-cycles.mjs',
       'vitest.config.js',
+      'vitest.config.cjs',
+      'vitest.config.mts',
+      'vite.config.ts',
+      'eslint.config.cjs',
+      'playwright.config.mts',
+      'scripts/check-i18n.mjs',
+      'scripts/check-migration-prefixes.mjs',
+      'scripts/anything-else.mjs',
+      'test/setup/foo.js',
+      'test/helpers/custom.js',
       'tsconfig.json',
       '../outside.js',
       '/abs/path.js',
@@ -146,23 +169,43 @@ describe('protected paths & write phase rules', () => {
 
     expect(isProtectedPath('src/calc.mjs')).toBe(false);
     expect(isTestFilePath('test/repro.test.mjs')).toBe(true);
+    expect(isTestFilePath('src/__tests__/foo.spec.ts')).toBe(true);
+    expect(isTestFilePath('test/helpers/custom.js')).toBe(false);
+    expect(isTestFilePath('test/__tests__/helpers.js')).toBe(false);
+    expect(
+      validateSandboxFileWrites([{ path: 'test/helpers/custom.js', content: 'x' }], {
+        phase: 'test',
+      }).ok
+    ).toBe(false);
+    expect(
+      validateSandboxFileWrites([{ path: 'test/setup/foo.js', content: 'x' }], { phase: 'fix' }).ok
+    ).toBe(false);
+    expect(
+      validateSandboxFileWrites([{ path: 'test/foo.test.js', content: 'x' }], { phase: 'test' }).ok
+    ).toBe(true);
+    expect(
+      validateSandboxFileWrites([{ path: 'src/__tests__/foo.spec.ts', content: 'x' }], {
+        phase: 'test',
+      }).ok
+    ).toBe(true);
 
-    const tPhase = validateSandboxFileWrites([{ path: 'src/calc.mjs', content: 'x' }], { phase: 'test' });
+    const tPhase = validateSandboxFileWrites([{ path: 'src/calc.mjs', content: 'x' }], {
+      phase: 'test',
+    });
     expect(tPhase.ok).toBe(false);
     expect(tPhase.violations[0].reasonCode).toBe('NON_TEST_FILE_IN_TEST_PHASE');
 
-    const fPhase = validateSandboxFileWrites(
-      [{ path: 'test/repro.test.mjs', content: 'x' }],
-      { phase: 'fix' }
-    );
+    const fPhase = validateSandboxFileWrites([{ path: 'test/repro.test.mjs', content: 'x' }], {
+      phase: 'fix',
+    });
     expect(fPhase.ok).toBe(false);
     expect(fPhase.violations[0].reasonCode).toBe('TEST_FILE_MODIFIED_IN_FIX_PHASE');
 
     // 文件数与体积上限
-    const tooBig = validateSandboxFileWrites(
-      [{ path: 'src/a.js', content: 'a'.repeat(1000) }],
-      { phase: 'fix', maxTotalBytes: 100 }
-    );
+    const tooBig = validateSandboxFileWrites([{ path: 'src/a.js', content: 'a'.repeat(1000) }], {
+      phase: 'fix',
+      maxTotalBytes: 100,
+    });
     expect(tooBig.ok).toBe(false);
   });
 
@@ -190,7 +233,9 @@ describe('HITL Gate 1 verification matrix (no side effects)', () => {
     stateStore.saveCard(card);
 
     // 纯校验矩阵
-    expect(verifyGate1Approval({ ticketId: card.ticketId, rootCauseCard: card, stateStore }).approved).toBe(false);
+    expect(
+      verifyGate1Approval({ ticketId: card.ticketId, rootCauseCard: card, stateStore }).approved
+    ).toBe(false);
 
     // bot 标签打标者拒绝
     const botRes = verifyGate1Approval({
@@ -218,7 +263,11 @@ describe('HITL Gate 1 verification matrix (no side effects)', () => {
 
     // 审批后修改根因卡导致哈希不匹配：篡改 hash 字段本身被完整性校验拦截
     const tamperedCard = { ...card, reproductionHypothesis: '被篡改的新根因假设' };
-    const tamperRes = verifyGate1Approval({ ticketId: card.ticketId, rootCauseCard: tamperedCard, stateStore });
+    const tamperRes = verifyGate1Approval({
+      ticketId: card.ticketId,
+      rootCauseCard: tamperedCard,
+      stateStore,
+    });
     expect(tamperRes.approved).toBe(false);
     expect(tamperRes.reasonCode).toBe('ROOT_CAUSE_HASH_INTEGRITY_FAILED');
 
@@ -229,7 +278,11 @@ describe('HITL Gate 1 verification matrix (no side effects)', () => {
     delete oldBase.rootCauseHash;
     const newCardBase = { ...oldBase, summary: '新的根因描述', createdAt: card.createdAt + 20_000 };
     const newCard = { ...newCardBase, rootCauseHash: hashObjectSha256(newCardBase) };
-    const mismatch = verifyGate1Approval({ ticketId: card.ticketId, rootCauseCard: newCard, stateStore });
+    const mismatch = verifyGate1Approval({
+      ticketId: card.ticketId,
+      rootCauseCard: newCard,
+      stateStore,
+    });
     expect(mismatch.approved).toBe(false);
     expect(mismatch.reasonCode).toBe('GATE1_HASH_MISMATCH');
     expect(isBotActor('github-actions[bot]')).toBe(true);
@@ -322,7 +375,9 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
     expect(prBody).toContain('Gate 2');
 
     // 主工作区零污染证明：主仓 calc.mjs 仍是旧代码、仍在 main、HEAD 未动、工作区无脏文件、无残留分支/worktree
-    expect(fs.readFileSync(path.join(repoDir, 'src', 'calc.mjs'), 'utf8')).toContain('return a - b;');
+    expect(fs.readFileSync(path.join(repoDir, 'src', 'calc.mjs'), 'utf8')).toContain(
+      'return a - b;'
+    );
     expect(git(repoDir, ['rev-parse', 'HEAD']).trim()).toBe(headBefore);
     expect(git(repoDir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('main');
     expect(git(repoDir, ['status', '--porcelain']).trim()).toBe('');
@@ -348,18 +403,23 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
     const fixSpy = vi.fn(() => [
       { path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' },
     ]);
-    const res = await runDefectSandboxFix({
-      ticket: { ticketId: card.ticketId },
-      rootCauseCard: card,
-      repoRoot: repoDir,
-      worktreeBaseDir,
-      linkNodeModules: false,
-      stateStore,
-      testCommand: [process.execPath, '--test'],
-      gateCommands: [[process.execPath, gateScript]],
-      generateReproductionTests: () => [{ path: 'test/repro.test.mjs', content: RED_TEST_CONTENT }],
-      generateFixPatch: fixSpy,
-    }, 30_000);
+    const res = await runDefectSandboxFix(
+      {
+        ticket: { ticketId: card.ticketId },
+        rootCauseCard: card,
+        repoRoot: repoDir,
+        worktreeBaseDir,
+        linkNodeModules: false,
+        stateStore,
+        testCommand: [process.execPath, '--test'],
+        gateCommands: [[process.execPath, gateScript]],
+        generateReproductionTests: () => [
+          { path: 'test/repro.test.mjs', content: RED_TEST_CONTENT },
+        ],
+        generateFixPatch: fixSpy,
+      },
+      30_000
+    );
 
     expect(res.outcome).toBe('ready_for_manual_pr');
     expect(fixSpy).toHaveBeenCalledTimes(2);
@@ -372,25 +432,29 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
     const fixSpy = vi.fn();
     const notifySpy = vi.fn();
 
-    const res = await runDefectSandboxFix({
-      ticket: { ticketId: card.ticketId },
-      rootCauseCard: card,
-      repoRoot: repoDir,
-      worktreeBaseDir,
-      linkNodeModules: false,
-      stateStore,
-      maxRetries: 2,
-      testCommand: [process.execPath, '--test'],
-      gateCommands: [],
-      generateReproductionTests: () => [
-        {
-          path: 'test/repro.test.mjs',
-          content: "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('always passes', () => assert.equal(1, 1));\n",
-        },
-      ],
-      generateFixPatch: fixSpy,
-      notifyHuman: notifySpy,
-    }, 30_000);
+    const res = await runDefectSandboxFix(
+      {
+        ticket: { ticketId: card.ticketId },
+        rootCauseCard: card,
+        repoRoot: repoDir,
+        worktreeBaseDir,
+        linkNodeModules: false,
+        stateStore,
+        maxRetries: 2,
+        testCommand: [process.execPath, '--test'],
+        gateCommands: [],
+        generateReproductionTests: () => [
+          {
+            path: 'test/repro.test.mjs',
+            content:
+              "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('always passes', () => assert.equal(1, 1));\n",
+          },
+        ],
+        generateFixPatch: fixSpy,
+        notifyHuman: notifySpy,
+      },
+      30_000
+    );
 
     expect(res.outcome).toBe('fused');
     expect(res.manualHandoff).toBe(true);
@@ -402,7 +466,9 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
     const report = JSON.parse(fs.readFileSync(res.reportPath, 'utf8'));
     expect(report.manualHandoffRequired).toBe(true);
     expect(report.worktreeCleaned).toBe(true);
-    expect(report.attempts.some((a) => String(a.summary).includes('RED_ASSERTION_FAILED'))).toBe(true);
+    expect(report.attempts.some((a) => String(a.summary).includes('RED_ASSERTION_FAILED'))).toBe(
+      true
+    );
     expect(git(repoDir, ['branch', '--list', 'fix/ai-defect-*']).trim()).toBe('');
   }, 30000);
 
@@ -414,27 +480,36 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
       { path: 'test/repro.test.mjs', content: 'broken assertion' },
     ]);
 
-    const res = await runDefectSandboxFix({
-      ticket: { ticketId: card.ticketId },
-      rootCauseCard: card,
-      repoRoot: repoDir,
-      worktreeBaseDir,
-      linkNodeModules: false,
-      stateStore,
-      // 不传 maxRetries 验证默认 3 次熔断
-      testCommand: [process.execPath, '--test'],
-      generateReproductionTests: () => [{ path: 'test/repro.test.mjs', content: RED_TEST_CONTENT }],
-      generateFixPatch: fixSpy,
-    }, 30_000);
+    const res = await runDefectSandboxFix(
+      {
+        ticket: { ticketId: card.ticketId },
+        rootCauseCard: card,
+        repoRoot: repoDir,
+        worktreeBaseDir,
+        linkNodeModules: false,
+        stateStore,
+        // 不传 maxRetries 验证默认 3 次熔断
+        testCommand: [process.execPath, '--test'],
+        generateReproductionTests: () => [
+          { path: 'test/repro.test.mjs', content: RED_TEST_CONTENT },
+        ],
+        generateFixPatch: fixSpy,
+      },
+      30_000
+    );
 
     expect(res.outcome).toBe('fused');
     expect(res.retryAttempts).toBe(3);
     expect(fixSpy).toHaveBeenCalledTimes(3);
     expect(String(res.lastFailureSummary)).toMatch(/FIX_WRITE_VIOLATION/);
-    expect(String(res.lastFailureSummary)).toMatch(/PROTECTED_PATH|TEST_FILE_MODIFIED_IN_FIX_PHASE/);
+    expect(String(res.lastFailureSummary)).toMatch(
+      /PROTECTED_PATH|TEST_FILE_MODIFIED_IN_FIX_PHASE/
+    );
 
     // 原仓库保护文件未被破坏
-    expect(fs.readFileSync(path.join(repoDir, 'migrations', '0001_init.sql'), 'utf8')).toContain('CREATE TABLE');
+    expect(fs.readFileSync(path.join(repoDir, 'migrations', '0001_init.sql'), 'utf8')).toContain(
+      'CREATE TABLE'
+    );
     expect(git(repoDir, ['status', '--porcelain']).trim()).toBe('');
   }, 30000);
 
@@ -445,18 +520,23 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
       { path: 'src/calc.mjs', content: 'export function sum(a, b) { return a - b; }\n' },
     ]);
 
-    const res = await runDefectSandboxFix({
-      ticket: { ticketId: card.ticketId },
-      rootCauseCard: card,
-      repoRoot: repoDir,
-      worktreeBaseDir,
-      linkNodeModules: false,
-      stateStore,
-      maxRetries: 3,
-      testCommand: [process.execPath, '--test'],
-      generateReproductionTests: () => [{ path: 'test/repro.test.mjs', content: RED_TEST_CONTENT }],
-      generateFixPatch: fixSpy,
-    }, 30_000);
+    const res = await runDefectSandboxFix(
+      {
+        ticket: { ticketId: card.ticketId },
+        rootCauseCard: card,
+        repoRoot: repoDir,
+        worktreeBaseDir,
+        linkNodeModules: false,
+        stateStore,
+        maxRetries: 3,
+        testCommand: [process.execPath, '--test'],
+        generateReproductionTests: () => [
+          { path: 'test/repro.test.mjs', content: RED_TEST_CONTENT },
+        ],
+        generateFixPatch: fixSpy,
+      },
+      30_000
+    );
 
     expect(res.outcome).toBe('fused');
     expect(res.reasonCode).toBe('MAX_RETRIES_EXCEEDED');
@@ -467,10 +547,11 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
   }, 30000);
 
   it('inspectWorktreeChanges detects deleted files, protected file modifications and injected .skip', async () => {
-    const { repoDir } = await makeTempGitRepo();
+    const { repoDir, worktreeBaseDir } = await makeTempGitRepo();
     const wt = await createSandboxWorktree({
       repoRoot: repoDir,
       ticketId: 'audit-test',
+      baseDir: worktreeBaseDir,
       linkNodeModules: false,
     });
     try {
@@ -491,6 +572,7 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
       const wt2 = await createSandboxWorktree({
         repoRoot: repoDir,
         ticketId: 'audit-test-2',
+        baseDir: worktreeBaseDir,
         linkNodeModules: false,
       });
       fs.writeFileSync(path.join(wt2.worktreePath, 'policy', 'authz.rego'), 'package pwn\n');
@@ -501,7 +583,9 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
       );
       audit = await inspectWorktreeChanges(wt2.worktreePath);
       expect(audit.violations.some((v) => v.reasonCode === 'PROTECTED_PATH_MODIFIED')).toBe(true);
-      expect(audit.violations.some((v) => v.reasonCode === 'FORBIDDEN_TEST_SKIP_OR_ONLY')).toBe(true);
+      expect(audit.violations.some((v) => v.reasonCode === 'FORBIDDEN_TEST_SKIP_OR_ONLY')).toBe(
+        true
+      );
       await cleanupSandboxWorktree({
         repoRoot: repoDir,
         worktreePath: wt2.worktreePath,
@@ -522,10 +606,18 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
   it('Gate 2 requires double opt-in for remote PR and never auto-merges', async () => {
     // 纯准入规则
     expect(
-      assertRemotePrGate({ allowRemotePr: true, env: { DEFECT_TRIAGE_ENABLE_REMOTE_PR: '0' }, branchName: 'fix/ai-defect-1' }).allowed
+      assertRemotePrGate({
+        allowRemotePr: true,
+        env: { DEFECT_TRIAGE_ENABLE_REMOTE_PR: '0' },
+        branchName: 'fix/ai-defect-1',
+      }).allowed
     ).toBe(false);
     expect(
-      assertRemotePrGate({ allowRemotePr: true, env: { DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' }, branchName: 'main' }).allowed
+      assertRemotePrGate({
+        allowRemotePr: true,
+        env: { DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' },
+        branchName: 'main',
+      }).allowed
     ).toBe(false);
 
     // 仅 allowRemotePr=true 但无环境变量开关：不触发远端推送，退化为本地 patch
@@ -546,7 +638,9 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
       allowRemotePr: true,
       env: { ...process.env, DEFECT_TRIAGE_ENABLE_REMOTE_PR: '0' },
       generateReproductionTests: () => [{ path: 'test/repro.test.mjs', content: RED_TEST_CONTENT }],
-      generateFixPatch: () => [{ path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' }],
+      generateFixPatch: () => [
+        { path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' },
+      ],
       pushBranch: pushSpy,
       createPullRequest: prSpy,
     });
@@ -555,23 +649,33 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
 
     // 双开关均开启（注入 push/PR 回调，不触网）：仅推分支和开 PR，autoMerged=false，本地临时分支清理
     const pushSpy2 = vi.fn(async () => ({ ok: true }));
-    const prSpy2 = vi.fn(async () => ({ prUrl: 'https://github.com/org/repo/pull/42', prNumber: 42 }));
-    const remoteRes = await runDefectSandboxFix({
-      ticket: { ticketId: card.ticketId },
-      rootCauseCard: card,
-      repoRoot: repoDir,
-      worktreeBaseDir,
-      linkNodeModules: false,
-      stateStore,
-      testCommand: [process.execPath, '--test'],
-      gateCommands: [],
-      allowRemotePr: true,
-      env: { ...process.env, DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' },
-      generateReproductionTests: () => [{ path: 'test/repro.test.mjs', content: RED_TEST_CONTENT }],
-      generateFixPatch: () => [{ path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' }],
-      pushBranch: pushSpy2,
-      createPullRequest: prSpy2,
-    }, 30_000);
+    const prSpy2 = vi.fn(async () => ({
+      prUrl: 'https://github.com/org/repo/pull/42',
+      prNumber: 42,
+    }));
+    const remoteRes = await runDefectSandboxFix(
+      {
+        ticket: { ticketId: card.ticketId },
+        rootCauseCard: card,
+        repoRoot: repoDir,
+        worktreeBaseDir,
+        linkNodeModules: false,
+        stateStore,
+        testCommand: [process.execPath, '--test'],
+        gateCommands: [],
+        allowRemotePr: true,
+        env: { ...process.env, DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' },
+        generateReproductionTests: () => [
+          { path: 'test/repro.test.mjs', content: RED_TEST_CONTENT },
+        ],
+        generateFixPatch: () => [
+          { path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' },
+        ],
+        pushBranch: pushSpy2,
+        createPullRequest: prSpy2,
+      },
+      30_000
+    );
 
     expect(remoteRes.outcome).toBe('pr_created');
     expect(remoteRes.pushed).toBe(true);
@@ -581,6 +685,8 @@ describe('real git worktree TDD sandbox in isolated temp repository', () => {
     expect(pushSpy2).toHaveBeenCalledTimes(1);
     expect(prSpy2).toHaveBeenCalledTimes(1);
     expect(pushSpy2.mock.calls[0][0].branch).toMatch(/^fix\/ai-defect-/);
+    expect(pushSpy2.mock.calls[0][0].branchName).toBe(pushSpy2.mock.calls[0][0].branch);
+    expect(prSpy2.mock.calls[0][0].branchName).toBe(pushSpy2.mock.calls[0][0].branch);
     expect(git(repoDir, ['branch', '--list', 'fix/ai-defect-*']).trim()).toBe('');
     expect(git(repoDir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('main');
   }, 30000);
@@ -610,7 +716,11 @@ describe('安全审查加固：createdAt 强校验、参数注入防护与 realp
       expect(labelGate.approved).toBe(false);
       expect(labelGate.reasonCode).toBe('INVALID_ROOT_CAUSE_CARD');
 
-      const local = recordLocalApproval({ stateStore, rootCauseCard: card, approvedBy: 'real-human' });
+      const local = recordLocalApproval({
+        stateStore,
+        rootCauseCard: card,
+        approvedBy: 'real-human',
+      });
       expect(local.ok).toBe(false);
       expect(local.reasonCode).toBe('INVALID_ROOT_CAUSE_CARD');
     }
@@ -625,7 +735,11 @@ describe('安全审查加固：createdAt 强校验、参数注入防护与 realp
       rootCauseHash: noCreatedCard.rootCauseHash,
     });
     expect(
-      verifyGate1Approval({ ticketId: noCreatedCard.ticketId, rootCauseCard: noCreatedCard, stateStore }).approved
+      verifyGate1Approval({
+        ticketId: noCreatedCard.ticketId,
+        rootCauseCard: noCreatedCard,
+        stateStore,
+      }).approved
     ).toBe(false);
 
     const { repoDir, worktreeBaseDir } = await makeTempGitRepo();
@@ -653,7 +767,12 @@ describe('安全审查加固：createdAt 强校验、参数注入防护与 realp
 
     for (const badRef of ['--upload-pack=touch /tmp/pwn', '-b main', 'HEAD; touch pwn']) {
       await expect(
-        createSandboxWorktree({ repoRoot: repoDir, ticketId: 'inj-ref', baseRef: badRef, baseDir: worktreeBaseDir })
+        createSandboxWorktree({
+          repoRoot: repoDir,
+          ticketId: 'inj-ref',
+          baseRef: badRef,
+          baseDir: worktreeBaseDir,
+        })
       ).rejects.toThrow();
     }
 
@@ -669,51 +788,66 @@ describe('安全审查加固：createdAt 强校验、参数注入防护与 realp
     // 默认 pushBranch 实现通过 runner 以参数数组 + '--' 执行，不拼接 shell
     const pushCalls = [];
     const recordingRunner = async (cmd, args, opts) => {
-      if (cmd === 'git' && Array.isArray(args) && args[0] === 'push') {
+      if (cmd === 'git' && Array.isArray(args) && args.includes('push')) {
         pushCalls.push(args);
         return { code: 0, stdout: '', stderr: '', timedOut: false };
       }
       return runCommand(cmd, args, opts);
     };
     const prSpy = vi.fn(async () => ({ prUrl: 'https://example.invalid/pull/1', prNumber: 1 }));
-    const res = await runDefectSandboxFix({
-      ticket: { ticketId: card.ticketId },
-      rootCauseCard: card,
-      repoRoot: repoDir,
-      worktreeBaseDir,
-      linkNodeModules: false,
-      stateStore,
-      runner: recordingRunner,
-      testCommand: [process.execPath, '--test'],
-      gateCommands: [],
-      allowRemotePr: true,
-      env: { ...process.env, DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' },
-      generateReproductionTests: () => [{ path: 'test/repro.test.mjs', content: RED_TEST_CONTENT }],
-      generateFixPatch: () => [{ path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' }],
-      createPullRequest: prSpy,
-    }, 30_000);
+    const res = await runDefectSandboxFix(
+      {
+        ticket: { ticketId: card.ticketId },
+        rootCauseCard: card,
+        repoRoot: repoDir,
+        worktreeBaseDir,
+        linkNodeModules: false,
+        stateStore,
+        runner: recordingRunner,
+        testCommand: [process.execPath, '--test'],
+        gateCommands: [],
+        allowRemotePr: true,
+        env: { ...process.env, DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' },
+        generateReproductionTests: () => [
+          { path: 'test/repro.test.mjs', content: RED_TEST_CONTENT },
+        ],
+        generateFixPatch: () => [
+          { path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' },
+        ],
+        createPullRequest: prSpy,
+      },
+      30_000
+    );
     expect(res.outcome).toBe('pr_created');
     expect(pushCalls).toHaveLength(1);
-    expect(pushCalls[0]).toEqual(['push', '-u', '--', 'origin', res.branch]);
+    expect(pushCalls[0].slice(-5)).toEqual(['push', '-u', '--', 'origin', res.branch]);
+    expect(JSON.stringify(pushCalls)).not.toContain('extraheader');
 
     // 恶意 remote（以 - 开头试图注入 flag）直接拒绝且绝不调用 git push
-    const resBadRemote = await runDefectSandboxFix({
-      ticket: { ticketId: card.ticketId },
-      rootCauseCard: card,
-      repoRoot: repoDir,
-      worktreeBaseDir,
-      linkNodeModules: false,
-      stateStore,
-      runner: recordingRunner,
-      remote: '--upload-pack=touch /tmp/pwn',
-      testCommand: [process.execPath, '--test'],
-      gateCommands: [],
-      allowRemotePr: true,
-      env: { ...process.env, DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' },
-      generateReproductionTests: () => [{ path: 'test/repro.test.mjs', content: RED_TEST_CONTENT }],
-      generateFixPatch: () => [{ path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' }],
-      createPullRequest: prSpy,
-    }, 30_000);
+    const resBadRemote = await runDefectSandboxFix(
+      {
+        ticket: { ticketId: card.ticketId },
+        rootCauseCard: card,
+        repoRoot: repoDir,
+        worktreeBaseDir,
+        linkNodeModules: false,
+        stateStore,
+        runner: recordingRunner,
+        remote: '--upload-pack=touch /tmp/pwn',
+        testCommand: [process.execPath, '--test'],
+        gateCommands: [],
+        allowRemotePr: true,
+        env: { ...process.env, DEFECT_TRIAGE_ENABLE_REMOTE_PR: '1' },
+        generateReproductionTests: () => [
+          { path: 'test/repro.test.mjs', content: RED_TEST_CONTENT },
+        ],
+        generateFixPatch: () => [
+          { path: 'src/calc.mjs', content: 'export function sum(a, b) { return a + b; }\n' },
+        ],
+        createPullRequest: prSpy,
+      },
+      30_000
+    );
     expect(resBadRemote.outcome).toBe('remote_pr_failed');
     expect(pushCalls).toHaveLength(1);
   }, 60000);
@@ -726,13 +860,17 @@ describe('安全审查加固：createdAt 强校验、参数注入防护与 realp
     // 1. worktreePath 为指向主仓库（或其子目录）的符号链接：cleanup 拒绝清理
     const linkToRepo = path.join(outer, 'link-to-repo');
     fs.symlinkSync(repoDir, linkToRepo, 'dir');
-    await expect(cleanupSandboxWorktree({ repoRoot: repoDir, worktreePath: linkToRepo })).rejects.toThrow(/Refused/);
+    await expect(
+      cleanupSandboxWorktree({ repoRoot: repoDir, worktreePath: linkToRepo })
+    ).rejects.toThrow(/Refused/);
 
     const subDirInRepo = path.join(repoDir, 'some-subdir');
     fs.mkdirSync(subDirInRepo);
     const linkToSubdir = path.join(outer, 'link-to-subdir');
     fs.symlinkSync(subDirInRepo, linkToSubdir, 'dir');
-    await expect(cleanupSandboxWorktree({ repoRoot: repoDir, worktreePath: linkToSubdir })).rejects.toThrow(/Refused/);
+    await expect(
+      cleanupSandboxWorktree({ repoRoot: repoDir, worktreePath: linkToSubdir })
+    ).rejects.toThrow(/Refused/);
     expect(fs.existsSync(subDirInRepo)).toBe(true);
 
     // 2. worktreePath 本身是指向外部临时真目录的符号链接：git worktree remove 失败后也不跟随符号链接删外部目录
@@ -750,11 +888,18 @@ describe('安全审查加固：createdAt 强校验、参数注入防护与 realp
     const linkBaseDir = path.join(outer, 'link-base-dir');
     fs.symlinkSync(baseDirInRepo, linkBaseDir, 'dir');
     await expect(
-      createSandboxWorktree({ repoRoot: repoDir, ticketId: 'sym-base', baseDir: linkBaseDir, linkNodeModules: false })
+      createSandboxWorktree({
+        repoRoot: repoDir,
+        ticketId: 'sym-base',
+        baseDir: linkBaseDir,
+        linkNodeModules: false,
+      })
     ).rejects.toThrow(/Refused/);
     expect(fs.readdirSync(baseDirInRepo)).toEqual([]);
 
-    expect(fs.readFileSync(path.join(repoDir, 'src', 'calc.mjs'), 'utf8')).toContain('return a - b;');
+    expect(fs.readFileSync(path.join(repoDir, 'src', 'calc.mjs'), 'utf8')).toContain(
+      'return a - b;'
+    );
     expect(git(repoDir, ['status', '--porcelain']).trim()).toBe('');
   });
 

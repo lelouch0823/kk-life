@@ -57,6 +57,9 @@ jobs:
       - name: Run ESLint (src / shared / functions / scripts / test)
         run: pnpm lint
 
+      - name: Lint repository tools
+        run: pnpm exec eslint tools
+
       - name: Run TypeScript & minisales checks
         run: |
           pnpm typecheck:frontend

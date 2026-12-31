@@ -90,15 +90,29 @@ export function createImageEmbeddingProvider(config, env = {}) {
           throw new AppError('Workers AI 绑定未就绪', 503, 'VISUAL_AI_BINDING_MISSING');
         }
         const dataUri = `data:${mimeType};base64,${bytesToBase64(imageBytes)}`;
-        const response = await env.AI.run(config.modelId, {
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'image', image: dataUri }],
-            },
-          ],
-          dimensions: config.dimensions,
+        let timer = null;
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new AppError('视觉向量计算超时', 504, 'VISUAL_EMBEDDING_TIMEOUT'));
+          }, EXTERNAL_EMBED_TIMEOUT_MS);
         });
+        let response;
+        try {
+          response = await Promise.race([
+            env.AI.run(config.modelId, {
+              messages: [
+                {
+                  role: 'user',
+                  content: [{ type: 'image', image: dataUri }],
+                },
+              ],
+              dimensions: config.dimensions,
+            }),
+            timeoutPromise,
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
         return finalizeEmbedding(extractFloatVector(response), config.dimensions);
       },
     };

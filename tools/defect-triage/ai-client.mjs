@@ -16,7 +16,21 @@ function isPrivateIpv4(hostname) {
   if (a === 169 && b === 254) return true;
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   return false;
+}
+
+function ipv4FromHexGroups(groups) {
+  if (
+    !Array.isArray(groups) ||
+    groups.length !== 2 ||
+    !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))
+  ) {
+    return null;
+  }
+  const hi = parseInt(groups[0], 16);
+  const lo = parseInt(groups[1], 16);
+  return [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.');
 }
 
 function isUnsafeIpv6(hostname) {
@@ -33,13 +47,20 @@ function isUnsafeIpv6(hostname) {
   if (h.startsWith('::ffff:')) {
     const tail = h.slice('::ffff:'.length);
     if (tail.includes('.')) return isPrivateIpv4(tail);
-    const groups = tail.split(':');
-    if (groups.length === 2 && groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) {
-      const hi = parseInt(groups[0], 16);
-      const lo = parseInt(groups[1], 16);
-      const ip = [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.');
-      return isPrivateIpv4(ip);
-    }
+    const ip = ipv4FromHexGroups(tail.split(':'));
+    if (ip) return isPrivateIpv4(ip);
+  }
+  // NAT64 64:ff9b::/96（含其内嵌私网 IPv4 一律按非公网地址拒绝）
+  if (h.startsWith('64:ff9b:') || h.startsWith('0064:ff9b:')) {
+    return true;
+  }
+  // IPv4-compatible ::/96（如 [::7f00:1] 内嵌 127.0.0.1）提取末 32 位还原检查
+  if (h.startsWith('::')) {
+    const tail = h.slice(2);
+    if (tail.includes('.')) return isPrivateIpv4(tail);
+    const parts = tail.split(':').filter(Boolean);
+    const ip = ipv4FromHexGroups(parts.slice(-2));
+    if (ip) return isPrivateIpv4(ip);
   }
   return false;
 }
@@ -93,55 +114,70 @@ export function createHttpAiClient({
   fetchImpl = fetch,
   temperature = 0.1,
 } = {}) {
-  return async function aiClient(messages, { signal } = {}) {
+  return async function aiClient(messages, { signal, timeoutMs: callTimeoutMs } = {}) {
     if (!apiKey || !apiUrl || !model) {
       throw new Error('AI_CLIENT_NOT_CONFIGURED');
     }
     const base = assertSafeAiEndpoint(apiUrl);
+    const defaultBudget = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15_000;
+    const budget =
+      Number(callTimeoutMs) > 0 ? Math.min(defaultBudget, Number(callTimeoutMs)) : defaultBudget;
 
     const timeoutSignal =
       typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-        ? AbortSignal.timeout(timeoutMs)
+        ? AbortSignal.timeout(budget)
         : null;
     let combinedSignal = timeoutSignal || undefined;
     if (signal && timeoutSignal) {
       combinedSignal =
-        typeof AbortSignal.any === 'function'
-          ? AbortSignal.any([signal, timeoutSignal])
-          : signal;
+        typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeoutSignal]) : signal;
     } else if (signal) {
       combinedSignal = signal;
     }
 
-    const res = await fetchImpl(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature,
-        stream: false,
-      }),
-      redirect: 'manual',
-      signal: combinedSignal,
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('AI_REQUEST_TIMEOUT'));
+      }, budget);
     });
 
-    if (!res || res.status < 200 || res.status >= 300) {
-      try {
-        if (res?.body && typeof res.body.cancel === 'function') {
-          await res.body.cancel();
-        }
-      } catch {
-        // 忽略 cancel 失败
-      }
-      throw new Error(`AI_HTTP_${res?.status ?? 'UNKNOWN'}`);
-    }
+    try {
+      const res = await Promise.race([
+        fetchImpl(`${base}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            model,
+            messages,
+            temperature,
+            stream: false,
+          }),
+          redirect: 'manual',
+          signal: combinedSignal,
+        }),
+        timeoutPromise,
+      ]);
 
-    const data = await res.json();
-    return String(data?.choices?.[0]?.message?.content || '');
+      if (!res || res.status < 200 || res.status >= 300) {
+        try {
+          if (res?.body && typeof res.body.cancel === 'function') {
+            await res.body.cancel();
+          }
+        } catch {
+          // 忽略 cancel 失败
+        }
+        throw new Error(`AI_HTTP_${res?.status ?? 'UNKNOWN'}`);
+      }
+
+      const data = await res.json();
+      return String(data?.choices?.[0]?.message?.content || '');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   };
 }
 

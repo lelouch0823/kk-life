@@ -1,7 +1,7 @@
 <template>
-  <!-- 加载失败且无任何缓存数据：轻量错误卡 + 重试 -->
+  <!-- 加载失败且无任何已加载数据：轻量错误卡 + 重试 -->
   <section
-    v-if="!precheckData && error"
+    v-if="!hasLoadedOnce && error"
     class="space-y-3 rounded-2xl border border-(--border-color) bg-(--bg-card) p-4"
     data-testid="order-preorder-triage-panel-error"
   >
@@ -12,7 +12,7 @@
       </h3>
     </div>
     <p class="text-xs text-(--text-secondary)">
-      {{ t('order.precheck.triage.loadFailed', '预审信息加载失败') }}：{{ error }}
+      {{ t('order.precheck.triage.loadFailed', '预审信息加载失败') }} - {{ error }}
     </p>
     <AppButton
       type="button"
@@ -20,7 +20,7 @@
       variant="surface"
       :loading="loading"
       data-testid="triage-precheck-retry"
-      @click="load"
+      @click="load()"
     >
       {{ t('common.retry', '重试') }}
     </AppButton>
@@ -28,7 +28,7 @@
 
   <!-- 初次加载中且尚无数据：不打断详情页 -->
   <section
-    v-else-if="!precheckData && loading"
+    v-else-if="!hasLoadedOnce && loading"
     class="rounded-2xl border border-(--border-color) bg-(--bg-card) p-4"
     data-testid="order-preorder-triage-panel-loading"
   >
@@ -39,7 +39,7 @@
   </section>
 
   <section
-    v-else-if="precheckData"
+    v-else-if="hasLoadedOnce"
     class="space-y-4 rounded-2xl border border-(--border-color) bg-(--bg-card) p-4 sm:p-5"
     data-testid="order-preorder-triage-panel"
   >
@@ -56,7 +56,7 @@
         variant="ghost"
         :loading="loading"
         :aria-label="t('order.precheck.reload', '刷新预审')"
-        @click="load"
+        @click="load()"
       >
         <template #icon-left>
           <AppIcon name="arrow-path" class="size-3.5" aria-hidden="true" />
@@ -65,10 +65,48 @@
       </AppButton>
     </div>
 
-    <!-- 阶段一：确定性规则复核 -->
-    <PreorderRulePrecheckSummary :result="precheckData" :adoptable="false" />
+    <!-- 队列模式工具条：状态筛选 + 总数 + 刷新 -->
+    <div
+      v-if="!props.orderId"
+      class="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-(--border-color) p-3"
+      data-testid="triage-queue-toolbar"
+    >
+      <div class="w-full sm:w-52" data-testid="triage-queue-status-filter">
+        <Select
+          :model-value="queueStatus"
+          :options="queueStatusOptions"
+          :label="t('order.precheck.triage.queueStatusLabel', '状态筛选')"
+          size="sm"
+          @update:model-value="handleQueueStatusChange"
+        />
+      </div>
+      <div class="flex items-center gap-3">
+        <span class="text-xs text-(--text-secondary)" data-testid="triage-queue-total">
+          {{ t('order.precheck.triage.queueTotal', '共 {count} 条', { count: queueTotal }) }}
+        </span>
+        <AppButton
+          type="button"
+          size="sm"
+          variant="surface"
+          :loading="loading"
+          data-testid="triage-queue-refresh"
+          @click="load()"
+        >
+          {{ t('order.precheck.reload', '刷新预审') }}
+        </AppButton>
+      </div>
+    </div>
 
-    <!-- 阶段二：视觉归并（仅对有成本/采购权限角色可见） -->
+    <p v-if="error" class="text-xs text-warning" data-testid="triage-inline-error">{{ error }}</p>
+
+    <!-- 阶段一：确定性规则复核（仅订单内嵌模式展示） -->
+    <PreorderRulePrecheckSummary
+      v-if="props.orderId && precheckData"
+      :result="precheckData"
+      :adoptable="false"
+    />
+
+    <!-- 阶段二：视觉归并 -->
     <div v-if="showVisualTriage" class="space-y-3" data-testid="visual-triage-section">
       <div class="flex items-center gap-2 border-t border-(--border-color) pt-3">
         <AppIcon name="link" class="size-3.5 text-(--text-secondary)" aria-hidden="true" />
@@ -77,20 +115,63 @@
         </h4>
       </div>
 
+      <p
+        v-if="props.orderId && precheckData?.visualTriageSummary?.capped"
+        class="rounded-lg border border-warning/30 bg-(--color-warning-bg) px-3 py-2 text-xs text-warning"
+        data-testid="triage-capped-notice"
+      >
+        {{
+          t(
+            'order.precheck.triage.cappedNotice',
+            '另有 {count} 行无标带图商品暂未生成自动预审卡片（单次处理预算上限保护）',
+            { count: precheckData.visualTriageSummary.untrackedUnboundImageLines || 0 }
+          )
+        }}
+      </p>
+
+      <div
+        v-if="displayTriageItems.length === 0"
+        class="rounded-xl border border-dashed border-(--border-color) px-3 py-6 text-center text-xs text-(--text-secondary)"
+        data-testid="triage-queue-empty"
+      >
+        {{ t('order.precheck.triage.queueEmpty', '暂无待处理视觉归并项') }}
+      </div>
+
       <article
-        v-for="item in precheckData.visualTriage"
+        v-for="item in preparedItems"
         :key="item.id"
         :data-testid="`triage-item-${item.id}`"
         class="space-y-3 rounded-xl border border-(--border-color) bg-(--bg-muted)/40 p-3.5"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="min-w-0">
+            <p
+              v-if="!props.orderId"
+              class="text-xs font-semibold text-(--color-primary-text)"
+              :data-testid="`triage-order-ref-${item.id}`"
+            >
+              {{
+                t('order.precheck.triage.queueOrderLabel', '订单 {orderNo}', {
+                  orderNo: item.orderNo || item.orderId || '-',
+                })
+              }}
+              <span v-if="item.storeName" class="ml-1 font-normal text-(--text-secondary)">
+                · {{ item.storeName }}
+              </span>
+            </p>
             <p class="truncate text-xs font-semibold text-(--text-main) sm:text-sm">
-              {{ item.line?.snapshotName || item.line?.snapshotSku || item.orderLineId }}
+              {{
+                item.line?.snapshotName ||
+                item.line?.snapshotSku ||
+                item.orderLineId ||
+                t('order.precheck.unnamedLine', '未命名商品')
+              }}
             </p>
             <p class="text-[11px] text-(--text-secondary)">
               <span v-if="item.line?.snapshotSku">{{ item.line.snapshotSku }} · </span>
-              {{ t('order.precheck.quantityUnit', '数量 {qty}', { qty: item.line?.orderedQty || 0 }) }}
+              {{
+                t('order.precheck.quantityUnit', '数量 {qty}', { qty: item.line?.orderedQty || 0 })
+              }}
             </p>
           </div>
           <span
@@ -102,13 +183,33 @@
           </span>
         </div>
 
+        <div
+          v-if="item.clues?.sameImageOrderCount > 0"
+          class="rounded-lg border border-(--border-color) bg-(--bg-muted) px-3 py-2 text-[11px] text-(--text-secondary)"
+          :data-testid="`triage-same-image-${item.id}`"
+        >
+          {{
+            t('order.precheck.triage.sameImageHint', '同图预订单共 {count} 笔', {
+              count: item.clues.sameImageOrderCount,
+            })
+          }}
+          <template v-if="sameImageOrderNos(item).length > 0">
+            ({{ sameImageOrderNos(item).join(', ') }})
+          </template>
+        </div>
+
         <!-- pending：异步检索中 -->
         <div v-if="item.status === 'pending'" class="space-y-2.5">
           <div
             class="flex items-center gap-2 rounded-lg bg-(--bg-muted) px-3 py-2 text-xs text-(--text-secondary)"
           >
             <AppIcon name="clock" class="size-3.5 shrink-0" aria-hidden="true" />
-            <span>{{ t('order.precheck.triage.pendingHint', '系统正在异步检索相似历史款，可稍后查看或手动重跑。') }}</span>
+            <span>{{
+              t(
+                'order.precheck.triage.pendingHint',
+                '系统正在异步检索相似历史款，可稍后查看或手动重跑。'
+              )
+            }}</span>
           </div>
           <div v-if="canAct" class="flex flex-wrap gap-2">
             <AppButton
@@ -136,19 +237,34 @@
             <div class="space-y-1">
               <p v-if="item.confidenceTier === 'high'">
                 {{
-                  t('order.precheck.triage.highConfidenceHint', '高置信匹配历史款，Top 相似度 {score}%', {
-                    score: formatScore(item.topScore),
-                  })
+                  t(
+                    'order.precheck.triage.highConfidenceHint',
+                    '高置信匹配历史款，Top 相似度 {score}%',
+                    {
+                      score: formatScore(item.topScore),
+                    }
+                  )
                 }}
               </p>
               <p v-else-if="item.confidenceTier === 'medium'">
-                {{ t('order.precheck.triage.mediumConfidenceHint', '中等置信匹配，请肉眼对比以下候选款') }}
+                {{
+                  t(
+                    'order.precheck.triage.mediumConfidenceHint',
+                    '中等置信匹配，请肉眼对比以下候选款'
+                  )
+                }}
               </p>
               <template v-else>
                 <p>
-                  {{ t('order.precheck.triage.lowConfidenceHint', '低置信匹配，建议转新供应商寻源') }}
+                  {{
+                    t('order.precheck.triage.lowConfidenceHint', '低置信匹配，建议转新供应商寻源')
+                  }}
                 </p>
-                <p v-if="item.errorMessage" class="text-[11px] opacity-90" :data-testid="`triage-error-reason-${item.id}`">
+                <p
+                  v-if="item.errorMessage"
+                  class="text-[11px] opacity-90"
+                  :data-testid="`triage-error-reason-${item.id}`"
+                >
                   {{ errorReasonLabel(item.errorMessage) }}
                 </p>
               </template>
@@ -156,12 +272,12 @@
           </div>
 
           <div
-            v-if="visibleCandidates(item).length > 0"
+            v-if="item.preparedCandidates.length > 0"
             class="grid grid-cols-1 gap-3"
             :class="item.confidenceTier === 'medium' ? 'md:grid-cols-3' : ''"
           >
             <div
-              v-for="(candidate, index) in visibleCandidates(item)"
+              v-for="(candidate, index) in item.preparedCandidates"
               :key="candidate.productId"
               :data-testid="`triage-candidate-${item.id}-${candidate.productId}`"
               class="space-y-2.5 rounded-xl border border-(--border-color) bg-(--bg-card) p-3"
@@ -187,7 +303,7 @@
                 <div class="min-w-0 flex-1 space-y-0.5 text-xs">
                   <p class="line-clamp-2 font-medium text-(--text-main)">{{ candidate.name }}</p>
                   <p class="text-[11px] text-(--text-secondary)">
-                    {{ candidate.sku || '-' }}
+                    {{ candidate.displaySku || '-' }}
                     <span v-if="candidate.brand"> · {{ candidate.brand }}</span>
                   </p>
                   <p class="text-[11px] font-medium text-(--color-primary-text)">
@@ -202,21 +318,22 @@
 
               <Select
                 v-if="candidate.variants && candidate.variants.length > 0"
-                :model-value="selectedVariantByCandidate[variantMapKey(item, candidate)] || ''"
+                :model-value="candidate.activeVariantId"
                 :options="variantOptions(candidate)"
                 :label="t('order.precheck.triage.selectVariantLabel', '规格变体')"
                 size="sm"
+                :data-testid="`triage-variant-select-${item.id}-${candidate.productId}`"
                 @update:model-value="(val) => setSelectedVariant(item, candidate, val)"
               />
 
               <div class="space-y-1 text-[11px] text-(--text-secondary)">
                 <p>
-                  <template v-if="candidate.clues?.purchase?.lastPurchasePrice != null">
+                  <template v-if="candidate.activeClues?.purchase?.lastPurchasePrice != null">
                     {{
                       t('order.precheck.triage.lastPurchasePrice', '最近采购价 {price}', {
                         price: formatPrice(
-                          candidate.clues.purchase.lastPurchasePrice,
-                          candidate.clues.purchase.currency
+                          candidate.activeClues.purchase.lastPurchasePrice,
+                          candidate.activeClues.purchase.currency
                         ),
                       })
                     }}
@@ -224,44 +341,64 @@
                   <template v-else>
                     {{ t('order.precheck.triage.noPurchasePrice', '暂无历史采购价') }}
                   </template>
-                  <template v-if="candidate.clues?.purchase?.minPurchasePrice != null">
+                  <template v-if="candidate.activeClues?.purchase?.minPurchasePrice != null">
                     ·
                     {{
                       t('order.precheck.triage.minPurchasePrice', '历史最低 {price}', {
                         price: formatPrice(
-                          candidate.clues.purchase.minPurchasePrice,
-                          candidate.clues.purchase.currency
+                          candidate.activeClues.purchase.minPurchasePrice,
+                          candidate.activeClues.purchase.currency
                         ),
                       })
                     }}
                   </template>
                 </p>
                 <p>
-                  {{ candidate.clues?.purchase?.supplierName || t('order.precheck.triage.unknownSupplier', '未知供应商') }}
-                  <span v-if="candidate.clues?.purchase?.supplierCode">
-                    ({{ candidate.clues.purchase.supplierCode }})
+                  {{
+                    candidate.activeClues?.purchase?.supplierName ||
+                    t('order.precheck.triage.unknownSupplier', '未知供应商')
+                  }}
+                  <span v-if="candidate.activeClues?.purchase?.supplierCode">
+                    ({{ candidate.activeClues.purchase.supplierCode }})
                   </span>
                 </p>
                 <p>
                   {{
-                    t('order.precheck.triage.stockClue', '全局可用 {available} · 他店共享现货 {peer}', {
-                      available: candidate.clues?.inventory?.globalAvailable ?? 0,
-                      peer: candidate.clues?.inventory?.peerStoreStock ?? 0,
+                    t(
+                      'order.precheck.triage.stockClue',
+                      '全局可用 {available} · 他店共享现货 {peer}',
+                      {
+                        available: candidate.activeClues?.inventory?.globalAvailable ?? 0,
+                        peer: candidate.activeClues?.inventory?.peerStoreStock ?? 0,
+                      }
+                    )
+                  }}
+                </p>
+                <p v-if="candidate.activeAvailableQty != null">
+                  {{
+                    t('order.precheck.triage.availableQtyLabel', '当前规格现货 {qty}', {
+                      qty: candidate.activeAvailableQty,
                     })
                   }}
                 </p>
                 <p>
                   {{
                     t('order.precheck.triage.mergeClue', '{orders} 笔待采订单 · 共 {qty} 件待采', {
-                      orders: candidate.clues?.merge?.orderCount ?? 0,
-                      qty: candidate.clues?.merge?.totalUnmetQty ?? 0,
+                      orders: candidate.activeClues?.merge?.orderCount ?? 0,
+                      qty: candidate.activeClues?.merge?.totalUnmetQty ?? 0,
                     })
                   }}
                 </p>
-                <ul v-if="mergeSamples(candidate).length > 0" class="space-y-0.5 pl-3">
-                  <li v-for="sample in mergeSamples(candidate)" :key="`${sample.orderId}-${sample.storeId}`">
-                    {{ sample.orderNo }}<span v-if="sample.storeName">（{{ sample.storeName }}）</span> ·
-                    {{ t('order.precheck.quantityUnit', '数量 {qty}', { qty: sample.quantity || 0 }) }}
+                <ul v-if="mergeSamples(candidate.activeClues).length > 0" class="space-y-0.5 pl-3">
+                  <li
+                    v-for="sample in mergeSamples(candidate.activeClues)"
+                    :key="`${sample.orderId}-${sample.storeId}`"
+                  >
+                    {{ sample.orderNo
+                    }}<span v-if="sample.storeName"> ({{ sample.storeName }})</span> ·
+                    {{
+                      t('order.precheck.quantityUnit', '数量 {qty}', { qty: sample.quantity || 0 })
+                    }}
                   </li>
                 </ul>
               </div>
@@ -282,10 +419,10 @@
             </div>
           </div>
 
-          <div v-if="item.confidenceTier === 'low' && canAct" class="flex flex-wrap gap-2">
+          <div v-if="canAct" class="flex flex-wrap gap-2">
             <AppButton
               type="button"
-              variant="primary"
+              :variant="item.confidenceTier === 'low' ? 'primary' : 'surface'"
               size="sm"
               :loading="actionKey === `${item.id}:sourcing`"
               :disabled="Boolean(actionKey)"
@@ -326,8 +463,12 @@
             }}
             <span v-if="item.reviewedAt"> · {{ formatReviewTime(item.reviewedAt) }}</span>
           </p>
-          <p v-if="item.reviewedBy">
-            {{ t('order.precheck.triage.reviewedByLabel', '处理人：{actor}', { actor: item.reviewedBy }) }}
+          <p v-if="reviewedByDisplay(item.reviewedBy)">
+            {{
+              t('order.precheck.triage.reviewedByLabel', '处理人：{actor}', {
+                actor: reviewedByDisplay(item.reviewedBy),
+              })
+            }}
           </p>
           <p v-if="item.reviewNote">{{ item.reviewNote }}</p>
         </div>
@@ -343,21 +484,63 @@
             {{ t('order.precheck.triage.sourcingConfirmedBadge', '已确认转新供应商寻源') }}
           </p>
           <p v-if="item.reviewedBy || item.reviewedAt">
-            <span v-if="item.reviewedBy">
-              {{ t('order.precheck.triage.reviewedByLabel', '处理人：{actor}', { actor: item.reviewedBy }) }}
+            <span v-if="reviewedByDisplay(item.reviewedBy)">
+              {{
+                t('order.precheck.triage.reviewedByLabel', '处理人：{actor}', {
+                  actor: reviewedByDisplay(item.reviewedBy),
+                })
+              }}
             </span>
             <span v-if="item.reviewedBy && item.reviewedAt"> · </span>
             <span v-if="item.reviewedAt">{{ formatReviewTime(item.reviewedAt) }}</span>
           </p>
           <p v-if="item.reviewNote">{{ item.reviewNote }}</p>
         </div>
+
+        <AppInput
+          v-if="canAct && (item.status === 'ready' || item.status === 'pending')"
+          v-model="noteByResultId[item.id]"
+          size="sm"
+          :placeholder="t('order.precheck.triage.notePlaceholder', '备注（可选）')"
+          :aria-label="t('order.precheck.triage.notePlaceholder', '备注（可选）')"
+          :data-testid="`triage-note-${item.id}`"
+        />
       </article>
+
+      <!-- 队列模式分页 -->
+      <div
+        v-if="!props.orderId && queueTotal > queueLimit"
+        class="flex items-center justify-between gap-2 pt-1 text-xs text-(--text-secondary)"
+        data-testid="triage-queue-pagination"
+      >
+        <AppButton
+          type="button"
+          size="sm"
+          variant="surface"
+          :disabled="queuePage <= 1 || loading"
+          data-testid="triage-queue-prev"
+          @click="queuePage = Math.max(1, queuePage - 1)"
+        >
+          {{ t('order.precheck.triage.prevPage', '上一页') }}
+        </AppButton>
+        <span>{{ queuePage }} / {{ Math.max(1, Math.ceil(queueTotal / queueLimit)) }}</span>
+        <AppButton
+          type="button"
+          size="sm"
+          variant="surface"
+          :disabled="queuePage * queueLimit >= queueTotal || loading"
+          data-testid="triage-queue-next"
+          @click="queuePage = queuePage + 1"
+        >
+          {{ t('order.precheck.triage.nextPage', '下一页') }}
+        </AppButton>
+      </div>
     </div>
   </section>
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import { useI18n } from '@/composables/useI18n';
 import { useToast } from '@/composables/useToast';
 import { useRequestAdapters } from '@/composables/useRequestAdapters';
@@ -365,19 +548,20 @@ import { API } from '@/utils/constants';
 import { extractErrorMessage } from '@/utils/api-helpers';
 import { createIdempotencyKey } from '@/utils/idempotency';
 import AppButton from '@/components/ui/AppButton.vue';
+import AppInput from '@/components/ui/AppInput.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import Select from '@/components/ui/Select.vue';
 import PreorderRulePrecheckSummary from './PreorderRulePrecheckSummary.vue';
 
 const props = defineProps({
-  orderId: { type: String, required: true },
+  orderId: { type: String, default: '' },
   orderUpdatedAt: { type: [Number, String], default: null },
   canManage: { type: Boolean, default: false },
 });
 
 const emit = defineEmits(['refresh-order']);
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { addToast } = useToast();
 const { requestAuth } = useRequestAdapters();
 
@@ -385,56 +569,176 @@ const loading = ref(false);
 const actionKey = ref('');
 const error = ref('');
 const precheckData = ref(null);
+const hasLoadedOnce = ref(false);
+const queueItems = ref([]);
+const queueStatus = ref('');
+const queuePage = ref(1);
+const queueTotal = ref(0);
+const queueLimit = 20;
+const noteByResultId = reactive({});
 const selectedVariantByCandidate = reactive({});
 let loadSeq = 0;
+let lastLocalLoadAt = 0;
+let pollTimer = null;
+let abortController = null;
+let disposed = false;
 
 const canAct = computed(() =>
-  Boolean(props.canManage || precheckData.value?.permissions?.canManageTriage)
+  props.orderId
+    ? Boolean(props.canManage || precheckData.value?.permissions?.canManageTriage)
+    : true
 );
 
-const showVisualTriage = computed(() =>
-  Boolean(
-    precheckData.value?.visualTriageVisible &&
-      Array.isArray(precheckData.value?.visualTriage) &&
-      precheckData.value.visualTriage.length > 0
-  )
+const displayTriageItems = computed(() => {
+  if (props.orderId) {
+    return Array.isArray(precheckData.value?.visualTriage) ? precheckData.value.visualTriage : [];
+  }
+  return Array.isArray(queueItems.value) ? queueItems.value : [];
+});
+
+const showVisualTriage = computed(() => {
+  if (!props.orderId) return true;
+  return Boolean(
+    precheckData.value &&
+    precheckData.value.visualTriageVisible !== false &&
+    (displayTriageItems.value.length > 0 || !props.orderId)
+  );
+});
+
+const queueStatusOptions = computed(() => [
+  { value: '', label: t('order.precheck.triage.queueAllStatus', '全部状态') },
+  { value: 'pending', label: statusLabel('pending') },
+  { value: 'ready', label: statusLabel('ready') },
+  { value: 'linked', label: statusLabel('linked') },
+  { value: 'sourcing_confirmed', label: statusLabel('sourcing_confirmed') },
+]);
+
+const variantMapKey = (item, candidate) => `${item.id}:${candidate.productId}`;
+
+const syncSelectedVariants = (items) => {
+  for (const item of items || []) {
+    for (const candidate of item?.candidates || []) {
+      const key = variantMapKey(item, candidate);
+      if (!selectedVariantByCandidate[key]) {
+        selectedVariantByCandidate[key] =
+          candidate.variantId || candidate.variants?.[0]?.variantId || '';
+      }
+    }
+  }
+};
+
+const getActiveCandidateVariant = (item, candidate) => {
+  const variants = Array.isArray(candidate?.variants) ? candidate.variants : [];
+  const selectedId =
+    selectedVariantByCandidate[variantMapKey(item, candidate)] || candidate?.variantId;
+  return variants.find((v) => v?.variantId === selectedId) || variants[0] || null;
+};
+
+const visibleCandidates = (item) => {
+  const list = Array.isArray(item?.candidates) ? item.candidates : [];
+  if (item?.confidenceTier === 'high') return list;
+  return list.slice(0, 3);
+};
+
+const preparedItems = computed(() =>
+  displayTriageItems.value.map((item) => ({
+    ...item,
+    preparedCandidates: visibleCandidates(item).map((candidate) => {
+      const activeVariant = getActiveCandidateVariant(item, candidate);
+      return {
+        ...candidate,
+        activeVariantId:
+          selectedVariantByCandidate[variantMapKey(item, candidate)] ||
+          candidate.variantId ||
+          candidate.variants?.[0]?.variantId ||
+          '',
+        displaySku: activeVariant?.sku || candidate.sku || '',
+        activeClues: activeVariant?.clues || candidate.clues || {},
+        activeAvailableQty: activeVariant?.availableQuantity ?? candidate.availableQuantity ?? null,
+      };
+    }),
+  }))
 );
 
 const parseJsonBody = async (res) => {
   return res && typeof res.json === 'function' ? await res.json().catch(() => null) : res;
 };
 
-const load = async () => {
-  if (!props.orderId) return;
+const syncPolling = () => {
+  const hasPending = displayTriageItems.value.some((item) => item?.status === 'pending');
+  if (hasPending && pollTimer === null) {
+    pollTimer = setInterval(() => {
+      void load({ silent: true });
+    }, 5000);
+  } else if (!hasPending && pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+};
+
+const load = async (options = {}) => {
+  const silent = Boolean(options && typeof options === 'object' && options.silent === true);
+  if (disposed) return;
   const seq = ++loadSeq;
-  loading.value = true;
+  if (abortController) abortController.abort();
+  const controller = new AbortController();
+  abortController = controller;
+  if (!silent) loading.value = true;
   error.value = '';
   try {
-    const res = await requestAuth(API.MANAGE_ORDER_PRECHECK(props.orderId), { method: 'GET' });
-    const json = await parseJsonBody(res);
-    if (seq !== loadSeq) return;
-    if ((res && res.ok === false) || !json || json.success === false) {
-      throw new Error(json?.error || json?.message || t('common.networkError', '网络错误'));
-    }
-    const data = json.data || null;
-    precheckData.value = data;
-    if (Array.isArray(data?.visualTriage)) {
-      for (const item of data.visualTriage) {
-        for (const candidate of item.candidates || []) {
-          const key = variantMapKey(item, candidate);
-          if (!selectedVariantByCandidate[key]) {
-            selectedVariantByCandidate[key] =
-              candidate.variantId || candidate.variants?.[0]?.variantId || '';
-          }
-        }
+    if (props.orderId) {
+      const res = await requestAuth(API.MANAGE_ORDER_PRECHECK(props.orderId), {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      const json = await parseJsonBody(res);
+      if (seq !== loadSeq) return;
+      if ((res && res.ok === false) || !json || json.success === false) {
+        throw new Error(json?.error || json?.message || t('common.networkError', '网络错误'));
       }
+      const data = json.data || null;
+      precheckData.value = data;
+      queueItems.value = [];
+      if (Array.isArray(data?.visualTriage)) {
+        syncSelectedVariants(data.visualTriage);
+      }
+    } else {
+      const params = new URLSearchParams({
+        page: String(queuePage.value),
+        limit: String(queueLimit),
+      });
+      if (queueStatus.value) params.set('status', queueStatus.value);
+      const res = await requestAuth(`${API.MANAGE_PREORDER_TRIAGE}?${params.toString()}`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      const json = await parseJsonBody(res);
+      if (seq !== loadSeq) return;
+      if ((res && res.ok === false) || !json || json.success === false) {
+        throw new Error(json?.error || json?.message || t('common.networkError', '网络错误'));
+      }
+      const payload = json.data || {};
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      queueItems.value = items;
+      queueTotal.value = Number(payload.total ?? items.length) || 0;
+      precheckData.value = null;
+      syncSelectedVariants(items);
     }
+    hasLoadedOnce.value = true;
+    syncPolling();
   } catch (err) {
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq || controller.signal.aborted) return;
     error.value = extractErrorMessage(err, t('common.networkError', '网络错误'));
   } finally {
-    if (seq === loadSeq) loading.value = false;
+    if (seq === loadSeq && !silent) loading.value = false;
   }
+};
+
+const handleQueueStatusChange = (val) => {
+  const next = String(val || '');
+  if (next === queueStatus.value) return;
+  queueStatus.value = next;
+  if (queuePage.value !== 1) queuePage.value = 1;
 };
 
 onMounted(() => {
@@ -442,22 +746,58 @@ onMounted(() => {
 });
 
 watch(
-  () => [props.orderId, props.orderUpdatedAt],
+  () => props.orderId,
   (next, prev) => {
-    if (!prev || next[0] !== prev[0] || next[1] !== prev[1]) {
+    if (next !== prev) {
+      if (queuePage.value !== 1) queuePage.value = 1;
       void load();
     }
   }
 );
 
+watch(
+  () => props.orderUpdatedAt,
+  (next, prev) => {
+    if (!props.orderId || next === prev) return;
+    if (Date.now() - lastLocalLoadAt < 1500) return;
+    void load({ silent: true });
+  }
+);
+
+watch([queueStatus, queuePage], () => {
+  if (!props.orderId) void load();
+});
+
+onBeforeUnmount(() => {
+  disposed = true;
+  loadSeq += 1;
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  if (abortController) {
+    abortController.abort();
+    abortController = null;
+  }
+});
+
 const formatScore = (score) => (Number(score || 0) * 100).toFixed(1);
 
 const formatPrice = (val, currency) => `${currency ? `${currency} ` : ''}${val}`;
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const reviewedByDisplay = (value) => {
+  const text = String(value || '').trim();
+  if (!text || UUID_PATTERN.test(text)) return '';
+  return text;
+};
+
 const formatReviewTime = (ts) => {
   const date = new Date(Number(ts));
   if (Number.isNaN(date.getTime())) return String(ts);
-  return date.toLocaleString('zh-CN', { hour12: false });
+  const tag = String(locale?.value || 'zh-CN').startsWith('en') ? 'en-US' : 'zh-CN';
+  return date.toLocaleString(tag, { hour12: false });
 };
 
 const statusLabel = (status) => {
@@ -490,17 +830,13 @@ const confidenceBannerClass = (tier) => {
 };
 
 const errorReasonLabel = (code) => {
-  const key = `order.precheck.errorReason.${code}`;
-  return t(key, code);
+  if (code) {
+    const key = `order.precheck.errorReason.${code}`;
+    const text = t(key);
+    if (text && text !== key) return text;
+  }
+  return t('order.precheck.errorReason.VISUAL_SEARCH_UNAVAILABLE');
 };
-
-const visibleCandidates = (item) => {
-  const list = Array.isArray(item?.candidates) ? item.candidates : [];
-  if (item?.confidenceTier === 'high') return list;
-  return list.slice(0, 3);
-};
-
-const variantMapKey = (item, candidate) => `${item.id}:${candidate.productId}`;
 
 const variantOptions = (candidate) => {
   return (candidate?.variants || []).map((v) => {
@@ -519,9 +855,18 @@ const setSelectedVariant = (item, candidate, val) => {
   selectedVariantByCandidate[variantMapKey(item, candidate)] = String(val || '');
 };
 
-const mergeSamples = (candidate) => {
-  const list = candidate?.clues?.merge?.sampleOrders;
+const mergeSamples = (clues) => {
+  const list = clues?.merge?.sampleOrders;
   return Array.isArray(list) ? list.slice(0, 3) : [];
+};
+
+const sameImageOrderNos = (item) => {
+  const list = item?.clues?.sameImageOrders;
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((entry) => entry?.orderNo)
+    .filter((no) => typeof no === 'string' && no.trim())
+    .slice(0, 3);
 };
 
 const linkActionKey = (item, candidate) => `${item.id}:link:${candidate.productId}`;
@@ -555,8 +900,9 @@ const runWriteAction = async (key, url, body, successMessage) => {
       throw new Error(json?.error || json?.message || t('common.operationFailed', '操作失败'));
     }
     addToast({ message: successMessage, type: 'success' });
-    await load();
-    emit('refresh-order');
+    lastLocalLoadAt = Date.now();
+    await load({ silent: true });
+    if (props.orderId) emit('refresh-order');
   } catch (err) {
     addToast({
       message: extractErrorMessage(err, t('common.operationFailed', '操作失败')),
@@ -567,6 +913,11 @@ const runWriteAction = async (key, url, body, successMessage) => {
   }
 };
 
+const withNote = (item, extra) => {
+  const note = String(noteByResultId[item.id] || '').trim();
+  return note ? { ...extra, note } : { ...extra };
+};
+
 const confirmLink = (item, candidate) => {
   const variantId =
     selectedVariantByCandidate[variantMapKey(item, candidate)] ||
@@ -575,7 +926,10 @@ const confirmLink = (item, candidate) => {
     '';
   if (!candidate.productId || !variantId) {
     addToast({
-      message: extractErrorMessage(new Error(t('common.operationFailed', '操作失败')), t('common.operationFailed', '操作失败')),
+      message: extractErrorMessage(
+        new Error(t('common.operationFailed', '操作失败')),
+        t('common.operationFailed', '操作失败')
+      ),
       type: 'error',
     });
     return;
@@ -583,7 +937,7 @@ const confirmLink = (item, candidate) => {
   return runWriteAction(
     linkActionKey(item, candidate),
     API.MANAGE_PREORDER_TRIAGE_CONFIRM(item.id),
-    { productId: candidate.productId, variantId },
+    withNote(item, { productId: candidate.productId, variantId }),
     t('order.precheck.triage.linkSuccess', '已确认关联历史款并重算需求')
   );
 };
@@ -592,7 +946,7 @@ const confirmSourcing = (item) => {
   return runWriteAction(
     `${item.id}:sourcing`,
     API.MANAGE_PREORDER_TRIAGE_SOURCING(item.id),
-    {},
+    withNote(item, {}),
     t('order.precheck.triage.sourcingSuccess', '已确认转新供应商寻源')
   );
 };
@@ -601,7 +955,7 @@ const rerunItem = (item) => {
   return runWriteAction(
     `${item.id}:rerun`,
     API.MANAGE_PREORDER_TRIAGE_RERUN(item.id),
-    {},
+    withNote(item, {}),
     t('order.precheck.triage.rerunSuccess', '已重新提交视觉检索')
   );
 };

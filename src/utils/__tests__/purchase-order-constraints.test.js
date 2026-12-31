@@ -13,4 +13,11 @@ describe('purchase-order constraints (frontend)', () => {
     expect(invalid.valid).toBe(false);
     expect(invalid.suggestedQuantity).toBe(20);
   });
+
+  it('returns null suggestion when constraints have no integer solution', () => {
+    const invalid = validateOrderQuantity(1, { moq: 5, orderStep: 6, packSize: 4 });
+    expect(invalid.valid).toBe(false);
+    expect(invalid.suggestedQuantity).toBeNull();
+    expect(getSuggestedOrderQuantity(1, { moq: 5, orderStep: 6, packSize: 4 })).toBeNull();
+  });
 });

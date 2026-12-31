@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { createRealSqliteD1 } from '../../../../../../test/helpers/real-sqlite-d1.js';
 import procurementAdviceRoutes from '../procurement-advice.js';
@@ -11,6 +11,18 @@ const P_ID = 'prod-pa-1';
 const V_ID = 'var-pa-1';
 
 let db;
+let testKv;
+
+function createMemoryKv() {
+  const store = new Map();
+  return {
+    store,
+    get: vi.fn(async (key) => (store.has(key) ? store.get(key) : null)),
+    put: vi.fn(async (key, value) => {
+      store.set(key, value);
+    }),
+  };
+}
 
 const USERS = {
   buyer: {
@@ -61,7 +73,10 @@ async function requestAs(user, method, path, body = undefined, scopeOverride = u
   app.route('/api/manage/procurement-advice', procurementAdviceRoutes);
   app.onError((err, c) => {
     const status = err instanceof AppError ? err.statusCode : 500;
-    return c.json({ success: false, error: err.message, code: err.code || 'INTERNAL_ERROR' }, status);
+    return c.json(
+      { success: false, error: err.message, code: err.code || 'INTERNAL_ERROR' },
+      status
+    );
   });
 
   const tasks = [];
@@ -80,6 +95,8 @@ async function requestAs(user, method, path, body = undefined, scopeOverride = u
 
   const env = {
     DB: db,
+    KV: testKv,
+    AI_KV: testKv,
     AUTHZ_ENGINE: 'opa',
     AI_API_KEY: 'route-test-ai-key',
     AI_API_URL: 'https://llm-gateway.example.com/v1',
@@ -96,11 +113,15 @@ async function requestAs(user, method, path, body = undefined, scopeOverride = u
 beforeAll(async () => {
   db = createRealSqliteD1({ applyMigrations: true, foreignKeys: true });
   await db
-    .prepare('INSERT INTO stores (id, code, name, is_active, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)')
+    .prepare(
+      'INSERT INTO stores (id, code, name, is_active, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)'
+    )
     .bind('store-pa-a', 'PA-A', '门店PA', NOW, NOW)
     .run();
   await db
-    .prepare('INSERT INTO products (id, name, brand, category, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .prepare(
+      'INSERT INTO products (id, name, brand, category, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
     .bind(P_ID, '测试羊毛大衣', 'MaisonPA', '大衣', '[]', NOW, NOW)
     .run();
   await db
@@ -112,7 +133,12 @@ beforeAll(async () => {
     .run();
 });
 
+beforeEach(() => {
+  testKv = createMemoryKv();
+});
+
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -126,19 +152,36 @@ afterAll(() => {
 
 describe('/api/manage/procurement-advice RBAC via real OPA', () => {
   it('grants buyer and manager with products:manage access and rejects store_manager/viewer with 403', async () => {
-    const rBuyer = await requestAs(USERS.buyer, 'GET', `/api/manage/procurement-advice?variantId=${V_ID}`);
+    const rBuyer = await requestAs(
+      USERS.buyer,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${V_ID}`
+    );
     expect(rBuyer.res.status).toBe(200);
 
-    const rStoreMgr = await requestAs(USERS.storeManager, 'GET', `/api/manage/procurement-advice?variantId=${V_ID}`);
+    const rStoreMgr = await requestAs(
+      USERS.storeManager,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${V_ID}`
+    );
     expect(rStoreMgr.res.status).toBe(403);
 
-    const rViewer = await requestAs(USERS.viewer, 'POST', '/api/manage/procurement-advice/sources', {
-      name: '非法添加',
-      url: 'https://brand.example.com/',
-    });
+    const rViewer = await requestAs(
+      USERS.viewer,
+      'POST',
+      '/api/manage/procurement-advice/sources',
+      {
+        name: '非法添加',
+        url: 'https://brand.example.com/',
+      }
+    );
     expect(rViewer.res.status).toBe(403);
 
-    const rNoUser = await requestAs(null, 'GET', `/api/manage/procurement-advice?variantId=${V_ID}`);
+    const rNoUser = await requestAs(
+      null,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${V_ID}`
+    );
     expect(rNoUser.res.status).toBe(401);
   });
 
@@ -242,13 +285,20 @@ describe('/api/manage/procurement-advice RBAC via real OPA', () => {
     expect(okJson.data.intel.items[0].sourceName).toBe('品牌官网FR');
     expect(okJson.data.intel.provenanceDroppedCount).toBe(1);
 
-    // 外部网页全部不可达 + 搜索未配置：接口仍返回 200 + 完整 baseline，不抛 5xx
-    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('external network down'); }));
+    // 外部网页全部不可达 + 搜索未配置：推进系统时钟越过 30s 刷新冷却，接口仍返回 200 + 完整 baseline
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('external network down');
+      })
+    );
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
     const degradeRes = await requestAs(
       USERS.buyer,
       'GET',
       `/api/manage/procurement-advice?variantId=${V_ID}&refresh=1`
     );
+    vi.restoreAllMocks();
     expect(degradeRes.res.status).toBe(200);
     const degJson = await degradeRes.res.json();
     expect(degJson.data.intel.intelStatus).toBe('unavailable');
@@ -258,6 +308,103 @@ describe('/api/manage/procurement-advice RBAC via real OPA', () => {
     // 参数错误返回 400 而非 500
     const badRes = await requestAs(USERS.buyer, 'GET', '/api/manage/procurement-advice');
     expect(badRes.res.status).toBe(400);
+  });
+
+  it('rejects non-global dataScope without storeId (403) and allows authorized storeId', async () => {
+    const scopedBuyer = { mode: 'stores', storeIds: ['store-pa-a'], canViewCost: true };
+    const missingStore = await requestAs(
+      USERS.buyer,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${V_ID}`,
+      undefined,
+      scopedBuyer
+    );
+    expect(missingStore.res.status).toBe(403);
+
+    const withStore = await requestAs(
+      USERS.buyer,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${V_ID}&storeId=store-pa-a`,
+      undefined,
+      scopedBuyer
+    );
+    expect(withStore.res.status).toBe(200);
+  });
+
+  it('serves second non-refresh request from memory KV cache without calling external fetch or LLM again', async () => {
+    const sfx = Date.now();
+    const pCache = `prod-cache-${sfx}`;
+    const vCache = `var-cache-${sfx}`;
+    const url = `https://cache-brand.example.com/new-${sfx}`;
+    await db
+      .prepare(
+        'INSERT INTO products (id, name, brand, category, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .bind(pCache, '缓存测试商品', 'CacheBrand', '大衣', '[]', NOW, NOW)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, moq, order_step, pack_size, status, created_at, updated_at) VALUES (?, ?, ?, 100, 1, 1, 1, 'active', ?, ?)"
+      )
+      .bind(vCache, pCache, `SKU-CACHE-${sfx}`, NOW, NOW)
+      .run();
+    const created = await requestAs(USERS.buyer, 'POST', '/api/manage/procurement-advice/sources', {
+      productId: pCache,
+      name: '缓存品牌官网',
+      url,
+      language: 'en',
+    });
+    expect(created.res.status).toBe(201);
+    await created.flush();
+
+    const fetchSpy = vi.fn(async (reqUrl) => {
+      if (String(reqUrl).includes('llm-gateway.example.com')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify([
+                    { title: '缓存情报', summary: '缓存命中测试', sourceUrl: url },
+                  ]),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (String(reqUrl).startsWith(url)) {
+        return new Response(`<html><body>Brand new arrival quote ${sfx}</body></html>`, {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const r1 = await requestAs(
+      USERS.buyer,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${vCache}`
+    );
+    expect(r1.res.status).toBe(200);
+    const j1 = await r1.res.json();
+    expect(j1.data.intel.cacheHit).toBe(false);
+    expect(j1.data.intel.intelStatus).toBe('ok');
+
+    const callsAfterFirst = fetchSpy.mock.calls.length;
+    const r2 = await requestAs(
+      USERS.buyer,
+      'GET',
+      `/api/manage/procurement-advice?variantId=${vCache}`
+    );
+    expect(r2.res.status).toBe(200);
+    const j2 = await r2.res.json();
+    expect(j2.data.intel.cacheHit).toBe(true);
+    expect(j2.data.intel.items).toHaveLength(1);
+    expect(fetchSpy.mock.calls.length).toBe(callsAfterFirst);
   });
 });
 
@@ -279,29 +426,41 @@ describe('procurement intel sources CRUD with audit logging and SSRF write guard
     }
 
     // 2. 合法 HTTPS 创建成功（201）
-    const rCreate = await requestAs(USERS.manager, 'POST', '/api/manage/procurement-advice/sources', {
-      brand: 'BrandCRUD',
-      name: 'CRUD品牌官网',
-      url: 'https://crud-brand.example.com/new',
-      language: 'ja',
-      sortOrder: 5,
-    });
+    const rCreate = await requestAs(
+      USERS.manager,
+      'POST',
+      '/api/manage/procurement-advice/sources',
+      {
+        brand: 'BrandCRUD',
+        name: 'CRUD品牌官网',
+        url: 'https://crud-brand.example.com/new',
+        language: 'ja',
+        sortOrder: 5,
+      }
+    );
     expect(rCreate.res.status).toBe(201);
     const jCreate = await rCreate.res.json();
     const sourceId = jCreate.data.id;
     await rCreate.flush();
 
     let audit = await db
-      .prepare("SELECT action, domain FROM audit_logs WHERE action = 'procurement_intel.source.create' AND target_id = ?")
+      .prepare(
+        "SELECT action, domain FROM audit_logs WHERE action = 'procurement_intel.source.create' AND target_id = ?"
+      )
       .bind(sourceId)
       .first();
     expect(audit).toBeTruthy();
     expect(audit.domain).toBe('procurement-advice');
 
     // 3. 部分更新只改 name，url 与 language 保持不变
-    const rUpdate = await requestAs(USERS.manager, 'PUT', `/api/manage/procurement-advice/sources/${sourceId}`, {
-      name: 'CRUD品牌官网-改名',
-    });
+    const rUpdate = await requestAs(
+      USERS.manager,
+      'PUT',
+      `/api/manage/procurement-advice/sources/${sourceId}`,
+      {
+        name: 'CRUD品牌官网-改名',
+      }
+    );
     expect(rUpdate.res.status).toBe(200);
     const jUpdate = await rUpdate.res.json();
     expect(jUpdate.data.name).toBe('CRUD品牌官网-改名');
@@ -310,31 +469,53 @@ describe('procurement intel sources CRUD with audit logging and SSRF write guard
     await rUpdate.flush();
 
     // 4. 更新为私网 URL 被拒绝且不污染库中数据
-    const rBadUpd = await requestAs(USERS.manager, 'PUT', `/api/manage/procurement-advice/sources/${sourceId}`, {
-      url: 'http://10.0.0.9/private',
-    });
+    const rBadUpd = await requestAs(
+      USERS.manager,
+      'PUT',
+      `/api/manage/procurement-advice/sources/${sourceId}`,
+      {
+        url: 'http://10.0.0.9/private',
+      }
+    );
     expect(rBadUpd.res.status).toBe(400);
     await rBadUpd.flush();
-    const afterBad = await db.prepare('SELECT url FROM procurement_intel_sources WHERE id = ?').bind(sourceId).first();
+    const afterBad = await db
+      .prepare('SELECT url FROM procurement_intel_sources WHERE id = ?')
+      .bind(sourceId)
+      .first();
     expect(afterBad.url).toBe('https://crud-brand.example.com/new');
 
     // 5. 查询列表可见
-    const rList = await requestAs(USERS.buyer, 'GET', '/api/manage/procurement-advice/sources?language=ja&limit=50');
+    const rList = await requestAs(
+      USERS.buyer,
+      'GET',
+      '/api/manage/procurement-advice/sources?language=ja&limit=50'
+    );
     expect(rList.res.status).toBe(200);
     const jList = await rList.res.json();
     expect(jList.data.items.some((s) => s.id === sourceId)).toBe(true);
 
     // 6. 删除与不存在 404，审计落库
-    const rDel = await requestAs(USERS.manager, 'DELETE', `/api/manage/procurement-advice/sources/${sourceId}`);
+    const rDel = await requestAs(
+      USERS.manager,
+      'DELETE',
+      `/api/manage/procurement-advice/sources/${sourceId}`
+    );
     expect(rDel.res.status).toBe(200);
     await rDel.flush();
     const auditDel = await db
-      .prepare("SELECT action FROM audit_logs WHERE action = 'procurement_intel.source.delete' AND target_id = ?")
+      .prepare(
+        "SELECT action FROM audit_logs WHERE action = 'procurement_intel.source.delete' AND target_id = ?"
+      )
       .bind(sourceId)
       .first();
     expect(auditDel).toBeTruthy();
 
-    const rDelAgain = await requestAs(USERS.manager, 'DELETE', `/api/manage/procurement-advice/sources/${sourceId}`);
+    const rDelAgain = await requestAs(
+      USERS.manager,
+      'DELETE',
+      `/api/manage/procurement-advice/sources/${sourceId}`
+    );
     expect(rDelAgain.res.status).toBe(404);
     await rDelAgain.flush();
   });

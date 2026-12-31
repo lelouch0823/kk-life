@@ -76,9 +76,28 @@ app.get('/:id/precheck', async (c) => {
   });
 
   let visualTriage = null;
+  let visualTriageSummary = null;
   if (canViewTriage) {
     const triageService = new PreorderVisualTriageService(env.DB);
     visualTriage = await triageService.listByOrderId(id);
+    // 统计当前仍无标且带有效 R2 图片的订单行中，尚未拥有 pending/ready 预审卡片的行数（透明提示单次预算裁剪）
+    const activeTriageLineIds = new Set(
+      (Array.isArray(visualTriage) ? visualTriage : [])
+        .filter((item) => item.status === 'pending' || item.status === 'ready')
+        .map((item) => item.orderLineId)
+        .filter(Boolean)
+    );
+    let untrackedUnboundImageLines = 0;
+    for (const line of lineRows || []) {
+      if (line.variant_id) continue;
+      const img = String(line.snapshot_image || '').trim();
+      if (!img || /^https?:\/\//i.test(img)) continue;
+      if (!activeTriageLineIds.has(line.id)) untrackedUnboundImageLines += 1;
+    }
+    visualTriageSummary = {
+      untrackedUnboundImageLines,
+      capped: untrackedUnboundImageLines > 0,
+    };
   }
 
   return c.json({
@@ -86,6 +105,7 @@ app.get('/:id/precheck', async (c) => {
     data: {
       ...ruleResult,
       visualTriage,
+      visualTriageSummary,
       visualTriageVisible: canViewTriage,
       permissions: {
         canViewTriage,

@@ -12,6 +12,7 @@
  */
 
 import { hashObjectSha256 } from './state-store.mjs';
+import { buildGithubTicketId } from './ticket-id.mjs';
 
 const GITHUB_API_ORIGIN = 'https://api.github.com';
 const CARD_COMMENT_MARKER = 'defect-triage-root-cause-card';
@@ -19,11 +20,55 @@ const CARD_COMMENT_MARKER = 'defect-triage-root-cause-card';
 function isStructurallyValidCard(card) {
   if (!card || typeof card !== 'object' || Array.isArray(card)) return false;
   if (typeof card.ticketId !== 'string' || !card.ticketId.trim()) return false;
+  if (!Number.isFinite(Number(card.createdAt)) || Number(card.createdAt) <= 0) return false;
   const hash = card.rootCauseHash;
   if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/i.test(hash)) return false;
   const payload = { ...card };
   delete payload.rootCauseHash;
   return hashObjectSha256(payload).toLowerCase() === hash.toLowerCase();
+}
+
+function parseTimestampMs(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? value : null;
+  if (typeof value === 'string' && value.trim()) {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      return Number.isFinite(n) && n > 0 ? n : null;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * 分页拉取 GitHub REST 列表接口（每页 100 条，最多 maxPages 页，按 page 参数递增）。
+ */
+export async function fetchAllGithubPages({
+  repo,
+  pathWithoutPage,
+  token,
+  fetchImpl = fetch,
+  maxPages = 10,
+} = {}) {
+  assertRepoOwnerName(repo);
+  const all = [];
+  const limitPages = Number(maxPages) > 0 ? Math.min(50, Math.floor(Number(maxPages))) : 10;
+  const basePath = String(pathWithoutPage || '');
+  const sep = basePath.includes('?') ? '&' : '?';
+  for (let page = 1; page <= limitPages; page += 1) {
+    const batch = await githubApiRequest({
+      method: 'GET',
+      pathAndQuery: `${basePath}${sep}per_page=100&page=${page}`,
+      token,
+      fetchImpl,
+    });
+    const items = Array.isArray(batch) ? batch : [];
+    all.push(...items);
+    if (items.length < 100) break;
+  }
+  return all;
 }
 
 function assertRepoOwnerName(repoFullName) {
@@ -158,18 +203,54 @@ export async function fetchLatestRootCauseCardFromIssue({
   issueNumber,
   token,
   fetchImpl = fetch,
-}) {
+  labelAppliedAt = null,
+  trustedBotLogins = undefined,
+  expectedTicketId = undefined,
+} = {}) {
   const repo = assertRepoOwnerName(repoFullName);
-  const comments = await githubApiRequest({
-    method: 'GET',
-    pathAndQuery: `/repos/${repo}/issues/${assertIssueNumber(issueNumber)}/comments?per_page=100`,
+  const issueNum = assertIssueNumber(issueNumber);
+  const derivedTicketId = buildGithubTicketId(repo, issueNum);
+  if (
+    expectedTicketId !== undefined &&
+    expectedTicketId !== null &&
+    expectedTicketId !== derivedTicketId
+  ) {
+    return null;
+  }
+
+  const botLogins = Array.isArray(trustedBotLogins)
+    ? trustedBotLogins.map((s) => String(s || '').trim()).filter(Boolean)
+    : [process.env.DEFECT_TRIAGE_BOT_LOGIN || 'github-actions[bot]'];
+  const trustedSet = new Set(botLogins);
+  if (trustedSet.size === 0) return null;
+  const labelTs = parseTimestampMs(labelAppliedAt);
+
+  const comments = await fetchAllGithubPages({
+    repo,
+    pathWithoutPage: `/repos/${repo}/issues/${issueNum}/comments`,
     token,
     fetchImpl,
+    maxPages: 10,
   });
-  const list = Array.isArray(comments) ? comments : [];
-  for (let i = list.length - 1; i >= 0; i -= 1) {
-    const card = decodeCardFromCommentBody(list[i]?.body);
-    if (isStructurallyValidCard(card)) return card;
+
+  for (let i = comments.length - 1; i >= 0; i -= 1) {
+    const comment = comments[i];
+    if (!trustedSet.has(comment?.user?.login)) continue;
+    const createdMs = parseTimestampMs(comment?.created_at);
+    if (!createdMs) continue;
+    if (
+      comment.updated_at !== undefined &&
+      comment.updated_at !== null &&
+      comment.updated_at !== ''
+    ) {
+      if (Date.parse(comment.updated_at) !== createdMs) continue;
+    }
+    if (labelTs !== null && createdMs > labelTs) continue;
+
+    const card = decodeCardFromCommentBody(comment?.body);
+    if (!isStructurallyValidCard(card)) continue;
+    if (card.ticketId !== derivedTicketId) continue;
+    return card;
   }
   return null;
 }
@@ -217,11 +298,12 @@ export async function fetchIssueLabelsAndApprovalAudit({
     return { labels, labelActor: null, labelAppliedAt: null };
   }
 
-  const timeline = await githubApiRequest({
-    method: 'GET',
-    pathAndQuery: `/repos/${repo}/issues/${issueNum}/timeline?per_page=100`,
+  const timeline = await fetchAllGithubPages({
+    repo,
+    pathWithoutPage: `/repos/${repo}/issues/${issueNum}/timeline`,
     token,
     fetchImpl,
+    maxPages: 10,
   });
   const audit = extractApprovalLabelAuditFromTimeline(timeline);
   return {
@@ -249,6 +331,10 @@ export async function createGithubPullRequestViaApi({
   if (!/^fix\/ai-defect-[a-zA-Z0-9-]{1,100}$/.test(cleanBranch)) {
     throw new Error('Unsafe PR head branch name');
   }
+  const cleanBase = String(baseBranch || 'main');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$/.test(cleanBase) || cleanBase.includes('..')) {
+    throw new Error('Unsafe PR base branch name');
+  }
   const created = await githubApiRequest({
     method: 'POST',
     pathAndQuery: `/repos/${repo}/pulls`,
@@ -257,7 +343,7 @@ export async function createGithubPullRequestViaApi({
       title: String(title || 'fix: AI defect fix').slice(0, 256),
       body: String(body || ''),
       head: cleanBranch,
-      base: String(baseBranch),
+      base: cleanBase,
       draft: false,
     },
     fetchImpl,

@@ -5,7 +5,7 @@
 ## 1. 工作流总览与不可绕过的边界
 
 ```text
-Webhook（HMAC-SHA256 + 大小上限 + 幂等） / GitHub Issue
+Webhook（HMAC-SHA256 + 大小上限 + 两阶段幂等去重） / GitHub Issue
                   │
                   ▼
         AI 三路分诊（triage.mjs）
@@ -28,6 +28,7 @@ usage_inquiry  feature_request   suspected_bug
                     │ ① 先写复现测试 → 硬断言未修复代码失败  │
                     │ ② 生成最小补丁（禁止改测试/保护目录）  │
                     │ ③ 复现转绿 + 关联测试 + lint/qa:all   │
+                    │ ④ 门禁后 commit 前二次审计（锚定 SHA） │
                     │ 失败 → 回传摘要迭代，超重试自动熔断   │
                     └────────────────┬─────────────────────┘
                                      ▼
@@ -42,18 +43,22 @@ usage_inquiry  feature_request   suspected_bug
 
 | 文件 | 职责 |
 |---|---|
-| `state-store.mjs` | 原子 JSON 状态持久化（tmp + rename）、TTL/容量有界幂等去重、需求池幂等 upsert、路径穿越防护 |
-| `webhook.mjs` / `adapters.mjs` | `node:http` Webhook 服务、HMAC-SHA256 `timingSafeEqual` 验签（密钥缺失 fail-closed）、body 字节上限、GitHub/飞书/企微/通用 JSON 适配 |
+| `state-store.mjs` | 原子 JSON 状态持久化（tmp + rename）、跨进程文件锁保护的去重表与需求池、两阶段 `beginDedup`/`commitDedup`/`abortDedup`、工单状态常量校验、路径穿越防护 |
+| `ticket-status.mjs` | `TICKET_STATUS` 冻结常量与 `assertValidTicketStatus` 状态白名单校验 |
+| `ticket-id.mjs` | `buildGithubTicketId(repoFullName, issueNumber)` 统一 GitHub 工单 ID 规则（adapters / bridge / cli 共用） |
+| `async-utils.mjs` | `withAbortTimeout` 统一超时 + AbortSignal 竞态包装，timer 在 `finally` 清理 |
+| `sandbox-env.mjs` | `buildSandboxChildEnv` 子进程环境白名单与 git hooks 禁用配置 |
+| `webhook.mjs` / `adapters.mjs` | `node:http` Webhook 服务、HMAC-SHA256 `timingSafeEqual` 验签（密钥缺失 fail-closed）、body 字节上限、超时信号取消与失败可重投去重、GitHub/飞书/企微/通用 JSON 适配 |
 | `repo-index.mjs` | 只读扫描仓内路由、服务、视图组件与文档生成紧凑索引，并提供真实存在路径过滤（防幻觉引用） |
-| `triage.mjs` / `ai-client.mjs` | AI 三路分诊（无 AI 配置或 AI 超时/异常时自动回退可解释启发式），输出全部经真实文件过滤 |
+| `triage.mjs` / `ai-client.mjs` | AI 三路分诊（无 AI 配置或 AI 超时/异常时自动回退可解释启发式）、同内容根因卡复用不作废审批、SSRF 端点校验、单次请求超时预算覆盖 |
 | `protected-paths.mjs` | 高危目录/文件写保护、test/fix 阶段文件类型隔离、防符号链接逃逸 |
 | `hitl-gates.mjs` | Gate 1 根因哈希绑定审批校验（拒绝 bot、拒绝早于卡生成的标签、卡片篡改哈希完整性自检）与 Gate 2 准入 |
-| `sandbox.mjs` | `git worktree` 隔离、先红后绿硬断言、真实 git 变更审计、超重试熔断、Gate 2 本地 patch 或受限 PR |
-| `llm-generators.mjs` | 默认 LLM 测试/补丁生成器（测试可完全注入替身） |
-| `github-bridge.mjs` | GitHub REST API 桥接（卡片评论存取、timeline 真实打标审计、`POST /pulls` 开 PR；代码层禁止 `/merge` 路径） |
-| `cli.mjs` | 统一 CLI 入口 |
+| `sandbox.mjs` | `git worktree` 隔离、先红后绿硬断言（拒绝 126/127/超时）、`baseSha` 锚定前后双重写保护审计、导出 patch 终检、超重试熔断、AbortSignal 取消、Gate 2 本地 patch 或受限 PR |
+| `llm-generators.mjs` | 默认 LLM 测试/补丁生成器（统一 JSON 提取与 60s 超时预算传递，测试可注入替身） |
+| `github-bridge.mjs` | GitHub REST API 桥接（受信 bot + 未编辑 + 工单匹配根因卡分页恢复、timeline 分页真实打标审计、`POST /pulls` 开 PR；代码层禁止合并路径） |
+| `cli.mjs` | 统一 CLI 入口（错误路径同样向 stdout 输出合法 JSON） |
 
-## 3. 本地命令行用法
+## 3. 本地命令行用法与环境变量
 
 所有命令均在仓库根目录执行：
 
@@ -72,38 +77,45 @@ node tools/defect-triage/cli.mjs status --ticket-id ticket-1001
 node tools/defect-triage/cli.mjs approve --ticket-id ticket-1001 --by "zhangsan"
 
 # 4. 在隔离 worktree 中执行先红后绿 TDD 修复（默认只生成本地 patch 与 PR 草稿，不推远端！）
-#    若根因卡在审批后被改动导致哈希变化，上一步审批自动失效，需重新 approve
+#    若根因卡在审批后被改动导致哈希变化，上一步审批自动失效，需重新 approve；
+#    若根因卡业务内容未变，重跑 triage 会复用原卡，不会作废已有审批。
+#    未过 Gate 1 优先返回退出码 2 且 stdout 为合法 JSON；过 Gate 1 但缺 AI 配置返回退出码 4（config_error）。
 node tools/defect-triage/cli.mjs fix --ticket-id ticket-1001
 
 # 5. 启动本地 Webhook 服务（必须配置密钥，否则拒绝启动）
 export DEFECT_TRIAGE_WEBHOOK_SECRET="your-random-webhook-secret"
 node tools/defect-triage/cli.mjs serve --port 8789 --host 127.0.0.1
+
+# 仅在受信内网开启：收到人类打的 hitl:approved-fix 标签后自动进入沙箱修复（默认 false）
+node tools/defect-triage/cli.mjs serve --port 8789 --auto-fix-on-label true
 ```
 
-### Webhook curl 测试示例
+### 环境变量与参数
 
-```bash
-BODY='{"ticketId":"demo-1","title":"订单导出报错","text":"导出订单时报错 500","labels":["bug"]}'
-SIG="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$DEFECT_TRIAGE_WEBHOOK_SECRET" -r | awk '{print $1}')"
-curl -s -X POST http://127.0.0.1:8789/webhook/defect \
-  -H "Content-Type: application/json" \
-  -H "x-defect-signature: $SIG" \
-  -d "$BODY"
-```
+| 名称 | 默认值 | 说明 |
+|---|---|---|
+| `DEFECT_TRIAGE_WEBHOOK_SECRET` | 无（必填） | Webhook HMAC-SHA256 密钥 |
+| `DEFECT_TRIAGE_AI_API_KEY` / `AI_API_KEY` | 空 | AI 客户端密钥（沙箱内测试/门禁子进程不会继承） |
+| `DEFECT_TRIAGE_AI_URL` / `AI_API_URL`、`DEFECT_TRIAGE_AI_MODEL` / `AI_MODEL` | 空 | OpenAI 兼容 HTTPS 根地址与模型名（SSRF 私网/CGNAT/NAT64/内嵌 IPv4 拦截） |
+| `DEFECT_TRIAGE_AI_TIMEOUT_MS` | `60000` | AI HTTP 单次请求超时预算（默认与 `llm-generators` 的 60s 对齐；生成器调用也会显式把自身 `timeoutMs` 传入客户端合并） |
+| `--auto-fix-on-label`（`serve`） | `false` | 收到 `hitl:approved-fix` 标签时：无论是否开启，只要卡片通过 `verifyGate1Approval` 就把工单更新为 `approved_for_fix`（仅记录状态）；为 `true` 时才真正触发沙箱修复。Webhook 回调超时（默认 30s）会通过 `ctx.signal` 取消沙箱并中止去重键以便重投 |
+| `DEFECT_TRIAGE_BOT_LOGIN` | `github-actions[bot]` | GitHub 根因卡恢复信任的评论作者 login |
+| `DEFECT_TRIAGE_ENABLE_REMOTE_PR` | 未设置 | Gate 2 远端推送环境开关（需与 `--allow-remote-pr` 同时为开） |
 
-支持的签名头：`x-hub-signature-256`（GitHub `sha256=<hex>`）、`x-defect-signature`、`x-signature-256`、`x-lark-signature`。请求体默认上限 `256 KiB`，超长按 `413` 拒绝；同一 `deliveryId` 或同 `ticketId + 请求体哈希` 幂等去重（持久化在状态目录 `dedup.json`，24h TTL）。
+支持的签名头：`x-hub-signature-256`（GitHub `sha256=<hex>`）、`x-defect-signature`、`x-signature-256`、`x-lark-signature`。请求体默认上限 `256 KiB`，超长按 `413` 拒绝。幂等键**只由签名保护的内容**派生（`ticketId` + `label` + `sha256(rawBody)`），不混入未签名的 `deliveryId`/`x-request-id` 头，防攻击者改头重放。`beginDedup` 先占在途位，handler 成功后才 `commitDedup` 持久化，失败/超时 `abortDedup` 释放，允许发送方重投。`dedup.json` 持久化去重与需求池读-改-写均由跨进程文件锁保护。
 
 ## 4. GitHub Actions 配置（`.github/workflows/defect-triage-hitl.yml`）
 
-- **新 Issue 触发（`opened`/`reopened`）**：执行三路分诊。疑似 Bug 会把根因卡写入 Issue 评论（内嵌 base64 标记块供跨 Job 无状态恢复并校验哈希）；操作咨询直接评论引用真实文档的解答；新需求评论归档并打 `enhancement` 标签。
+- **新 Issue 触发（`opened`/`reopened`）**：执行三路分诊。疑似 Bug 会把根因卡写入 Issue 评论（由 `github-actions[bot]` 发布，内嵌 base64 标记块供跨 Job 恢复并校验哈希）；操作咨询评论引用真实文档的解答；新需求评论归档并打 `enhancement` 标签。
 - **卡点一触发（人工打标签 `hitl:approved-fix`）**：
-  - Workflow `if` 第一层检查标签名；
-  - `github-context` 命令从 GitHub **timeline `labeled` 事件**提取真实打标人 `actor.login` 与打标时间（如果标签后来被移除则返回 null，绝不沿用旧标签）；
-  - 沙箱 CLI `fix` 内部再执行第二次 `verifyGate1Approval`（哈希完整性 + 非 bot + 标签时间 ≥ 卡生成时间），形成双层互不信任的硬卡点。
+  - Workflow `if` 第一层检查标签名；checkout 均设置 `persist-credentials: false`；
+  - `github-context` **先**从 timeline 分页（最多 10 页）提取真实打标人 `actor.login` 与 `labelAppliedAt`（若标签后来被移除则 `labelAppliedAt` 为 null），**再**分页拉取 Issue 评论恢复根因卡；
+  - 根因卡评论必须同时满足：作者 login 在受信 bot 列表（默认仅 `github-actions[bot]`）、`created_at` 为有效正时间且未被编辑（`updated_at` 与 `created_at` 一致）、发布时间 `<= labelAppliedAt`（晚于维护者打标时间的评论卡拒绝）、卡内哈希自洽且 `createdAt > 0`、`card.ticketId` 严格等于当前 `owner/repo + issueNumber` 推导出的工单 ID；
+  - 沙箱 CLI `fix` 内部再执行第二次 `verifyGate1Approval`（哈希完整性 + `createdAt` 正时间戳 + 非 bot + 标签时间 ≥ 卡生成时间），形成双层互不信任的硬卡点。
 - **卡点二（只开 PR、绝不合并）**：
   - `issues` 标签触发且修复全绿后推送 `fix/ai-defect-*` 分支并调用 `POST /repos/{owner}/{repo}/pulls` 创建 PR；
   - `workflow_dispatch` 手动触发时若未勾选 `allow_remote_pr`，默认仅产出 patch 报告工件供本地下载审阅；勾选后同样需 Issue 上真实存在 `hitl:approved-fix` 标签才能过 Gate 1。
-  - **任何路径下都不会调用 `gh pr merge`、`/merge` 接口或 GitHub 自动合并开关。**
+  - **任何路径下都不会调用合并 PR 命令、合并接口或 GitHub 自动合并开关。** 工作流解析结果 JSON 做了容错与字段控制字符过滤，CLI 输出异常也会发 Issue 结果说明并按真实退出码失败。
 
 ### 需要的 GitHub 配置
 
@@ -112,23 +124,32 @@ curl -s -X POST http://127.0.0.1:8789/webhook/defect \
   - Secrets：`DEFECT_TRIAGE_AI_API_KEY`（或复用 `AI_API_KEY`）
   - Variables（或 Secrets）：`DEFECT_TRIAGE_AI_URL`（HTTPS OpenAI 兼容根地址，例如 `https://api.openai.com/v1`，强制过 SSRF 校验）、`DEFECT_TRIAGE_AI_MODEL`
 
-## 5. 安全写保护清单（AI 沙箱硬拦截）
+## 5. 安全模型、威胁边界与写保护清单
 
-- 目录：`policy/**`、`migrations/**`、`scripts/migrations/**`、`.github/**`、`functions/lib/authz/generated/**`、`scripts/qa/**`
-- 文件（任意层级文件名匹配）：`package.json`、`pnpm-lock.yaml`、`package-lock.json`、`pnpm-workspace.yaml`、`wrangler.toml`（含 `wrangler.*.toml`）、`.env` 与 `.env.*`、`vitest.config.*`、`eslint.config.*`、`tsconfig*.json`、`playwright.config.*`
+### 安全模型与威胁边界（必读）
+
+- **`git worktree` 是文件组织隔离，不是 OS 级安全沙箱。** 沙箱子进程虽然默认使用严格白名单环境（剥离所有 `TOKEN`/`SECRET`/`KEY`/`PASSWORD`/`CREDENTIAL`/`AUTH` 与 `NODE_OPTIONS`）、禁用 git hooks（环境级 `core.hooksPath` 与 commit/push 命令级 `-c` 双保险）、锚定 `baseSha` 做测试前/测试后双重审计与 patch 终检、退出后清理同进程组残留孙进程，但被 AI 生成且未审查的测试代码理论上仍能访问宿主机文件系统路径。因此**必须在可信人工完成 Gate 1 审批后才运行修复**；在生产公网仓库推荐外层再加容器隔离与受限网络（如独立无凭证 runner 容器、出站域名白名单）。
+- 远端推送认证只在双开关通过、即将执行 `git push` 的单条 git 命令中以 `-c http.extraheader` 瞬时传入（不进子进程环境变量、不写 remote URL、不打印到日志/报告），checkout 关闭 `persist-credentials`。
+- 红灯硬边界：未修复代码上复现测试退出码为 `0` 属假红灯（计入重试、不给凭证）；退出码 `126`/`127` 或超时属测试运行环境异常，直接返回 `config_error`（`TEST_ENVIRONMENT_INVALID`），不再调用修复 LLM 白烧预算。支持传入 `AbortSignal` 提前取消（`outcome: 'cancelled'`）。
+
+### 保护路径清单（AI 沙箱硬拦截）
+
+- 目录：`policy/**`、`migrations/**`、`scripts/**`（整个 scripts 目录，含 QA、迁移与所有运维脚本）、`.github/**`、`functions/lib/authz/generated/**`、`test/setup/**`、`test/helpers/**`
+- 文件（任意层级文件名匹配）：`package.json`、`pnpm-lock.yaml`、`package-lock.json`、`pnpm-workspace.yaml`、`wrangler.toml`（含 `wrangler.*.toml`）、`.env` 与 `.env.*`、`vitest.config.*`、`eslint.config.*`、`vite.config.*`、`playwright.config.*`（支持 `.js/.cjs/.mjs/.ts/.cts/.mts` 变体）、`tsconfig*.json`
 - 其他硬约束：
+  - 测试文件仅指匹配 `*.{test,spec}.{js,cjs,mjs,jsx,ts,tsx}` 的文件（普通共享 `.js` 即使位于 `test/` 或 `__tests__/` 下也不算可写测试文件）；
   - `fix` 阶段禁止写入或修改任何测试文件（防篡改断言作弊）；`test` 阶段只允许写测试文件；
-  - 禁止删除任何已跟踪文件；禁止新增 `.skip` / `.only` / `xit` 等跳过或独占测试代码；
-  - 每次改动最多 12 个文件、补丁体积上限 200 KiB；
+  - 禁止删除任何已跟踪文件；禁止新增 `.skip` / `.only` / `xit` 等跳过或独占测试代码；禁止在沙箱内擅自产生 HEAD commit（`UNAUTHORIZED_HEAD_COMMIT`）；
+  - 每次改动最多 12 个文件、补丁体积上限 200 KiB；门禁通过后、`git add` 前再次核对审计与文件快照哈希集合未变，导出 patch 后再做一次保护路径/删除文件/空补丁断言；
   - 拒绝通过符号链接写出沙箱目录、拒绝绝对路径与 `..` 穿越；worktree `baseDir` / `worktreePath` / 清理目标额外做 `realpath` 校验，绝不指向主仓库；
-  - Gate 1 强制根因卡携带有效正时间戳 `createdAt`（缺失/0 一律 `INVALID_ROOT_CAUSE_CARD`），且根因卡哈希计算与 JSON 落盘语义一致（忽略 `undefined` 属性）；
-  - `baseRef`、`baseBranch`、`remote` 等参数拒绝 `-` 开头与非法字符，`git push` 显式使用 `--` 分隔选项；GitHub API 桥接禁止 `%` 编码与 `merge`/`merges` 路径段、仅允许 `GET`/`POST`；
-  - 每轮修复失败自动恢复干净基线并重新放回最初的固定红灯测试文件。
+  - `baseRef`、`baseBranch`、`remote` 等参数拒绝 `-` 开头与非法字符，`baseSha` 仅允许合法十六进制提交哈希，分支参数进入 `git push` 前使用 `--` 分隔；GitHub API 桥接禁止 `%` 编码与合并端点路径段、仅允许 `GET`/`POST`；
+  - 每轮修复失败自动恢复至原始 `baseSha` 干净基线并重新放回最初的固定红灯测试文件。
 
 ## 6. 本地运行测试
 
-测试全部放在仓库 `test/__tests__/defect-triage-*.test.js`（已纳入根 Vitest `unit-node` 与 `pnpm lint`），使用临时 `os.tmpdir()` 目录和临时 git 仓运行真实 `git worktree` 与 `node --test` 验证，不触碰主工作区、不访问真实外网：
+测试全部放在仓库 `test/__tests__/defect-triage-*.test.js`（已纳入根 Vitest `unit-node` 与 ESLint），使用临时 `os.tmpdir()` 目录和临时 git 仓运行真实 `git worktree` 与 `node --test` 验证，不触碰主工作区、不访问真实外网：
 
 ```bash
 node node_modules/vitest/vitest.mjs run test/__tests__/defect-triage-webhook.test.js test/__tests__/defect-triage-triage.test.js test/__tests__/defect-triage-sandbox.test.js test/__tests__/defect-triage-cli-bridge.test.js
+pnpm exec eslint tools/defect-triage test/__tests__/defect-triage-*.test.js
 ```

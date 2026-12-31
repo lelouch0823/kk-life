@@ -166,7 +166,7 @@ app.post('/precheck', zValidator('json', PreorderPrecheckRequestSchema), async (
         : [];
 
   const inputLines =
-    Array.isArray(data.lines) && data.lines.length > 0
+    Array.isArray(data.lines)
       ? data.lines.map((line, idx) => ({
           key: line.key || line.lineId || `line-${idx + 1}`,
           lineId: line.lineId || null,

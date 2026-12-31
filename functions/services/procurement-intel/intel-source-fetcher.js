@@ -46,32 +46,52 @@ function clampInt(value, fallback, min, max) {
 /**
  * 纯 JS HTML 正文提取：剔除脚本/样式/头部标签与 HTML 标签，解码常见实体并压缩空白后截断。
  */
+function decodeHtmlEntitiesOnce(text) {
+  return String(text || '').replace(
+    /&(nbsp|amp|quot|apos|lt|gt|#0?39|#\d+|#x[0-9a-fA-F]+);/gi,
+    (full, entity) => {
+      const lower = entity.toLowerCase();
+      if (lower === 'nbsp') return ' ';
+      if (lower === 'amp') return '&';
+      if (lower === 'quot') return '"';
+      if (lower === 'apos' || lower === '#39' || lower === '#039') return "'";
+      if (lower === 'lt') return '<';
+      if (lower === 'gt') return '>';
+      if (lower.startsWith('#x')) {
+        const code = Number.parseInt(entity.slice(2), 16);
+        return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : ' ';
+      }
+      if (lower.startsWith('#')) {
+        const code = Number(entity.slice(1));
+        return Number.isInteger(code) && code > 0 && code <= 0x10ffff
+          ? String.fromCodePoint(code)
+          : ' ';
+      }
+      return full;
+    }
+  );
+}
+
 export function htmlToBoundedText(html, maxChars = MAX_PAGE_TEXT_CHARS) {
   const raw = String(html || '');
   if (!raw) return '';
 
-  const strippedBlocks = raw
+  // 先解码实体再剔除脚本块与标签，最后把残留尖括号替换为全角，杜绝 &lt;/SOURCE&gt; 逃逸
+  const decodedEntities = decodeHtmlEntitiesOnce(raw);
+  const strippedBlocks = decodedEntities
     .replace(/<(script|style|noscript|svg|head|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<!--[\s\S]*?-->/g, ' ');
 
   const withoutTags = strippedBlocks
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|h[1-6]|tr|section|article)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/</g, '＜')
+    .replace(/>/g, '＞');
 
-  const decoded = withoutTags
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&#(\d+);/g, (_, code) => {
-      const n = Number(code);
-      return Number.isInteger(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
-    });
-
-  const compacted = decoded
+  const compacted = withoutTags
     .split('\n')
     .map((line) => line.replace(/[\t ]+/g, ' ').trim())
     .filter(Boolean)

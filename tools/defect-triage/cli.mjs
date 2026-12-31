@@ -22,11 +22,7 @@ import { StateStore } from './state-store.mjs';
 import { createDefectWebhookServer } from './webhook.mjs';
 import { triageTicket } from './triage.mjs';
 import { createHttpAiClient } from './ai-client.mjs';
-import {
-  verifyGate1Approval,
-  recordLocalApproval,
-  isBotActor,
-} from './hitl-gates.mjs';
+import { verifyGate1Approval, recordLocalApproval } from './hitl-gates.mjs';
 import { runDefectSandboxFix } from './sandbox.mjs';
 import { createLlmSandboxGenerators } from './llm-generators.mjs';
 import {
@@ -34,9 +30,10 @@ import {
   postRootCauseCardComment,
   fetchIssueLabelsAndApprovalAudit,
 } from './github-bridge.mjs';
+import { buildGithubTicketId } from './ticket-id.mjs';
+import { TICKET_STATUS } from './ticket-status.mjs';
 
-const kebabToCamel = (key) =>
-  String(key).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+const kebabToCamel = (key) => String(key).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
 
 export function parseCliArgs(argv = []) {
   const args = [...argv];
@@ -86,7 +83,10 @@ function resolveDefaultAiClient(env = process.env, overrides = {}) {
       apiKey,
       apiUrl,
       model,
-      timeoutMs: Number(env.DEFECT_TRIAGE_AI_TIMEOUT_MS) || 20000,
+      timeoutMs:
+        Number(env.DEFECT_TRIAGE_AI_TIMEOUT_MS) > 0
+          ? Number(env.DEFECT_TRIAGE_AI_TIMEOUT_MS)
+          : 60000,
     });
   } catch {
     return null;
@@ -105,7 +105,10 @@ function buildTicketFromOptions(options) {
   }
   const labels =
     typeof options.labels === 'string'
-      ? options.labels.split(',').map((s) => s.trim()).filter(Boolean)
+      ? options.labels
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
       : Array.isArray(options.labels)
         ? options.labels
         : [];
@@ -141,6 +144,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         const secret = String(options.secret || env.DEFECT_TRIAGE_WEBHOOK_SECRET || '');
         if (!secret) {
           stderr('Error: DEFECT_TRIAGE_WEBHOOK_SECRET is required (fail-closed).\n');
+          printJson({ outcome: 'error', status: 'error', reasonCode: 'MISSING_WEBHOOK_SECRET' });
           return 1;
         }
         const repoRoot = resolveRepoRoot(options);
@@ -148,15 +152,23 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         const aiClient = resolveDefaultAiClient(env, opts);
         const autoFixOnLabel = toBoolean(options.autoFixOnLabel);
 
+        const assertNotAborted = (ctx) => {
+          if (ctx?.signal?.aborted) {
+            throw new Error('Webhook handler cancelled by timeout signal');
+          }
+        };
+
         const onTicket =
           opts.onTicket ||
-          (async (ticket, ctx) => {
+          (async (ticket, ctx = {}) => {
+            assertNotAborted(ctx);
             const res = await triageTicket({
               ticket,
               repoRoot,
               stateStore: ctx?.stateStore || stateStore,
               aiClient,
             });
+            assertNotAborted(ctx);
             return {
               ticketId: res.ticketId,
               lane: res.lane,
@@ -166,36 +178,60 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
 
         const onLabelEvent =
           opts.onLabelEvent ||
-          (async (eventInfo) => {
+          (async (eventInfo, ctx = {}) => {
+            assertNotAborted(ctx);
             const ticketId = eventInfo.ticket?.ticketId || eventInfo.ticketId;
             const labelActor = eventInfo.actor || eventInfo.labelActor;
             const labelAppliedAt = eventInfo.labelAppliedAt || Date.now();
-            if (eventInfo.isApprovalLabel && !isBotActor(labelActor)) {
-              const card = stateStore.getCard(ticketId);
-              if (card) {
-                const gate = verifyGate1Approval({
-                  ticketId,
-                  rootCauseCard: card,
-                  labels: eventInfo.labels || ['hitl:approved-fix'],
+            const card = ticketId ? stateStore.getCard(ticketId) : null;
+            if (eventInfo.isApprovalLabel && eventInfo.label === 'hitl:approved-fix' && card) {
+              const eventLabels =
+                Array.isArray(eventInfo.labels) && eventInfo.labels.length > 0
+                  ? eventInfo.labels
+                  : [eventInfo.label];
+              const gate = verifyGate1Approval({
+                ticketId,
+                rootCauseCard: card,
+                labels: eventLabels,
+                labelActor,
+                labelAppliedAt,
+                stateStore,
+              });
+              if (gate.approved) {
+                assertNotAborted(ctx);
+                stateStore.updateTicketStatus(ticketId, TICKET_STATUS.APPROVED_FOR_FIX, {
+                  approvalMethod: 'github_label',
                   labelActor,
-                  labelAppliedAt,
-                  stateStore,
+                  labelAppliedAt: eventInfo.labelAppliedAt ?? labelAppliedAt,
                 });
-                if (gate.approved && autoFixOnLabel) {
-                  const generators = opts.generators || createLlmSandboxGenerators({ aiClient });
+                if (autoFixOnLabel) {
+                  const generators =
+                    opts.generators ||
+                    (aiClient
+                      ? createLlmSandboxGenerators({ aiClient })
+                      : { generateReproductionTests: null, generateFixPatch: null });
                   const fixRes = await runDefectSandboxFix({
                     ticket: eventInfo.ticket || { ticketId },
                     rootCauseCard: card,
                     repoRoot,
                     stateStore,
+                    labels: eventLabels,
+                    labelActor,
+                    labelAppliedAt,
                     allowRemotePr: toBoolean(options.allowRemotePr),
+                    signal: ctx.signal,
                     env,
-                    ...generators,
+                    generateReproductionTests: generators.generateReproductionTests,
+                    generateFixPatch: generators.generateFixPatch,
                   });
                   return { approved: true, autoFixTriggered: true, outcome: fixRes.outcome };
                 }
-                return { approved: gate.approved, autoFixTriggered: false, reasonCode: gate.reasonCode || null };
               }
+              return {
+                approved: gate.approved,
+                autoFixTriggered: false,
+                reasonCode: gate.reasonCode || null,
+              };
             }
             return {
               recorded: true,
@@ -213,6 +249,8 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
           onTicket,
           onLabelEvent,
           logger: console,
+          handlerTimeoutMs:
+            Number(options.handlerTimeoutMs) > 0 ? Number(options.handlerTimeoutMs) : 30000,
         });
         const host = String(options.host || '127.0.0.1');
         const port = Number(options.port || 8789);
@@ -258,11 +296,13 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         const approvedBy = String(options.by || '');
         if (!ticketId || !approvedBy) {
           stderr('Usage: approve --ticket-id <id> --by <humanName>\n');
+          printJson({ outcome: 'error', status: 'error', reasonCode: 'INVALID_APPROVE_ARGS' });
           return 1;
         }
         const card = stateStore.getCard(ticketId);
         if (!card) {
           stderr(`Error: 未找到工单 ${ticketId} 的根因卡（请先执行 triage）\n`);
+          printJson({ outcome: 'error', status: 'error', reasonCode: 'CARD_NOT_FOUND' });
           return 1;
         }
         const res = recordLocalApproval({
@@ -281,6 +321,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         const ticketId = String(options.ticketId || '');
         if (!ticketId) {
           stderr('Usage: fix --ticket-id <id>\n');
+          printJson({ outcome: 'error', status: 'error', reasonCode: 'MISSING_TICKET_ID' });
           return 1;
         }
         let card = stateStore.getCard(ticketId);
@@ -291,12 +332,16 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
           ticketId,
           title: String(options.title || ticketId),
           body: '',
-          labels: typeof options.labels === 'string' ? options.labels.split(',').map((s) => s.trim()) : [],
+          labels:
+            typeof options.labels === 'string'
+              ? options.labels.split(',').map((s) => s.trim())
+              : [],
         };
 
         let generators =
           opts.generators ||
-          (typeof opts.generateReproductionTests === 'function' && typeof opts.generateFixPatch === 'function'
+          (typeof opts.generateReproductionTests === 'function' &&
+          typeof opts.generateFixPatch === 'function'
             ? {
                 generateReproductionTests: opts.generateReproductionTests,
                 generateFixPatch: opts.generateFixPatch,
@@ -304,16 +349,17 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
             : null);
         if (!generators) {
           const aiClient = resolveDefaultAiClient(env, opts);
-          if (!aiClient) {
-            stderr('Error: 未配置 AI 生成客户端（请设置 DEFECT_TRIAGE_AI_API_KEY / URL / MODEL）\n');
-            return 1;
-          }
-          generators = createLlmSandboxGenerators({ aiClient });
+          generators = aiClient
+            ? createLlmSandboxGenerators({ aiClient })
+            : { generateReproductionTests: null, generateFixPatch: null };
         }
 
         const labels =
           typeof options.labels === 'string'
-            ? options.labels.split(',').map((s) => s.trim()).filter(Boolean)
+            ? options.labels
+                .split(',')
+                .map((s) => s.trim())
+                .filter(Boolean)
             : Array.isArray(ticket.labels)
               ? ticket.labels.map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
               : [];
@@ -332,8 +378,8 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
           maxRetries: options.maxRetries ? Number(options.maxRetries) : 3,
           allowRemotePr: toBoolean(options.allowRemotePr),
           env,
-          generateReproductionTests: generators.generateReproductionTests,
-          generateFixPatch: generators.generateFixPatch,
+          generateReproductionTests: generators?.generateReproductionTests || null,
+          generateFixPatch: generators?.generateFixPatch || null,
           ...(opts.sandboxOverrides || {}),
         });
 
@@ -366,14 +412,27 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         const token = String(options.token || env.GITHUB_TOKEN || env.GH_TOKEN || '');
         if (!repoFullName || !issueNumber || !token) {
           stderr('github-context requires --repo, --issue-number and GITHUB_TOKEN\n');
+          printJson({
+            outcome: 'error',
+            status: 'error',
+            reasonCode: 'INVALID_GITHUB_CONTEXT_ARGS',
+          });
           return 1;
         }
         const fetchImpl = opts.fetchImpl || fetch;
+        const audit = await fetchIssueLabelsAndApprovalAudit({
+          repoFullName,
+          issueNumber,
+          token,
+          fetchImpl,
+        });
         const card = await fetchLatestRootCauseCardFromIssue({
           repoFullName,
           issueNumber,
           token,
           fetchImpl,
+          labelAppliedAt: audit.labelAppliedAt || null,
+          expectedTicketId: buildGithubTicketId(repoFullName, issueNumber),
         });
         let storedTicketId = null;
         if (card?.ticketId) {
@@ -385,17 +444,11 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
               title: card.title || '',
               body: card.summary || '',
               source: 'github',
-              labels: ['hitl:approved-fix'],
+              labels: audit.labels,
             });
           }
           storedTicketId = card.ticketId;
         }
-        const audit = await fetchIssueLabelsAndApprovalAudit({
-          repoFullName,
-          issueNumber,
-          token,
-          fetchImpl,
-        });
         printJson({
           hasCard: Boolean(card),
           ticketId: storedTicketId,
@@ -416,6 +469,7 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
         const card = ticketId ? stateStore.getCard(ticketId) : null;
         if (!card) {
           stderr('github-post-card: 本地未找到指定工单根因卡\n');
+          printJson({ outcome: 'error', status: 'error', reasonCode: 'CARD_NOT_FOUND' });
           return 1;
         }
         const repoFullName = String(options.repo || env.GITHUB_REPOSITORY || '');
@@ -439,10 +493,19 @@ export async function main(argv = process.argv.slice(2), opts = {}) {
             'Commands: serve | triage | approve | fix | status | github-context | github-post-card',
           ].join('\n') + '\n'
         );
+        if (command) {
+          printJson({ outcome: 'error', status: 'error', reasonCode: 'UNKNOWN_COMMAND' });
+        }
         return command ? 1 : 0;
     }
   } catch (err) {
     stderr(`CLI 执行失败: ${String(err?.message || err)}\n`);
+    printJson({
+      outcome: 'error',
+      status: 'error',
+      reasonCode: 'CLI_UNHANDLED_ERROR',
+      message: String(err?.message || err).slice(0, 300),
+    });
     return 1;
   }
 }

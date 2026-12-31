@@ -65,6 +65,8 @@ VISUAL_EMBEDDING_API_KEY=""
 # 预订单视觉归并置信度分档阈值（默认 high >= 0.85，medium >= 0.65，低于 medium 转新供应商寻源）
 # PREORDER_TRIAGE_HIGH_SCORE="0.85"
 # PREORDER_TRIAGE_MEDIUM_SCORE="0.65"
+# PREORDER_TRIAGE_SEARCH_TIMEOUT_MS="20000"
+# PREORDER_TRIAGE_BATCH_BUDGET_MS="45000"
 
 # 海外买手店动态采购意见卡：可选外部搜索适配器（默认 none 不启用；brave 或 tavily 需配 Secret）
 # PROCUREMENT_INTEL_SEARCH_PROVIDER="none"

@@ -297,6 +297,21 @@ export default {
     constraintsSection: '数量约束',
     constraintsSummary: 'MOQ {moq} · 步长 {step} · 箱规 {pack}',
     formulaNotesTitle: '算账要点',
+    seasonCategories: {
+      light_summer: '轻薄夏季品类',
+      warm_winter: '保暖冬季品类',
+      fragrance_gifting: '香氛礼赠品类',
+      all_season: '四季常青品类',
+    },
+    notes: {
+      velocity: '动销混合：近30天 {s30} 件与近60天 {s60} 件加权，综合日销 {blended} 件/天',
+      seasonality: '季节调节：{category}，系数 {factor}，目标覆盖由基础 {base} 天调整为 {days} 天',
+      safetyStock: '安全库存：按 {lead} 天前置期缓冲 × 季节系数 {factor} 计算为 {safety} 件',
+      effectiveSupply:
+        '有效供给：可用现货 {available} + 在途 {inTransit} = {supply} 件，动销净补充需求 {need} 件',
+      constraints:
+        '数量约束对齐：MOQ {moq} · 步长 {step} · 箱规 {pack}，原始 {raw} 对齐为建议量 {qty} 件',
+    },
     intelTitle: '海外一手情报（原文溯源校验）',
     cacheBadge: '缓存',
     statusOk: '海外情报已更新并通过原文溯源校验',
@@ -328,6 +343,14 @@ export default {
       SEARCH_UNAVAILABLE: '外部搜索暂不可用，仅使用白名单来源',
       INTEL_INTERNAL_DEGRADED: '情报模块内部降级保护已触发',
     },
+  },
+
+  // 无标预订单视觉归并队列入口
+  triageQueue: {
+    title: '无标预订单视觉归并队列',
+    subtitle: '跨订单查看相似历史款匹配结果，确认关联或转新供应商寻源',
+    toggleShow: '展开队列',
+    toggleHide: '收起队列',
   },
 
   // 选择弹窗

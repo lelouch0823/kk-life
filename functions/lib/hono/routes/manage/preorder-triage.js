@@ -98,17 +98,22 @@ app.get(
     const query = c.req.valid('query');
     const orderId = query.orderId || null;
 
+    let storeIds = null;
     if (orderId) {
       const orderRow = await c.env.DB.prepare(
         'SELECT store_id FROM orders WHERE id = ? LIMIT 1'
       )
         .bind(orderId)
         .first();
-      if (orderRow) {
-        assertOrderInRequestScope(c, { storeId: orderRow.store_id });
+      if (!orderRow) {
+        return c.json({
+          success: true,
+          data: { items: [], total: 0, page: query.page, limit: query.limit },
+        });
       }
+      assertOrderInRequestScope(c, { storeId: orderRow.store_id });
     } else if (scope?.mode !== 'global') {
-      throw new ForbiddenError('跨订单视觉预审队列仅限全局采购或全局管理角色查看');
+      storeIds = scope?.storeIds || scope?.salesStoreIds || [];
     }
 
     const service = new PreorderVisualTriageService(c.env.DB);
@@ -117,9 +122,18 @@ app.get(
       status: query.status || null,
       page: query.page,
       limit: query.limit,
+      storeIds,
     });
 
-    return c.json({ success: true, data: result });
+    return c.json({
+      success: true,
+      data: {
+        items: result.items,
+        total: result.total,
+        page: result.page,
+        limit: result.limit,
+      },
+    });
   }
 );
 
@@ -284,6 +298,7 @@ app.post(
       prepareAtomicBatch: async ({ reservation }) => {
         prepared = await service.prepareRerun({
           resultId,
+          note: body.note || '',
           actorId: user?.id || null,
           actorName: user?.name || user?.username || 'Admin',
           commandId: reservation.record?.command_id || null,

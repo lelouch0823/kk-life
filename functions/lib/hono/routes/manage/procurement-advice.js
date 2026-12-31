@@ -10,7 +10,7 @@
 
 import { Hono } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { BadRequestError, NotFoundError } from '../../errors.js';
+import { BadRequestError, NotFoundError, ForbiddenError } from '../../errors.js';
 import { requirePermission } from '../../middleware/auth.js';
 import { assertStoreInScope } from '../../_shared/data-scope.js';
 import { assertSafeExternalUrl } from '../../_shared/url-security.js';
@@ -76,9 +76,12 @@ async function assertProductExistsIfProvided(c, productId) {
 app.get('/', zValidator('query', ProcurementAdviceQuerySchema), async (c) => {
   const query = c.req.valid('query');
   const storeId = query.storeId || null;
+  const scope = c.get('dataScope');
 
   if (storeId) {
-    assertStoreInScope(c.get('dataScope'), storeId, '无权查看该门店的动销采购基线');
+    assertStoreInScope(scope, storeId, '无权查看该门店的动销采购基线');
+  } else if (scope?.mode !== 'global') {
+    throw new ForbiddenError('非全局数据权限角色查询采购基线必须指定已授权的 storeId');
   }
 
   const service = new ProcurementAdviceService(c.env.DB, { env: c.env });
@@ -88,6 +91,7 @@ app.get('/', zValidator('query', ProcurementAdviceQuerySchema), async (c) => {
     storeId,
     refresh: query.refresh === '1' || query.refresh === 'true',
     env: c.env,
+    signal: c.req.raw?.signal || null,
   });
 
   return c.json({ success: true, data });

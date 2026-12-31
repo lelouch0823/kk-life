@@ -27,7 +27,8 @@ function createR2Stub(fileContents = {}) {
     return {
       size: entry.size !== undefined ? entry.size : bytes.byteLength,
       body: { cancel: vi.fn(async () => {}) },
-      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      arrayBuffer: async () =>
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     };
   });
   return { get };
@@ -73,7 +74,9 @@ async function seedProductWithVariant({
   packSize = 5,
 }) {
   await db
-    .prepare('INSERT INTO products (id, name, brand, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .prepare(
+      'INSERT INTO products (id, name, brand, images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
     .bind(productId, `商品-${productId}`, 'BrandX', '[]', NOW, NOW)
     .run();
   await db
@@ -109,7 +112,15 @@ beforeEach(() => {
   seq += 1000;
 });
 
-async function seedOrder({ orderId, orderNo, spId, storeId, status = 'pending', lines = [], mainImageId = null }) {
+async function seedOrder({
+  orderId,
+  orderNo,
+  spId,
+  storeId,
+  status = 'pending',
+  lines = [],
+  mainImageId = null,
+}) {
   const nowMs = NOW;
   await db
     .prepare(
@@ -152,7 +163,12 @@ async function seedOrder({ orderId, orderNo, spId, storeId, status = 'pending', 
   return lineIds;
 }
 
-async function createPendingTriageRow({ resultId = uid('tri'), orderId, orderLineId, imageFileId }) {
+async function createPendingTriageRow({
+  resultId = uid('tri'),
+  orderId,
+  orderLineId,
+  imageFileId,
+}) {
   await db
     .prepare(
       `INSERT INTO preorder_visual_triage_results (
@@ -245,7 +261,9 @@ describe('PreorderVisualTriage registry & order-create same-batch Outbox wiring'
     expect(rows.results[0].order_line_id).toBeTruthy();
 
     const outbox = await db
-      .prepare("SELECT * FROM domain_outbox WHERE event_type = 'preorder_visual_triage_requested' AND aggregate_id = ?")
+      .prepare(
+        "SELECT * FROM domain_outbox WHERE event_type = 'preorder_visual_triage_requested' AND aggregate_id = ?"
+      )
       .bind(batch.orderId)
       .all();
     expect(outbox.results.length).toBe(1);
@@ -379,7 +397,9 @@ describe('PreorderVisualTriageService async consumer confidence tiers & 4 purcha
 
     // 全局库存与门店现货
     await db
-      .prepare('INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 10, 2, 8, ?)')
+      .prepare(
+        'INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 10, 2, 8, ?)'
+      )
       .bind(v2, NOW)
       .run();
     await setPeerStock(st1, v2, 3);
@@ -396,7 +416,9 @@ describe('PreorderVisualTriageService async consumer confidence tiers & 4 purcha
       lines: [{ variantId: v2, productId: p2, quantity: 6, name: '同款已绑单' }],
     });
     await db
-      .prepare("UPDATE order_lines SET procured_qty = 0, display_status = 'unprocured' WHERE order_id = ?")
+      .prepare(
+        "UPDATE order_lines SET procured_qty = 0, display_status = 'unprocured' WHERE order_id = ?"
+      )
       .bind(otherOrderId)
       .run();
 
@@ -434,6 +456,7 @@ describe('PreorderVisualTriageService async consumer confidence tiers & 4 purcha
 
     expect(res.updated).toBe(1);
     expect(searchSpy).toHaveBeenCalledTimes(1);
+    expect(searchSpy.mock.calls[0][0].quotaScope).toBe('backfill');
 
     const [dto] = await svc.listByOrderId(orderId);
     expect(dto.status).toBe('ready');
@@ -456,7 +479,10 @@ describe('PreorderVisualTriageService async consumer confidence tiers & 4 purcha
     expect(dto.clues.cacheHit).toBe(true);
 
     // 绝不自动拍板：订单行依然未绑定 variant
-    const lineAfter = await db.prepare('SELECT variant_id, product_id FROM order_lines WHERE id = ?').bind(lineId).first();
+    const lineAfter = await db
+      .prepare('SELECT variant_id, product_id FROM order_lines WHERE id = ?')
+      .bind(lineId)
+      .first();
     expect(lineAfter.variant_id).toBeNull();
     expect(lineAfter.product_id).toBeNull();
   });
@@ -628,7 +654,11 @@ describe('PreorderVisualTriageService async consumer confidence tiers & 4 purcha
       mainImageId: fileId,
       lines: [{ name: '竞态无标行', quantity: 1, imageFileId: fileId }],
     });
-    const resultId = await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+    const resultId = await createPendingTriageRow({
+      orderId,
+      orderLineId: lineId,
+      imageFileId: fileId,
+    });
 
     const svc = new PreorderVisualTriageService(db);
     // 在视觉检索期间，模拟采购员点击了「手动重跑」（run_seq 变为 2，状态仍为 pending）
@@ -645,16 +675,23 @@ describe('PreorderVisualTriageService async consumer confidence tiers & 4 purcha
     });
 
     expect(res.updated).toBe(0);
-    const row = await db.prepare('SELECT status, run_seq FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    const row = await db
+      .prepare('SELECT status, run_seq FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(resultId)
+      .first();
     expect(row.status).toBe('pending');
     expect(row.run_seq).toBe(2);
 
     // rerun 写入的新 Outbox 事件也已存在（建单外独立 1 条 manual_rerun 事件）
     const outboxRows = await db
-      .prepare("SELECT payload_json FROM domain_outbox WHERE event_type = 'preorder_visual_triage_requested' AND aggregate_id = ?")
+      .prepare(
+        "SELECT payload_json FROM domain_outbox WHERE event_type = 'preorder_visual_triage_requested' AND aggregate_id = ?"
+      )
       .bind(orderId)
       .all();
-    expect(outboxRows.results.some((r) => JSON.parse(r.payload_json).trigger_source === 'manual_rerun')).toBe(true);
+    expect(
+      outboxRows.results.some((r) => JSON.parse(r.payload_json).trigger_source === 'manual_rerun')
+    ).toBe(true);
   });
 });
 
@@ -671,7 +708,9 @@ describe('PreorderVisualTriageService human link-back, sourcing & concurrency gu
     const vId = `v-${sfx}`;
     await seedProductWithVariant({ productId: pId, variantId: vId, sku: `SKU-${sfx}` });
     await db
-      .prepare('INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 20, 1, 19, ?)')
+      .prepare(
+        'INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 20, 1, 19, ?)'
+      )
       .bind(vId, NOW)
       .run();
 
@@ -685,9 +724,15 @@ describe('PreorderVisualTriageService human link-back, sourcing & concurrency gu
       mainImageId: fileId,
       lines: [{ name: '客户原描述保留名', quantity: qty, imageFileId: fileId }],
     });
-    const resultId = await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+    const resultId = await createPendingTriageRow({
+      orderId,
+      orderLineId: lineId,
+      imageFileId: fileId,
+    });
     await db
-      .prepare("UPDATE preorder_visual_triage_results SET status = 'ready', confidence_tier = 'high' WHERE id = ?")
+      .prepare(
+        "UPDATE preorder_visual_triage_results SET status = 'ready', confidence_tier = 'high' WHERE id = ?"
+      )
       .bind(resultId)
       .run();
     return { orderId, lineId, resultId, productId: pId, variantId: vId };
@@ -715,34 +760,58 @@ describe('PreorderVisualTriageService human link-back, sourcing & concurrency gu
     expect(line.variant_id).toBe(variantId);
     expect(line.product_id).toBe(productId);
     expect(line.snapshot_name).toBe('客户原描述保留名');
-    const variantRow = await db.prepare('SELECT sku FROM product_variants WHERE id = ?').bind(variantId).first();
+    const variantRow = await db
+      .prepare('SELECT sku FROM product_variants WHERE id = ?')
+      .bind(variantId)
+      .first();
     expect(line.snapshot_sku).toBe(variantRow.sku);
     // 原无标行 unit_price 为空时回填变体售价（1000）
     expect(Number(line.unit_price)).toBe(1000);
 
-    const order = await db.prepare('SELECT product_id, variant_id FROM orders WHERE id = ?').bind(orderId).first();
+    const order = await db
+      .prepare('SELECT product_id, variant_id FROM orders WHERE id = ?')
+      .bind(orderId)
+      .first();
     expect(order.product_id).toBe(productId);
     expect(order.variant_id).toBe(variantId);
 
     // 需求预留：原无标行无预留，回写后 confirmed 状态净增 4 件预留
-    const inv = await db.prepare('SELECT on_hand, reserved, available FROM inventory_balances WHERE variant_id = ?').bind(variantId).first();
+    const inv = await db
+      .prepare('SELECT on_hand, reserved, available FROM inventory_balances WHERE variant_id = ?')
+      .bind(variantId)
+      .first();
     expect(inv.on_hand).toBe(20);
     expect(inv.reserved).toBe(5); // 1 + 4
     expect(inv.available).toBe(15);
-    const lineRes = await db.prepare('SELECT held_qty FROM order_line_reservations WHERE order_line_id = ?').bind(lineId).first();
+    const lineRes = await db
+      .prepare('SELECT held_qty FROM order_line_reservations WHERE order_line_id = ?')
+      .bind(lineId)
+      .first();
     expect(lineRes.held_qty).toBe(4);
     const ledgerCount = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM inventory_ledger WHERE variant_id = ? AND reference_id = ?")
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM inventory_ledger WHERE variant_id = ? AND reference_id = ?'
+      )
       .bind(variantId, orderId)
       .first();
     expect(ledgerCount.cnt).toBe(1);
 
-    const row = await db.prepare('SELECT status, reviewed_by, review_note, resolved_variant_id FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    const row = await db
+      .prepare(
+        'SELECT status, reviewed_by, review_note, resolved_variant_id FROM preorder_visual_triage_results WHERE id = ?'
+      )
+      .bind(resultId)
+      .first();
     expect(row.status).toBe('linked');
-    expect(row.reviewed_by).toBe('admin-link');
+    expect(row.reviewed_by).toBe('主理人');
     expect(row.resolved_variant_id).toBe(variantId);
 
-    const tl = await db.prepare('SELECT action_type, field_name FROM order_timeline WHERE order_id = ? AND action_type = ?').bind(orderId, 'field_updated').all();
+    const tl = await db
+      .prepare(
+        'SELECT action_type, field_name FROM order_timeline WHERE order_id = ? AND action_type = ?'
+      )
+      .bind(orderId, 'field_updated')
+      .all();
     expect(tl.results.length).toBe(1);
 
     // 提交后投影刷新函数在真实库上可正常执行
@@ -751,21 +820,27 @@ describe('PreorderVisualTriageService human link-back, sourcing & concurrency gu
     // 二次以相同变体重复提交幂等成功；以不同状态（已 linked）不同变体提交 409 冲突
     const again = await svc.prepareConfirmLink({ resultId, variantId });
     expect(again.responseBody.data.alreadyLinked).toBe(true);
-    await expect(
-      svc.prepareConfirmLink({ resultId, variantId: 'other-variant' })
-    ).rejects.toThrow(/不可关联|已关联|状态/);
+    await expect(svc.prepareConfirmLink({ resultId, variantId: 'other-variant' })).rejects.toThrow(
+      /不可关联|已关联|状态/
+    );
   });
 
   it('prepareConfirmLink preserves existing manual unit_price and prepareRerun resolves valid image_file_id without FK drift', async () => {
     const first = await setupReadyUnboundOrder({ status: 'pending', qty: 2 });
-    await db.prepare('UPDATE order_lines SET unit_price = ? WHERE id = ?').bind(888, first.lineId).run();
+    await db
+      .prepare('UPDATE order_lines SET unit_price = ? WHERE id = ?')
+      .bind(888, first.lineId)
+      .run();
     const svc = new PreorderVisualTriageService(db);
     const prepared = await svc.prepareConfirmLink({
       resultId: first.resultId,
       variantId: first.variantId,
     });
     await db.batch(prepared.statements);
-    const keptLine = await db.prepare('SELECT unit_price FROM order_lines WHERE id = ?').bind(first.lineId).first();
+    const keptLine = await db
+      .prepare('SELECT unit_price FROM order_lines WHERE id = ?')
+      .bind(first.lineId)
+      .first();
     expect(Number(keptLine.unit_price)).toBe(888);
 
     const second = await setupReadyUnboundOrder({ status: 'pending', qty: 2 });
@@ -776,12 +851,20 @@ describe('PreorderVisualTriageService human link-back, sourcing & concurrency gu
       .bind(second.resultId)
       .first();
     // 行图为外链 URL、头图为另一文件时，重跑应优先沿用结果行原有效 image_file_id（不被外链覆盖）
-    await db.prepare('UPDATE order_lines SET snapshot_image = ? WHERE id = ?').bind('https://example.com/ext.jpg', second.lineId).run();
-    await db.prepare('UPDATE orders SET main_image_id = ? WHERE id = ?').bind(altFileId, second.orderId).run();
+    await db
+      .prepare('UPDATE order_lines SET snapshot_image = ? WHERE id = ?')
+      .bind('https://example.com/ext.jpg', second.lineId)
+      .run();
+    await db
+      .prepare('UPDATE orders SET main_image_id = ? WHERE id = ?')
+      .bind(altFileId, second.orderId)
+      .run();
     const rerun = await svc.prepareRerun({ resultId: second.resultId });
     await db.batch(rerun.statements);
     const rowAfter = await db
-      .prepare('SELECT image_file_id, status, run_seq FROM preorder_visual_triage_results WHERE id = ?')
+      .prepare(
+        'SELECT image_file_id, status, run_seq FROM preorder_visual_triage_results WHERE id = ?'
+      )
       .bind(second.resultId)
       .first();
     expect(rowAfter.image_file_id).toBe(beforeRerun.image_file_id);
@@ -801,16 +884,25 @@ describe('PreorderVisualTriageService human link-back, sourcing & concurrency gu
     const otherP = `p-other-race`;
     const otherV = `v-other-race`;
     await seedProductWithVariant({ productId: otherP, variantId: otherV, sku: `SKU-${otherV}` });
-    await db.prepare('UPDATE order_lines SET variant_id = ?, product_id = ? WHERE id = ?').bind(otherV, otherP, lineId).run();
+    await db
+      .prepare('UPDATE order_lines SET variant_id = ?, product_id = ? WHERE id = ?')
+      .bind(otherV, otherP, lineId)
+      .run();
     // 此时结果行仍是 ready，第一条 UPDATE 会成功，第二条 order_lines 更新 0 行触发断言整批回滚
 
     await expect(db.batch(prepared.statements)).rejects.toSatisfy((err) =>
       isPreviousWriteAssertionError(err)
     );
 
-    const lineAfter = await db.prepare('SELECT variant_id FROM order_lines WHERE id = ?').bind(lineId).first();
+    const lineAfter = await db
+      .prepare('SELECT variant_id FROM order_lines WHERE id = ?')
+      .bind(lineId)
+      .first();
     expect(lineAfter.variant_id).toBe(otherV); // 回滚保持并发方写入
-    const rowAfter = await db.prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    const rowAfter = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(resultId)
+      .first();
     expect(rowAfter.status).toBe('ready'); // 第一条 UPDATE 随整批回滚
   });
 
@@ -829,28 +921,392 @@ describe('PreorderVisualTriageService human link-back, sourcing & concurrency gu
     });
     await db.batch(sourcing.statements);
 
-    const row1 = await db.prepare('SELECT status, review_note FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    const row1 = await db
+      .prepare('SELECT status, review_note FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(resultId)
+      .first();
     expect(row1.status).toBe('sourcing_confirmed');
     expect(row1.review_note).toBe('无匹配历史款，转新款寻源');
-    const lineAfterSourcing = await db.prepare('SELECT variant_id FROM order_lines WHERE id = ?').bind(lineId).first();
+    const lineAfterSourcing = await db
+      .prepare('SELECT variant_id FROM order_lines WHERE id = ?')
+      .bind(lineId)
+      .first();
     expect(lineAfterSourcing.variant_id).toBeNull();
 
     // sourcing_confirmed 状态不可直接关联历史款
-    await expect(
-      svc.prepareConfirmLink({ resultId, productId, variantId })
-    ).rejects.toThrow(/不可关联/);
+    await expect(svc.prepareConfirmLink({ resultId, productId, variantId })).rejects.toThrow(
+      /不可关联/
+    );
 
     // 手动重跑：run_seq 递增、回到 pending，并落新 Outbox 事件与审计时间轴
-    const rerun = await svc.prepareRerun({ resultId, actorId: 'buyer-1', actorName: '买手甲' });
+    const beforeEvents = await db
+      .prepare(
+        "SELECT id FROM domain_outbox WHERE aggregate_id = ? AND event_type = 'preorder_visual_triage_requested'"
+      )
+      .bind(orderId)
+      .all();
+    const beforeIds = new Set((beforeEvents.results || []).map((r) => r.id));
+    const rerun = await svc.prepareRerun({
+      resultId,
+      note: '换图重跑',
+      actorId: 'buyer-1',
+      actorName: '买手甲',
+    });
     await db.batch(rerun.statements);
-    const row2 = await db.prepare('SELECT status, run_seq, error_message FROM preorder_visual_triage_results WHERE id = ?').bind(resultId).first();
+    const row2 = await db
+      .prepare(
+        'SELECT status, run_seq, error_message, review_note FROM preorder_visual_triage_results WHERE id = ?'
+      )
+      .bind(resultId)
+      .first();
     expect(row2.status).toBe('pending');
     expect(row2.error_message).toBeNull();
+    expect(row2.review_note).toBe('换图重跑');
+    const afterEvents = await db
+      .prepare(
+        "SELECT id, payload_json FROM domain_outbox WHERE aggregate_id = ? AND event_type = 'preorder_visual_triage_requested'"
+      )
+      .bind(orderId)
+      .all();
+    const newEvent = (afterEvents.results || []).find((r) => !beforeIds.has(r.id));
+    expect(newEvent).toBeTruthy();
     const jobs = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM outbox_consumer_jobs WHERE consumer_name = 'preorderVisualTriage'")
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM outbox_consumer_jobs WHERE consumer_name = 'preorderVisualTriage' AND event_id = ?"
+      )
+      .bind(newEvent.id)
       .first();
-    expect(jobs.cnt).toBeGreaterThanOrEqual(1);
+    expect(jobs.cnt).toBe(1);
     expect(row2.run_seq).toBe(2);
     expect(orderId).toBeTruthy();
+  });
+
+  it('confirmLink multi-line branch keeps order header binding NULL and binds each line independently', async () => {
+    const sfx = uid('ml2');
+    const stId = `st-${sfx}`;
+    await seedStore(stId, '多行门店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, stId);
+    const fileId = `file-${sfx}`;
+    await seedFile(fileId);
+    const pId = `p-${sfx}`;
+    const vA = `va-${sfx}`;
+    const vB = `vb-${sfx}`;
+    await seedProductWithVariant({ productId: pId, variantId: vA, sku: `SKUA-${sfx}` });
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, status, created_at, updated_at) VALUES (?, ?, ?, 1100, 'active', ?, ?)"
+      )
+      .bind(vB, pId, `SKUB-${sfx}`, NOW, NOW)
+      .run();
+    for (const [vid, onHand] of [
+      [vA, 50],
+      [vB, 60],
+    ]) {
+      await db
+        .prepare(
+          'INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, ?, 0, ?, ?)'
+        )
+        .bind(vid, onHand, onHand, NOW)
+        .run();
+    }
+    const orderId = `o-${sfx}`;
+    const [line1, line2] = await seedOrder({
+      orderId,
+      orderNo: `ORD-${sfx}`,
+      spId,
+      storeId: stId,
+      status: 'confirmed',
+      mainImageId: fileId,
+      lines: [
+        { name: '行一', quantity: 3, imageFileId: fileId },
+        { name: '行二', quantity: 4, imageFileId: fileId },
+      ],
+    });
+    const r1 = await createPendingTriageRow({ orderId, orderLineId: line1, imageFileId: fileId });
+    const r2 = await createPendingTriageRow({ orderId, orderLineId: line2, imageFileId: fileId });
+    await db
+      .prepare("UPDATE preorder_visual_triage_results SET status = 'ready' WHERE id IN (?, ?)")
+      .bind(r1, r2)
+      .run();
+
+    const svc = new PreorderVisualTriageService(db);
+    const p1 = await svc.prepareConfirmLink({
+      resultId: r1,
+      variantId: vA,
+      actorId: 'u1',
+      actorName: '买手一号',
+    });
+    await db.batch(p1.statements);
+
+    const l1 = await db
+      .prepare('SELECT variant_id FROM order_lines WHERE id = ?')
+      .bind(line1)
+      .first();
+    const l2 = await db
+      .prepare('SELECT variant_id FROM order_lines WHERE id = ?')
+      .bind(line2)
+      .first();
+    expect(l1.variant_id).toBe(vA);
+    expect(l2.variant_id).toBeNull();
+    const header1 = await db
+      .prepare('SELECT product_id, variant_id FROM orders WHERE id = ?')
+      .bind(orderId)
+      .first();
+    expect(header1.product_id).toBeNull();
+    expect(header1.variant_id).toBeNull();
+    expect(
+      (
+        await db
+          .prepare('SELECT reserved FROM inventory_balances WHERE variant_id = ?')
+          .bind(vA)
+          .first()
+      ).reserved
+    ).toBe(3);
+
+    const p2 = await svc.prepareConfirmLink({
+      resultId: r2,
+      variantId: vB,
+      actorId: 'u1',
+      actorName: '买手一号',
+    });
+    await db.batch(p2.statements);
+    const l2After = await db
+      .prepare('SELECT variant_id FROM order_lines WHERE id = ?')
+      .bind(line2)
+      .first();
+    expect(l2After.variant_id).toBe(vB);
+    const header2 = await db
+      .prepare('SELECT product_id, variant_id FROM orders WHERE id = ?')
+      .bind(orderId)
+      .first();
+    expect(header2.product_id).toBeNull();
+    expect(header2.variant_id).toBeNull();
+    expect(
+      (
+        await db
+          .prepare('SELECT reserved FROM inventory_balances WHERE variant_id = ?')
+          .bind(vB)
+          .first()
+      ).reserved
+    ).toBe(4);
+    const r1Row = await db
+      .prepare('SELECT reviewed_by FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(r1)
+      .first();
+    expect(r1Row.reviewed_by).toBe('买手一号');
+  });
+});
+
+describe('PreorderVisualTriage queue DTO, merge clue SQL and lease budget', () => {
+  it('returns orderNo/storeName and null line when order_line missing; keeps order_id cascade cleanup only', async () => {
+    const sfx = uid('dto');
+    const stId = `st-${sfx}`;
+    await seedStore(stId, 'DTO门店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, stId);
+    const fileId = `file-${sfx}`;
+    await seedFile(fileId);
+    const orderId = `o-${sfx}`;
+    const [lineId] = await seedOrder({
+      orderId,
+      orderNo: `NO-DTO-${sfx}`,
+      spId,
+      storeId: stId,
+      mainImageId: fileId,
+      lines: [{ name: '待删行', imageFileId: fileId }],
+    });
+    await db
+      .prepare('UPDATE orders SET store_name_snapshot = ? WHERE id = ?')
+      .bind('DTO门店快照', orderId)
+      .run();
+    await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+
+    const svc = new PreorderVisualTriageService(db);
+    const before = await svc.listByOrderId(orderId);
+    expect(before[0].orderNo).toBe(`NO-DTO-${sfx}`);
+    expect(before[0].storeName).toBe('DTO门店快照');
+    expect(before[0].line?.snapshotName).toBe('待删行');
+
+    await db.prepare('DELETE FROM order_lines WHERE id = ?').bind(lineId).run();
+    const afterLineDelete = await svc.listByOrderId(orderId);
+    expect(afterLineDelete).toHaveLength(1);
+    expect(afterLineDelete[0].line).toBeNull();
+
+    await db.prepare('DELETE FROM orders WHERE id = ?').bind(orderId).run();
+    expect(await svc.listByOrderId(orderId)).toEqual([]);
+  });
+
+  it('enriches each variant option with its own clues and caps variant sampleOrders at 3', async () => {
+    const sfx = uid('vclue');
+    const st1 = `st1-${sfx}`;
+    const st2 = `st2-${sfx}`;
+    await seedStore(st1, '本店');
+    await seedStore(st2, '他店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, st1);
+    const fileId = `file-${sfx}`;
+    await seedFile(fileId);
+    const pId = `p-${sfx}`;
+    const v1 = `v1-${sfx}`;
+    const v2 = `v2-${sfx}`;
+    await seedProductWithVariant({ productId: pId, variantId: v1, sku: `S1-${sfx}` });
+    await db
+      .prepare(
+        "INSERT INTO product_variants (id, product_id, sku, price, status, created_at, updated_at) VALUES (?, ?, ?, 1000, 'active', ?, ?)"
+      )
+      .bind(v2, pId, `S2-${sfx}`, NOW + 1, NOW + 1)
+      .run();
+    await db
+      .prepare(
+        'INSERT INTO inventory_balances (variant_id, on_hand, reserved, available, updated_at) VALUES (?, 10, 2, 8, ?), (?, 30, 5, 25, ?)'
+      )
+      .bind(v1, NOW, v2, NOW)
+      .run();
+
+    // 他店 4 个未满足订单行用于 v2（状态 production 也计入合单）
+    const stmts = [];
+    for (let i = 0; i < 4; i += 1) {
+      const oid = `other-${i}-${sfx}`;
+      stmts.push(
+        db
+          .prepare(
+            "INSERT INTO orders (id, order_no, salesperson_id, original_data, current_data, status, store_id, created_at, updated_at) VALUES (?, ?, ?, '{}', '{}', 'production', ?, ?, ?)"
+          )
+          .bind(oid, `ONO-${i}-${sfx}`, spId, st2, NOW + i, NOW + i),
+        db
+          .prepare(
+            "INSERT INTO order_lines (id, order_id, variant_id, snapshot_name, ordered_qty, cancelled_qty, procured_qty, display_status, created_at, updated_at) VALUES (?, ?, ?, '他店行', 4, 0, 1, 'partially_procured', ?, ?)"
+          )
+          .bind(`ol-${i}-${sfx}`, oid, v2, NOW + i, NOW + i)
+      );
+    }
+    await db.batch(stmts);
+
+    const orderId = `self-${sfx}`;
+    const [lineId] = await seedOrder({
+      orderId,
+      orderNo: `SELF-${sfx}`,
+      spId,
+      storeId: st1,
+      mainImageId: fileId,
+      lines: [{ name: '本单', imageFileId: fileId }],
+    });
+    await createPendingTriageRow({ orderId, orderLineId: lineId, imageFileId: fileId });
+
+    const svc = new PreorderVisualTriageService(db);
+    await svc.processOutboxEvent({
+      env: { DB: db, R2_BUCKET: createR2Stub({ [`files/${fileId}.jpg`]: {} }) },
+      event: { id: `ev-${sfx}`, payload_json: JSON.stringify({ order_id: orderId }) },
+      visualSearchService: {
+        searchByImage: vi.fn(async () => ({
+          matches: [
+            {
+              productRow: { id: pId, name: '候选', images: '[]' },
+              visualMatch: { similarity: 0.9, matchedFileId: fileId },
+            },
+          ],
+          meta: {},
+        })),
+      },
+    });
+    const [dto] = await svc.listByOrderId(orderId);
+    const c0 = dto.candidates[0];
+    expect(c0.availableQuantity).toBe(8); // 默认变体 v1
+    expect(c0.variants).toHaveLength(2);
+    const v2Entry = c0.variants.find((v) => v.variantId === v2);
+    expect(v2Entry.availableQuantity).toBe(25);
+    expect(v2Entry.clues.inventory.globalAvailable).toBe(25);
+    expect(v2Entry.clues.merge.orderCount).toBe(4);
+    expect(v2Entry.clues.merge.totalUnmetQty).toBe(12);
+    expect(v2Entry.clues.merge.sampleOrders.length).toBeLessThanOrEqual(3);
+    expect(v2Entry.clues.merge.otherStoreCount).toBe(1);
+  });
+
+  it('persists completed image groups and throws PREORDER_TRIAGE_LEASE_BUDGET when wall clock budget is exceeded', async () => {
+    const sfx = uid('budget');
+    const stId = `st-${sfx}`;
+    await seedStore(stId, '预算门店');
+    const spId = `sp-${sfx}`;
+    await seedSalesperson(spId, stId);
+    const fileA = `fileA-${sfx}`;
+    const fileB = `fileB-${sfx}`;
+    await seedFile(fileA);
+    await seedFile(fileB);
+    const orderId = `o-${sfx}`;
+    const [la, lb] = await seedOrder({
+      orderId,
+      orderNo: `B-${sfx}`,
+      spId,
+      storeId: stId,
+      lines: [
+        { name: 'A', imageFileId: fileA },
+        { name: 'B', imageFileId: fileB },
+      ],
+    });
+    const rA = await createPendingTriageRow({
+      resultId: `ra-${sfx}`,
+      orderId,
+      orderLineId: la,
+      imageFileId: fileA,
+    });
+    const rB = await createPendingTriageRow({
+      resultId: `rb-${sfx}`,
+      orderId,
+      orderLineId: lb,
+      imageFileId: fileB,
+    });
+
+    const realNow = Date.now();
+    let clockCalls = 0;
+    const clockSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+      clockCalls += 1;
+      return clockCalls === 1 ? realNow : realNow + 20_000;
+    });
+    try {
+      const svc = new PreorderVisualTriageService(db);
+      await expect(
+        svc.processOutboxEvent({
+          env: {
+            DB: db,
+            R2_BUCKET: createR2Stub({ [`files/${fileA}.jpg`]: {}, [`files/${fileB}.jpg`]: {} }),
+            PREORDER_TRIAGE_BATCH_BUDGET_MS: '10000',
+          },
+          event: { id: `ev-b-${sfx}`, payload_json: JSON.stringify({ order_id: orderId }) },
+          visualSearchService: { searchByImage: vi.fn(async () => ({ matches: [], meta: {} })) },
+        })
+      ).rejects.toMatchObject({ code: 'PREORDER_TRIAGE_LEASE_BUDGET' });
+    } finally {
+      clockSpy.mockRestore();
+    }
+
+    const aRow = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(rA)
+      .first();
+    const bRow = await db
+      .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+      .bind(rB)
+      .first();
+    expect(aRow.status).toBe('ready');
+    expect(bRow.status).toBe('pending');
+
+    // 重投只处理剩余 pending 行，不重复检索已 ready 图片
+    const svc2 = new PreorderVisualTriageService(db);
+    const searchAgain = vi.fn(async () => ({ matches: [], meta: {} }));
+    await svc2.processOutboxEvent({
+      env: { DB: db, R2_BUCKET: createR2Stub({ [`files/${fileB}.jpg`]: {} }) },
+      event: { id: `ev-b2-${sfx}`, payload_json: JSON.stringify({ order_id: orderId }) },
+      visualSearchService: { searchByImage: searchAgain },
+    });
+    expect(searchAgain).toHaveBeenCalledTimes(1);
+    expect(
+      (
+        await db
+          .prepare('SELECT status FROM preorder_visual_triage_results WHERE id = ?')
+          .bind(rB)
+          .first()
+      ).status
+    ).toBe('ready');
   });
 });

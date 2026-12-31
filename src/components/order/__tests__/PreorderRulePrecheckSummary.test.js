@@ -22,9 +22,7 @@ const makeLine = (overrides = {}) => ({
     visibilityMode: 'exact_quantity',
     peerStoreCount: 1,
     totalAvailableQty: 20,
-    stores: [
-      { storeId: 's2', storeName: '上海店', storeCode: 'SH', inStock: true, onHand: 20 },
-    ],
+    stores: [{ storeId: 's2', storeName: '上海店', storeCode: 'SH', inStock: true, onHand: 20 }],
   },
   quantityRule: {
     status: 'warning',
@@ -192,7 +190,12 @@ describe('PreorderRulePrecheckSummary', () => {
         stores: [],
       },
       quantityRule: { status: 'skipped', reasonCode: 'UNBOUND_LINE' },
-      deadline: { status: 'unknown', remainingDays: null, leadTimeDays: 7, reasonCode: 'NO_DEADLINE' },
+      deadline: {
+        status: 'unknown',
+        remainingDays: null,
+        leadTimeDays: 7,
+        reasonCode: 'NO_DEADLINE',
+      },
     });
     const hiddenWrap = mount(PreorderRulePrecheckSummary, {
       props: { result: makeResult([hiddenLine]) },
@@ -200,5 +203,89 @@ describe('PreorderRulePrecheckSummary', () => {
     expect(hiddenWrap.text()).not.toContain('他店共享现货可调拨');
     expect(hiddenWrap.text()).not.toContain('暂无他店共享现货');
     expect(hiddenWrap.text()).toContain('未绑定商品规格');
+  });
+
+  it('shows line name as title and hides duplicate SKU subtitle', () => {
+    const wrapper = mount(PreorderRulePrecheckSummary, {
+      props: { result: makeResult([makeLine({ name: '羊绒大衣', sku: 'SKU-001' })]) },
+    });
+    const item = wrapper.get('[data-testid="precheck-line-line-1"]');
+    expect(wrapper.get('[data-testid="precheck-line-name-line-1"]').text()).toBe('羊绒大衣');
+    expect(item.findAll('p').some((p) => p.text() === 'SKU-001')).toBe(true);
+
+    const sameWrap = mount(PreorderRulePrecheckSummary, {
+      props: { result: makeResult([makeLine({ name: 'SKU-001', sku: 'SKU-001' })]) },
+    });
+    const sameItem = sameWrap.get('[data-testid="precheck-line-line-1"]');
+    expect(sameItem.findAll('p').filter((p) => p.text() === 'SKU-001')).toHaveLength(1);
+  });
+
+  it('shows infeasible MOQ notice and hides adopt button when suggestedQuantity is null', () => {
+    const line = makeLine({
+      quantityRule: {
+        ...makeLine().quantityRule,
+        suggestedQuantity: null,
+        constraintsFeasible: false,
+      },
+    });
+    const wrapper = mount(PreorderRulePrecheckSummary, {
+      props: { result: makeResult([line]), adoptable: true },
+    });
+    expect(wrapper.get('[data-testid="precheck-moq-infeasible"]').text()).toContain(
+      '约束组合无整数解'
+    );
+    expect(wrapper.find('[data-testid="precheck-adopt-line-1"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('建议数量');
+  });
+
+  it('shows truncation notice and polite live summary when summary.truncated is true', () => {
+    const wrapper = mount(PreorderRulePrecheckSummary, {
+      props: {
+        result: makeResult([makeLine()], {
+          truncated: true,
+          totalInputLines: 80,
+          totalLines: 50,
+        }),
+      },
+    });
+    expect(wrapper.get('[data-testid="precheck-truncated-notice"]').text()).toContain('80');
+    expect(wrapper.get('[data-testid="precheck-truncated-notice"]').text()).toContain('50');
+    expect(wrapper.get('[data-testid="precheck-live-summary"]').attributes('aria-live')).toBe(
+      'polite'
+    );
+  });
+
+  it('interpolates deadline reason placeholders and renders INVALID_DEADLINE label', () => {
+    const okWrap = mount(PreorderRulePrecheckSummary, {
+      props: {
+        result: makeResult([
+          makeLine({
+            deadline: { status: 'ok', remainingDays: 20, leadTimeDays: 7, reasonCode: 'OK' },
+          }),
+        ]),
+      },
+    });
+    expect(okWrap.get('[data-testid="precheck-deadline-reason-line-1"]').text()).toContain(
+      '剩余 20 天'
+    );
+    expect(okWrap.get('[data-testid="precheck-deadline-reason-line-1"]').text()).toContain('7 天');
+
+    const invalidWrap = mount(PreorderRulePrecheckSummary, {
+      props: {
+        result: makeResult([
+          makeLine({
+            deadline: {
+              status: 'unknown',
+              remainingDays: null,
+              leadTimeDays: 7,
+              reasonCode: 'INVALID_DEADLINE',
+            },
+          }),
+        ]),
+      },
+    });
+    expect(invalidWrap.get('[data-testid="precheck-deadline-reason-line-1"]').text()).toContain(
+      '期望交期格式无效'
+    );
   });
 });

@@ -26,7 +26,6 @@ CREATE TABLE IF NOT EXISTS preorder_visual_triage_results (
   updated_at INTEGER NOT NULL,
   UNIQUE (order_id, order_line_id),
   FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
-  FOREIGN KEY (order_line_id) REFERENCES order_lines(id) ON DELETE CASCADE,
   FOREIGN KEY (image_file_id) REFERENCES files(id) ON DELETE SET NULL,
   FOREIGN KEY (resolved_product_id) REFERENCES products(id) ON DELETE SET NULL,
   FOREIGN KEY (resolved_variant_id) REFERENCES product_variants(id) ON DELETE SET NULL
@@ -40,3 +39,6 @@ CREATE INDEX IF NOT EXISTS idx_preorder_visual_triage_status_created
 
 CREATE INDEX IF NOT EXISTS idx_preorder_visual_triage_content_hash
   ON preorder_visual_triage_results(content_hash);
+
+CREATE INDEX IF NOT EXISTS idx_preorder_visual_triage_order_line
+  ON preorder_visual_triage_results(order_line_id);

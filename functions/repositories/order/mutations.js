@@ -333,6 +333,24 @@ export async function prepareUpdateCompositeStatements(
     explicitLineMutation === undefined
       ? rawLines.length > 0
       : Boolean(explicitLineMutation) && rawLines.length > 0;
+  let lineIdOwnerById = null;
+  if (hasExplicitLines) {
+    // 查询所有候选行主键在当前表中的归属：允许本订单已有 ID 和全新 ID，仅拦截其他订单正在占用的 ID
+    const candidateIds = [...new Set(rawLines.map((row) => row?.id || null).filter(Boolean))];
+    lineIdOwnerById = new Map();
+    for (let offset = 0; offset < candidateIds.length; offset += 90) {
+      const chunk = candidateIds.slice(offset, offset + 90);
+      if (chunk.length === 0) continue;
+      const placeholders = chunk.map(() => '?').join(',');
+      const { results: ownerRows = [] } = await db
+        .prepare(`SELECT id, order_id FROM order_lines WHERE id IN (${placeholders})`)
+        .bind(...chunk)
+        .all();
+      for (const row of ownerRows || []) {
+        lineIdOwnerById.set(row.id, row.order_id);
+      }
+    }
+  }
   const normalizedLines = hasExplicitLines
     ? buildCreateLines({
         lines: rawLines,
@@ -341,7 +359,14 @@ export async function prepareUpdateCompositeStatements(
         productId,
         variantId,
         mainImageId: Array.isArray(fileIds) && fileIds.length > 0 ? fileIds[0] : undefined,
-      }).map((line) => ({ ...line, id: line.id || generateId() }))
+      }).map((line, index) => {
+        const candidateId = rawLines[index]?.id || line.id;
+        const ownerOrderId = candidateId ? lineIdOwnerById?.get(candidateId) : undefined;
+        const occupiedByOtherOrder =
+          ownerOrderId !== undefined && String(ownerOrderId) !== String(id);
+        const nextId = candidateId && !occupiedByOtherOrder ? candidateId : generateId();
+        return { ...line, id: nextId };
+      })
     : [];
   const effectiveData = hasExplicitLines
     ? buildHeaderDataFromLines(newData, normalizedLines)

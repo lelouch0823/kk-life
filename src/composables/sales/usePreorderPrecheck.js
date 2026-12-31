@@ -52,9 +52,7 @@ export function usePreorderPrecheck(options = {}) {
     }
 
     if (!payload || typeof payload !== 'object') {
-      result.value = null;
-      loading.value = false;
-      return null;
+      return clearPrecheck();
     }
 
     if (controller) controller.abort();
@@ -65,8 +63,7 @@ export function usePreorderPrecheck(options = {}) {
     error.value = '';
 
     try {
-      const requestSales =
-        options.requestSales || useRequestAdapters().requestSales;
+      const requestSales = options.requestSales || useRequestAdapters().requestSales;
       const res = await requestSales(API.SALES_ORDER_PRECHECK, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -74,8 +71,7 @@ export function usePreorderPrecheck(options = {}) {
         signal: currentController.signal,
       });
 
-      const json =
-        res && typeof res.json === 'function' ? await res.json().catch(() => null) : res;
+      const json = res && typeof res.json === 'function' ? await res.json().catch(() => null) : res;
       if (disposed || seq !== requestSeq) return null;
 
       if (
@@ -90,12 +86,7 @@ export function usePreorderPrecheck(options = {}) {
       error.value = '';
       return result.value;
     } catch (err) {
-      if (
-        disposed ||
-        seq !== requestSeq ||
-        currentController.signal.aborted ||
-        isAbortError(err)
-      ) {
+      if (disposed || seq !== requestSeq || currentController.signal.aborted || isAbortError(err)) {
         return null;
       }
       // 静默降级：保留上次成功结果，不打扰下单
@@ -111,10 +102,13 @@ export function usePreorderPrecheck(options = {}) {
   const schedulePrecheck = (payloadOrFn, delay = 500) => {
     clearTimer();
     if (disposed) return;
-    timer = setTimeout(() => {
-      timer = null;
-      void runPrecheck(payloadOrFn);
-    }, Math.max(0, Number(delay) || 0));
+    timer = setTimeout(
+      () => {
+        timer = null;
+        void runPrecheck(payloadOrFn);
+      },
+      Math.max(0, Number(delay) || 0)
+    );
   };
 
   if (getCurrentScope()) {

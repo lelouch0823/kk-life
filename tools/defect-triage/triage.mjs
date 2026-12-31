@@ -18,12 +18,10 @@ import {
   formatIndexForPrompt,
 } from './repo-index.mjs';
 import { extractJsonObjectOrArray } from './ai-client.mjs';
+import { withAbortTimeout } from './async-utils.mjs';
+import { TICKET_STATUS } from './ticket-status.mjs';
 
-export const TRIAGE_LANES = Object.freeze([
-  'usage_inquiry',
-  'feature_request',
-  'suspected_bug',
-]);
+export const TRIAGE_LANES = Object.freeze(['usage_inquiry', 'feature_request', 'suspected_bug']);
 
 const BUG_SIGNALS = Object.freeze([
   '报错',
@@ -214,24 +212,9 @@ export function heuristicClassify(
 
   // 关键词关联检索索引项
   const terms = extractSearchTerms(text);
-  const matchedRoutes = rankMatches(
-    index.routes,
-    (r) => `${r.path} ${r.file}`,
-    terms,
-    6
-  );
-  const matchedServices = rankMatches(
-    index.services,
-    (s) => `${s.name} ${s.file}`,
-    terms,
-    6
-  );
-  const matchedViews = rankMatches(
-    index.views,
-    (v) => `${v.name} ${v.file}`,
-    terms,
-    6
-  );
+  const matchedRoutes = rankMatches(index.routes, (r) => `${r.path} ${r.file}`, terms, 6);
+  const matchedServices = rankMatches(index.services, (s) => `${s.name} ${s.file}`, terms, 6);
+  const matchedViews = rankMatches(index.views, (v) => `${v.name} ${v.file}`, terms, 6);
 
   const rawCandidateFiles = [];
   const pushFile = (f) => {
@@ -246,12 +229,9 @@ export function heuristicClassify(
   }
   const candidateFiles = rawCandidateFiles.slice(0, 5);
 
-  const scoredDocs = rankMatches(
-    index.docs,
-    (d) => `${d.path} ${d.title}`,
-    terms,
-    5
-  ).map((d) => d.path);
+  const scoredDocs = rankMatches(index.docs, (d) => `${d.path} ${d.title}`, terms, 5).map(
+    (d) => d.path
+  );
 
   let relatedDocPaths = scoredDocs;
   if (lane === 'usage_inquiry' && relatedDocPaths.length === 0) {
@@ -350,6 +330,19 @@ function upsertFeaturePoolSafe(store, item) {
   return store.upsertFeaturePoolItem(item);
 }
 
+const CARD_BUSINESS_KEYS = Object.freeze([
+  'ticketId',
+  'title',
+  'summary',
+  'candidateFiles',
+  'callChain',
+  'reproductionHypothesis',
+  'riskLevel',
+  'riskReasons',
+  'suggestedTestFiles',
+  'recommendedFixScope',
+]);
+
 export async function triageTicket({
   ticket = {},
   repoRoot,
@@ -386,7 +379,7 @@ export async function triageTicket({
   ) {
     store.saveTicket({
       ...normalizedTicket,
-      status: normalizedTicket.status || 'received',
+      status: normalizedTicket.status || TICKET_STATUS.RECEIVED,
     });
   }
 
@@ -397,13 +390,17 @@ export async function triageTicket({
   let aiResult = null;
   let usedFallback = true;
   if (typeof aiClient === 'function') {
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      controller.abort();
-    }, Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000);
     try {
-      const messages = buildTriagePromptMessages(normalizedTicket, index);
-      const raw = await aiClient(messages, { signal: controller.signal });
+      const budgetMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
+      const raw = await withAbortTimeout(
+        ({ signal }) =>
+          aiClient(buildTriagePromptMessages(normalizedTicket, index), {
+            signal,
+            timeoutMs: budgetMs,
+          }),
+        budgetMs,
+        'triage ai'
+      );
       const content = typeof raw === 'string' ? raw : String(raw?.content ?? '');
       const extracted = extractJsonObjectOrArray(content);
       if (
@@ -418,8 +415,6 @@ export async function triageTicket({
     } catch {
       aiResult = null;
       usedFallback = true;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -458,7 +453,10 @@ export async function triageTicket({
   const rawTests = [
     ...asStringArray(rcInput.suggestedTestFiles),
     ...(lane === 'suspected_bug'
-      ? findTestCandidates(root, extractSearchTerms(`${normalizedTicket.title || ''} ${normalizedTicket.body || ''}`))
+      ? findTestCandidates(
+          root,
+          extractSearchTerms(`${normalizedTicket.title || ''} ${normalizedTicket.body || ''}`)
+        )
       : []),
   ];
   const suggestedTestFiles = filterExistingPaths(rawTests, root, {
@@ -474,16 +472,15 @@ export async function triageTicket({
     let reply =
       aiResult && typeof aiResult.reply === 'string' && aiResult.reply.trim()
         ? aiResult.reply.trim()
-        : base.reply ||
-          `您好！关于「${normalizedTicket.title || ''}」的咨询，请参考相关使用文档：`;
+        : base.reply || `您好！关于「${normalizedTicket.title || ''}」的咨询，请参考相关使用文档：`;
     if (docPaths.length > 0 && !docPaths.every((p) => reply.includes(p))) {
       reply = `${reply}\n\n参考文档：${docPaths.join('、')}`;
     }
-    store.updateTicketStatus(ticketId, 'replied', { lane, docPaths, reply });
+    store.updateTicketStatus(ticketId, TICKET_STATUS.REPLIED, { lane, docPaths, reply });
     return {
       lane,
       ticketId,
-      status: 'replied',
+      status: TICKET_STATUS.REPLIED,
       reply,
       docPaths,
       candidateFiles,
@@ -497,12 +494,7 @@ export async function triageTicket({
       aiResult?.featureSpec && typeof aiResult.featureSpec === 'object'
         ? aiResult.featureSpec
         : base.featureSpec || {};
-    const labels = [
-      ...new Set([
-        ...normalizeLabels(normalizedTicket.labels),
-        'enhancement',
-      ]),
-    ];
+    const labels = [...new Set([...normalizeLabels(normalizedTicket.labels), 'enhancement'])];
     const spec = {
       title: String(aiSpec.title || normalizedTicket.title || '新需求').slice(0, 120),
       summary: String(aiSpec.summary || summary || normalizedTicket.body || '').slice(0, 1000),
@@ -518,7 +510,7 @@ export async function triageTicket({
       lane: 'feature_request',
       ...spec,
     });
-    store.updateTicketStatus(ticketId, 'feature_pooled', {
+    store.updateTicketStatus(ticketId, TICKET_STATUS.FEATURE_POOLED, {
       lane: 'feature_request',
       featureSpec: spec,
     });
@@ -532,7 +524,7 @@ export async function triageTicket({
     return {
       lane: 'feature_request',
       ticketId,
-      status: 'feature_pooled',
+      status: TICKET_STATUS.FEATURE_POOLED,
       featureSpec: spec,
       featurePoolDeduplicated: poolRes.deduplicated,
       candidateFiles,
@@ -543,9 +535,10 @@ export async function triageTicket({
   }
 
   // suspected_bug：只生成根因卡并停在 Gate 1，绝不进入修复
-  const riskLevelCandidate = rcInput.riskLevel || base.riskLevel || computeRiskLevel(
-    `${normalizedTicket.title || ''} ${normalizedTicket.body || ''}`
-  );
+  const riskLevelCandidate =
+    rcInput.riskLevel ||
+    base.riskLevel ||
+    computeRiskLevel(`${normalizedTicket.title || ''} ${normalizedTicket.body || ''}`);
   const riskLevel = ['low', 'medium', 'high'].includes(riskLevelCandidate)
     ? riskLevelCandidate
     : 'medium';
@@ -554,7 +547,7 @@ export async function triageTicket({
       ? [...candidateFiles.slice(0, 3), '业务处理链路（待人工确认）']
       : ['用户反馈入口', '待定位相关接口或服务'];
 
-  const cardBase = {
+  const contentFields = {
     ticketId,
     title: String(normalizedTicket.title || '疑似缺陷').slice(0, 140),
     summary: summary.slice(0, 1000),
@@ -566,22 +559,51 @@ export async function triageTicket({
       `根据工单「${normalizedTicket.title || ''}」描述，需按业务流程复现确认根因。`
     ).slice(0, 1000),
     riskLevel,
-    riskReasons: ensureStringArray(rcInput.riskReasons, base.rootCauseCard?.riskReasons || [
-      riskLevel === 'high'
-        ? '涉及库存/成本/金额/权限等敏感业务域'
-        : '影响正常业务操作，需人工确认影响范围',
-    ]),
+    riskReasons: ensureStringArray(
+      rcInput.riskReasons,
+      base.rootCauseCard?.riskReasons || [
+        riskLevel === 'high'
+          ? '涉及库存/成本/金额/权限等敏感业务域'
+          : '影响正常业务操作，需人工确认影响范围',
+      ]
+    ),
     suggestedTestFiles,
     recommendedFixScope: ensureStringArray(
       rcInput.recommendedFixScope,
       candidateFiles.length > 0 ? candidateFiles.slice(0, 5) : ['待人工确认根因后确定最小修改范围']
     ),
-    createdAt: nowMs,
   };
 
+  const contentHash = hashObjectSha256(contentFields);
+  const existingCard = store.getCard(ticketId);
+  const existingContentHash = existingCard
+    ? hashObjectSha256(
+        Object.fromEntries(CARD_BUSINESS_KEYS.map((key) => [key, existingCard[key]]))
+      )
+    : null;
+
+  // 根因卡业务内容未变时复用原卡与原 createdAt/哈希，保留已有审批与修复进度
+  if (existingCard && existingContentHash === contentHash && existingCard.rootCauseHash) {
+    const currentStatus =
+      store.getTicket(ticketId)?.status || TICKET_STATUS.AWAITING_GATE1_APPROVAL;
+    return {
+      lane: 'suspected_bug',
+      ticketId,
+      status: currentStatus,
+      rootCauseCard: existingCard,
+      gate1Approved:
+        store.getApproval?.(ticketId)?.rootCauseHash === existingCard.rootCauseHash ||
+        currentStatus === TICKET_STATUS.APPROVED_FOR_FIX,
+      candidateFiles,
+      usedFallback,
+      droppedUnverifiedPaths,
+    };
+  }
+
+  const cardBase = { ...contentFields, createdAt: nowMs };
   const card = { ...cardBase, rootCauseHash: hashObjectSha256(cardBase) };
   store.saveCard(card);
-  store.updateTicketStatus(ticketId, 'awaiting_gate1_approval', {
+  store.updateTicketStatus(ticketId, TICKET_STATUS.AWAITING_GATE1_APPROVAL, {
     lane: 'suspected_bug',
     rootCauseHash: card.rootCauseHash,
     riskLevel: card.riskLevel,
@@ -590,7 +612,7 @@ export async function triageTicket({
   return {
     lane: 'suspected_bug',
     ticketId,
-    status: 'awaiting_gate1_approval',
+    status: TICKET_STATUS.AWAITING_GATE1_APPROVAL,
     rootCauseCard: card,
     gate1Approved: false,
     candidateFiles,

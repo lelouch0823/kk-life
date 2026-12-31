@@ -81,8 +81,8 @@ export const DOMAIN_OUTBOX_CONSUMER_REGISTRY = Object.freeze({
     stage: 3,
     enabled: true,
     replayable: true,
-    leaseMs: 60_000,
-    claimBatchSize: 5,
+    leaseMs: 180_000,
+    claimBatchSize: 2,
   }),
   channelNotify: Object.freeze({
     name: 'channelNotify',

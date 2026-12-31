@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createRealSqliteD1 } from '../../../test/helpers/real-sqlite-d1.js';
 import {
   PreorderRuleCheckService,
@@ -16,19 +16,45 @@ let service;
 let seq = 0;
 const uid = (p) => `${p}-${++seq}`;
 
-async function seedStore({ id, name, isActive = 1, hasLocal = 1, allowPeerView = null, shareToPeers = 1 }) {
+async function seedStore({
+  id,
+  name,
+  isActive = 1,
+  hasLocal = 1,
+  allowPeerView = null,
+  shareToPeers = 1,
+}) {
   await db
     .prepare(
       `INSERT INTO stores (id, code, name, is_active, has_local_inventory, allow_cross_store_inventory_view, share_inventory_to_peers, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .bind(id, id.toUpperCase(), name, isActive, hasLocal, allowPeerView, shareToPeers, FIXED_NOW, FIXED_NOW)
+    .bind(
+      id,
+      id.toUpperCase(),
+      name,
+      isActive,
+      hasLocal,
+      allowPeerView,
+      shareToPeers,
+      FIXED_NOW,
+      FIXED_NOW
+    )
     .run();
 }
 
-async function seedVariant({ productId, variantId, moq = 10, orderStep = 5, packSize = 10, specifications = null }) {
+async function seedVariant({
+  productId,
+  variantId,
+  moq = 10,
+  orderStep = 5,
+  packSize = 10,
+  specifications = null,
+}) {
   await db
-    .prepare('INSERT OR IGNORE INTO products (id, name, specifications, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+    .prepare(
+      'INSERT OR IGNORE INTO products (id, name, specifications, created_at, updated_at) VALUES (?, ?, ?, ?, ?)'
+    )
     .bind(productId, `商品-${productId}`, specifications, FIXED_NOW, FIXED_NOW)
     .run();
   await db
@@ -63,15 +89,54 @@ afterAll(() => {
   }
 });
 
+let savedLeadTimeSetting = null;
+let savedVisibilitySetting = null;
+
+async function readSettingRow(key) {
+  return (
+    (await db
+      .prepare(
+        'SELECT "key", "value", category, description, "updatedAt" FROM SystemSettings WHERE "key" = ?'
+      )
+      .bind(key)
+      .first()) || null
+  );
+}
+
+async function restoreSettingRow(row, key) {
+  if (!row) {
+    await db.prepare('DELETE FROM SystemSettings WHERE "key" = ?').bind(key).run();
+    return;
+  }
+  await db
+    .prepare(
+      `INSERT INTO SystemSettings ("key", "value", category, description, "updatedAt")
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT("key") DO UPDATE SET "value" = excluded."value", category = excluded.category,
+         description = excluded.description, "updatedAt" = excluded."updatedAt"`
+    )
+    .bind(row.key, row.value, row.category, row.description, row.updatedAt)
+    .run();
+}
+
 beforeEach(async () => {
   service = new PreorderRuleCheckService(db, { now: () => FIXED_NOW });
+  savedLeadTimeSetting = await readSettingRow(PREORDER_LEAD_TIME_SETTING_KEY);
+  savedVisibilitySetting = await readSettingRow(CROSS_STORE_VISIBILITY_SETTING_KEY);
   seq += 1000;
+});
+
+afterEach(async () => {
+  await restoreSettingRow(savedLeadTimeSetting, PREORDER_LEAD_TIME_SETTING_KEY);
+  await restoreSettingRow(savedVisibilitySetting, CROSS_STORE_VISIBILITY_SETTING_KEY);
 });
 
 describe('PreorderRuleCheckService pure date helpers', () => {
   it('normalizes YYYY-MM-DD and computes CN calendar days deterministically', () => {
     expect(normalizeDeadlineDate('2027-01-05T12:30:00Z')).toBe('2027-01-05');
+    expect(normalizeDeadlineDate('2026-12-31T16:30:00Z')).toBe('2027-01-01');
     expect(normalizeDeadlineDate('2027-02-30')).toBeNull();
+    expect(normalizeDeadlineDate('2026-02-30')).toBeNull();
     expect(normalizeDeadlineDate('')).toBeNull();
     expect(computeRemainingCalendarDays('2026-12-31', FIXED_NOW)).toBe(0);
     expect(computeRemainingCalendarDays('2027-01-07', FIXED_NOW)).toBe(7);
@@ -115,7 +180,9 @@ describe('PreorderRuleCheckService cross-store transfer visibility & cost isolat
       { storeId: stB, storeName: 'B店', storeCode: stB.toUpperCase(), inStock: true, onHand: 8 },
     ]);
     expect(res.summary.transferableLineCount).toBe(1);
-    expect(JSON.stringify(res)).not.toMatch(/cost_price|costPrice|supplier|purchasePrice|lastPurchasePrice/i);
+    expect(JSON.stringify(res)).not.toMatch(
+      /cost_price|costPrice|supplier|purchasePrice|lastPurchasePrice/i
+    );
   });
 
   it('respects anchor store allow_cross_store_inventory_view = 0 (fail-closed off)', async () => {
@@ -210,6 +277,7 @@ describe('PreorderRuleCheckService MOQ and deadline rules', () => {
     expect(warnRes.lines[0].quantityRule.status).toBe('warning');
     expect(warnRes.lines[0].quantityRule.reasonCode).toBe('MOQ_STEP_PACK_MISMATCH');
     expect(warnRes.lines[0].quantityRule.suggestedQuantity).toBe(20);
+    expect(warnRes.lines[0].quantityRule.constraintsFeasible).toBe(true);
     expect(warnRes.lines[1].quantityRule.status).toBe('skipped');
     expect(warnRes.lines[1].quantityRule.reasonCode).toBe('UNBOUND_LINE');
     expect(warnRes.lines[2].quantityRule.status).toBe('skipped');
@@ -305,5 +373,69 @@ describe('PreorderRuleCheckService MOQ and deadline rules', () => {
     });
     expect(r4.lines[0].deadline.leadTimeDays).toBe(3);
     expect(r4.lines[0].deadline.status).toBe('ok'); // 6 天 >= 3 + ceil(1.5) = 5 天缓冲线
+  });
+
+  it('marks infeasible MOQ/step/pack combinations without a fabricated suggested number', async () => {
+    const suffix = uid('inf');
+    const pid = `prod-${suffix}`;
+    const vid = `var-${suffix}`;
+    await seedVariant({ productId: pid, variantId: vid, moq: 5, orderStep: 6, packSize: 4 });
+    const res = await service.evaluateLines({
+      lines: [{ key: 'bad', variantId: vid, quantity: 1 }],
+      scope: { mode: 'global' },
+    });
+    expect(res.lines[0].quantityRule.status).toBe('warning');
+    expect(res.lines[0].quantityRule.suggestedQuantity).toBeNull();
+    expect(res.lines[0].quantityRule.constraintsFeasible).toBe(false);
+    expect(res.lines[0].quantityRule.message).toBe('MOQ/步长/箱规组合无整数解，请调整商品约束');
+  });
+
+  it('distinguishes INVALID_DEADLINE from NO_DEADLINE and reports 100-line truncation summary fields', async () => {
+    const invalid = await service.evaluateLines({
+      lines: [{ key: 'bad-date', quantity: 1, deadline: '2026-02-30' }],
+      scope: { mode: 'global' },
+    });
+    expect(invalid.lines[0].deadline.status).toBe('unknown');
+    expect(invalid.lines[0].deadline.reasonCode).toBe('INVALID_DEADLINE');
+    expect(invalid.lines[0].deadline.message).toContain('日期格式无效');
+
+    const fiftyOne = Array.from({ length: 51 }, (_, i) => ({ key: `k${i}`, quantity: 1 }));
+    const r51 = await service.evaluateLines({ lines: fiftyOne, scope: { mode: 'global' } });
+    expect(r51.lines).toHaveLength(51);
+    expect(r51.summary.totalLines).toBe(51);
+    expect(r51.summary.totalInputLines).toBe(51);
+    expect(r51.summary.truncated).toBe(false);
+
+    const oneOhOne = Array.from({ length: 101 }, (_, i) => ({ key: `k${i}`, quantity: 1 }));
+    const r101 = await service.evaluateLines({ lines: oneOhOne, scope: { mode: 'global' } });
+    expect(r101.lines).toHaveLength(100);
+    expect(r101.summary.totalLines).toBe(100);
+    expect(r101.summary.totalInputLines).toBe(101);
+    expect(r101.summary.truncated).toBe(true);
+  });
+
+  it('caps SystemSettings lead time at 365 days consistently with shared helper', async () => {
+    await db
+      .prepare(
+        `INSERT INTO SystemSettings ("key", "value", category, description, "updatedAt")
+         VALUES (?, '{"value":"500"}', 'procurement', 'test', ?)
+         ON CONFLICT("key") DO UPDATE SET "value" = excluded."value"`
+      )
+      .bind(PREORDER_LEAD_TIME_SETTING_KEY, FIXED_NOW)
+      .run();
+    const loaded = await service._loadDefaultLeadTimeDays();
+    expect(loaded).toEqual({ days: 365, source: 'setting' });
+  });
+});
+
+describe('预审降级错误码白名单与双语词典契约', () => {
+  it('keeps backend reason code whitelist exactly equal to zh-CN and en errorReason keys', async () => {
+    const { PREORDER_TRIAGE_ERROR_REASON_CODES } =
+      await import('../PreorderVisualTriageService.js');
+    const zh = (await import('../../../src/locales/zh-CN/order.js')).default;
+    const en = (await import('../../../src/locales/en/order.js')).default;
+    const whitelist = [...PREORDER_TRIAGE_ERROR_REASON_CODES].sort();
+    expect(Object.keys(zh.precheck.errorReason).sort()).toEqual(whitelist);
+    expect(Object.keys(en.precheck.errorReason).sort()).toEqual(whitelist);
   });
 });

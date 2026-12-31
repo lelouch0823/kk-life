@@ -10,6 +10,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { StateStore } from './state-store.mjs';
 import { adaptWebhookPayload } from './adapters.mjs';
+import { TICKET_STATUS } from './ticket-status.mjs';
 
 const SIGNATURE_HEADERS = [
   'x-hub-signature-256',
@@ -52,12 +53,16 @@ export function verifyWebhookSignature({ rawBody, headers = {}, secret }) {
 
 async function withTimeout(fn, timeoutMs) {
   const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 30000;
+  const controller = new AbortController();
   let timer = null;
   try {
     return await Promise.race([
-      Promise.resolve().then(fn),
+      Promise.resolve().then(() => fn(controller.signal)),
       new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`handler timed out after ${ms}ms`)), ms);
+        timer = setTimeout(() => {
+          controller.abort(new Error(`handler timed out after ${ms}ms`));
+          reject(new Error(`handler timed out after ${ms}ms`));
+        }, ms);
       }),
     ]);
   } finally {
@@ -81,6 +86,44 @@ function createDedupGuard(stateStore) {
       fallbackEntries.set(key, now);
       return false;
     }
+  };
+}
+
+function createTwoPhaseDedupRunner(stateStore, legacyIsDuplicate, idemKey) {
+  const supportsTwoPhase =
+    typeof stateStore.beginDedup === 'function' &&
+    typeof stateStore.commitDedup === 'function' &&
+    typeof stateStore.abortDedup === 'function';
+  let inTwoPhase = false;
+
+  return {
+    tryStart() {
+      if (supportsTwoPhase) {
+        try {
+          const started = Boolean(stateStore.beginDedup(idemKey));
+          inTwoPhase = started;
+          return started;
+        } catch {
+          // 文件锁异常时回退到单阶段/进程内兜底，避免服务不可用
+          inTwoPhase = false;
+        }
+      }
+      return !legacyIsDuplicate(idemKey);
+    },
+    commit() {
+      if (inTwoPhase) stateStore.commitDedup(idemKey);
+      inTwoPhase = false;
+    },
+    abort() {
+      if (inTwoPhase) {
+        try {
+          stateStore.abortDedup(idemKey);
+        } catch {
+          // 尽力释放
+        }
+      }
+      inTwoPhase = false;
+    },
   };
 }
 
@@ -114,7 +157,8 @@ export function createDefectWebhookServer(options = {}) {
   const onTicket = typeof options.onTicket === 'function' ? options.onTicket : null;
   const onLabelEvent = typeof options.onLabelEvent === 'function' ? options.onLabelEvent : null;
   const logger = options.logger || console;
-  const handlerTimeoutMs = Number(options.handlerTimeoutMs) > 0 ? Number(options.handlerTimeoutMs) : 30000;
+  const handlerTimeoutMs =
+    Number(options.handlerTimeoutMs) > 0 ? Number(options.handlerTimeoutMs) : 30000;
 
   const stateStore =
     options.stateStore ||
@@ -141,10 +185,14 @@ export function createDefectWebhookServer(options = {}) {
     };
 
     req.on('error', (err) => {
-      logger?.error?.(`[defect-triage-webhook] request error: ${formatSafeLogMessage(err, secret)}`);
+      logger?.error?.(
+        `[defect-triage-webhook] request error: ${formatSafeLogMessage(err, secret)}`
+      );
     });
     res.on('error', (err) => {
-      logger?.error?.(`[defect-triage-webhook] response error: ${formatSafeLogMessage(err, secret)}`);
+      logger?.error?.(
+        `[defect-triage-webhook] response error: ${formatSafeLogMessage(err, secret)}`
+      );
     });
 
     try {
@@ -234,17 +282,19 @@ export function createDefectWebhookServer(options = {}) {
       }
 
       if (event.kind === 'label_event') {
-        const idemKey = `label:${event.ticket.ticketId}:${event.label}:${deliveryId || sha256Hex(rawBuf)}`;
-        if (isDuplicate(idemKey)) {
+        const idemKey = `label:${event.ticket.ticketId}:${event.label}:${sha256Hex(rawBuf)}`;
+        const dedup = createTwoPhaseDedupRunner(stateStore, isDuplicate, idemKey);
+        if (!dedup.tryStart()) {
           sendJson(200, { ok: true, duplicate: true });
           return;
         }
-        if (onLabelEvent) {
-          try {
+        try {
+          if (onLabelEvent) {
             const result = await withTimeout(
-              () => onLabelEvent(event, { stateStore }),
-              handlerTimeoutMs,
+              (signal) => onLabelEvent(event, { stateStore, signal }),
+              handlerTimeoutMs
             );
+            dedup.commit();
             sendJson(200, {
               ok: true,
               kind: 'label_event',
@@ -253,64 +303,72 @@ export function createDefectWebhookServer(options = {}) {
               label: event.label,
               result: safeJsonValue(result),
             });
-          } catch (err) {
-            logger?.error?.(
-              `[defect-triage-webhook] onLabelEvent failed: ${formatSafeLogMessage(err, secret)}`
-            );
-            sendJson(500, { ok: false, error: 'handler_failed' });
+          } else {
+            const nextStatus = event.isApprovalLabel
+              ? TICKET_STATUS.GATE1_LABEL_RECEIVED
+              : TICKET_STATUS.LABEL_RECEIVED;
+            if (!stateStore.getTicket(event.ticket.ticketId)) {
+              stateStore.saveTicket({ ...event.ticket, status: nextStatus });
+            }
+            stateStore.updateTicketStatus(event.ticket.ticketId, nextStatus, {
+              lastLabelEvent: {
+                label: event.label,
+                actor: event.actor,
+                labelAppliedAt: event.labelAppliedAt,
+              },
+            });
+            dedup.commit();
+            sendJson(202, {
+              ok: true,
+              queued: false,
+              kind: 'label_event',
+              isApprovalLabel: event.isApprovalLabel,
+              label: event.label,
+            });
           }
-          return;
+        } catch (err) {
+          dedup.abort();
+          logger?.error?.(
+            `[defect-triage-webhook] onLabelEvent failed: ${formatSafeLogMessage(err, secret)}`
+          );
+          sendJson(500, { ok: false, error: 'handler_failed' });
         }
-        const nextStatus = event.isApprovalLabel ? 'gate1_label_received' : 'label_received';
-        if (!stateStore.getTicket(event.ticket.ticketId)) {
-          stateStore.saveTicket({ ...event.ticket, status: nextStatus });
-        }
-        stateStore.updateTicketStatus(event.ticket.ticketId, nextStatus, {
-          lastLabelEvent: {
-            label: event.label,
-            actor: event.actor,
-            labelAppliedAt: event.labelAppliedAt,
-          },
-        });
-        sendJson(202, {
-          ok: true,
-          queued: false,
-          kind: 'label_event',
-          isApprovalLabel: event.isApprovalLabel,
-          label: event.label,
-        });
         return;
       }
 
       if (event.kind === 'ticket') {
         const { ticket } = event;
-        const idemKey = `ticket:${ticket.ticketId}:${deliveryId || sha256Hex(rawBuf)}`;
-        if (isDuplicate(idemKey)) {
+        const idemKey = `ticket:${ticket.ticketId}:${sha256Hex(rawBuf)}`;
+        const dedup = createTwoPhaseDedupRunner(stateStore, isDuplicate, idemKey);
+        if (!dedup.tryStart()) {
           sendJson(200, { ok: true, duplicate: true, ticketId: ticket.ticketId });
           return;
         }
-        stateStore.saveTicket({ ...ticket, status: 'received' });
-        if (onTicket) {
-          try {
+        try {
+          stateStore.saveTicket({ ...ticket, status: TICKET_STATUS.RECEIVED });
+          if (onTicket) {
             const result = await withTimeout(
-              () => onTicket(ticket, { stateStore }),
-              handlerTimeoutMs,
+              (signal) => onTicket(ticket, { stateStore, signal }),
+              handlerTimeoutMs
             );
+            dedup.commit();
             sendJson(200, {
               ok: true,
               ticketId: ticket.ticketId,
               duplicate: false,
               result: safeJsonValue(result),
             });
-          } catch (err) {
-            logger?.error?.(
-              `[defect-triage-webhook] onTicket failed: ${formatSafeLogMessage(err, secret)}`
-            );
-            sendJson(500, { ok: false, error: 'handler_failed' });
+            return;
           }
-          return;
+          dedup.commit();
+          sendJson(202, { ok: true, received: true, ticketId: ticket.ticketId });
+        } catch (err) {
+          dedup.abort();
+          logger?.error?.(
+            `[defect-triage-webhook] onTicket failed: ${formatSafeLogMessage(err, secret)}`
+          );
+          sendJson(500, { ok: false, error: 'handler_failed' });
         }
-        sendJson(202, { ok: true, received: true, ticketId: ticket.ticketId });
         return;
       }
 

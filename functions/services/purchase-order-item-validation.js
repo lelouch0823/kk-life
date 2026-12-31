@@ -95,7 +95,7 @@ export async function validatePurchaseOrderVariantItems(db, items = []) {
       packSize: variant.pack_size,
     });
     if (!result.valid) {
-      throw new BadRequestError(`${result.reason}（建议数量: ${result.suggestedQuantity}）`);
+      throw new BadRequestError(formatQuantityConstraintMessage(result));
     }
   }
 }
@@ -369,6 +369,12 @@ export async function validatePurchaseOrderItemQuantityUpdate(db, item, nextQuan
     packSize: variant.pack_size,
   });
   if (!result.valid) {
-    throw new BadRequestError(`${result.reason}（建议数量: ${result.suggestedQuantity}）`);
+    throw new BadRequestError(formatQuantityConstraintMessage(result));
   }
+}
+
+function formatQuantityConstraintMessage(result) {
+  return result.suggestedQuantity != null
+    ? `${result.reason}（建议数量: ${result.suggestedQuantity}）`
+    : `${result.reason}（MOQ、步长与箱规组合无整数解，请联系采购调整商品规格约束）`;
 }

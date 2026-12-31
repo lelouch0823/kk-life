@@ -48,9 +48,7 @@ function walkFiles(repoRoot, relDir, { ext, maxDepth = 20, depth = 0, skipTests 
     const childRel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name)) continue;
-      out.push(
-        ...walkFiles(repoRoot, childRel, { ext, maxDepth, depth: depth + 1, skipTests })
-      );
+      out.push(...walkFiles(repoRoot, childRel, { ext, maxDepth, depth: depth + 1, skipTests }));
     } else if (entry.isFile()) {
       if (ext && !entry.name.toLowerCase().endsWith(ext)) continue;
       if (skipTests && (isTestFilePath(childRel) || /\.(?:test|spec)\./i.test(entry.name))) {
@@ -154,7 +152,12 @@ export function buildRepositoryIndex(repoRoot, options = {}) {
     }),
   ];
   const prioritizedDocPaths = rawDocPaths.sort((a, b) => {
-    const score = (p) => (p.startsWith('docs/archive/') ? 2 : p.startsWith('docs/') && p.split('/').length === 2 ? 0 : 1);
+    const score = (p) =>
+      p.startsWith('docs/archive/')
+        ? 2
+        : p.startsWith('docs/') && p.split('/').length === 2
+          ? 0
+          : 1;
     return score(a) - score(b) || a.localeCompare(b);
   });
   const docs = [];
@@ -250,14 +253,8 @@ export function filterExistingPaths(
       continue;
     }
 
-    if (onlyTestFiles) {
-      const isTest =
-        /\.(?:test|spec)\./i.test(rel) ||
-        rel.split('/').includes('__tests__') ||
-        rel.startsWith('test/') ||
-        rel.startsWith('tests/') ||
-        rel.includes('/test/');
-      if (!isTest) continue;
+    if (onlyTestFiles && !isTestFilePath(rel)) {
+      continue;
     }
 
     seen.add(rel);
